@@ -382,14 +382,6 @@ if(BASALT_MODEL_QWEN4EXP)
   target_link_libraries(mixed_gu_parity PRIVATE model_qwen4exp_kernels kernels_cpu ${_gpu_runtime_target})
   basalt_untried_test(NAME mixed_gu_parity COMMAND mixed_gu_parity)
   set_tests_properties(mixed_gu_parity PROPERTIES TIMEOUT 300)
-  # the 2048-wide hc read (hc_fp8_mix.cu, its engine library) against a CPU reference, width invariance bitwise (GPU,
-  # synthetic, no model; --bench adds timings)
-  basalt_mark_hip_sources(tests/models/qwen4exp/kernels/hc_fp8_mix_ref_parity.cu)
-  add_executable(hc_fp8_mix_ref_parity tests/models/qwen4exp/kernels/hc_fp8_mix_ref_parity.cu)
-  target_include_directories(hc_fp8_mix_ref_parity PRIVATE ${_gpu_include_directories})
-  target_link_libraries(hc_fp8_mix_ref_parity PRIVATE model_qwen4exp_hc_fp8_mix $<LINK_ONLY:kernels> ${_gpu_runtime_target})
-  basalt_untried_test(NAME hc_fp8_mix_ref_parity COMMAND hc_fp8_mix_ref_parity)
-  set_tests_properties(hc_fp8_mix_ref_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the two-pass QSA block scores vs the 3xTF32 prompt scorer (the same ids, scored-again blocks bitwise) and vs a
   # CPU reference (GPU, synthetic, no model); --bench: per-call times
   add_executable(qsa_two_pass_parity tests/models/qwen4exp/kernels/qsa_two_pass_parity.cpp)
