@@ -1,5 +1,5 @@
 // src/models/museglimmer/kernels/attn_g11.cu - the decode attention of one conversation's window on the matrix
-// units.  attn_mma.cu reads a tree window's keys once a row (16 rows: 16 times, 6 ms a global layer at 125,000 keys); here
+// units.  a kernel of one row a block reads a tree window's keys once a row (16 rows: 16 times, 6 ms a global layer at 125,000 keys); here
 // kRG rows share a block's keys, a tree's rows too: the keys before the window are every row's own, and the window's cells are
 // loaded once, each row picking its ancestors' among them.
 //

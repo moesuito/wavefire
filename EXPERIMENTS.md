@@ -22,6 +22,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 
 ## Did not work
 
+### Ways to a faster Muse Glimmer attention that lost
+- **Result:** slower, or no gain
+- **Idea:** one read of the K/V cache for all 16 rows of a window, more waves on the card at once, and no shared memory reserved for trees that are not there.
+- **Test:** `museglimmer_attn_decode_parity --bench`, NVFP4 cache, 1,024 to 235,000 keys.
+- **Numbers:** 16 rows a block: 90 us against 66 with 4 rows a block on a window layer. Holding the kernel to 192 registers so that 8 waves fit a SIMD: 843 to 900 us against 620 for 4 rows at 235,000 keys, from spills.
+- **Why it failed:** at 16 rows the arithmetic takes the time, not the reads: some 1.2 TFLOP a window at 235,000 tokens. What helped was more tiles between two waits, and exactly as much shared memory as a call needs.
+- **Try again if:** the queries' second fp16 term can go, which is a third of the products. That changes the output's bits and needs the quality suite.
+
 ### Draft trees for Muse Glimmer on RDNA 4
 - **Result:** works, not worth it
 - **Idea:** DFlash 2 can verify a tree of drafts instead of the likeliest path, which should keep more tokens a window. It was the default until December 2026.

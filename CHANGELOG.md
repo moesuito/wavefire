@@ -37,6 +37,10 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- A native attention kernel for generation at depth. Up to 8 rows share one read of the K/V cache, where a window took one read for every 4 rows and a draft tree one for each row.
+  - One prompt at 235K tokens: 59.4 to 68.6 tokens/s at temperature 0 and 56.0 to 59.1 at 1.0; with `--draft-tree`, 31.2 to 63.9 and 23.7 to 49.9. At 60K: 61.9 to 63.4. Part of the gain at 235K is a draft policy that keeps more tokens a window once windows are cheaper.
+  - A global layer at 235K: 2,160 to 1,680 us for 16 rows, 512 to 349 for one row, 10,250 to 1,950 for a tree of 16. Two conversations at 60K: 1,900 to 1,150.
+  - Short conversations take the same time as before. Replies have the same bits.
 - Prompts are read in chunks of 2,048 tokens instead of 1,024 where every conversation's whole context and the VRAM reserve still fit beside them, about 250 MiB more. The start logs which one it took. 4K tokens: 802 to 830 tokens/s, 8K: 846 to 877, 16K: 846 to 876, the mean of four runs each. Not with `--kv-pool`, which keeps 1,024.
 - DFlash 2 verifies its likeliest path instead of a tree of drafts. A tree always filled all 16 rows of a window, and each row read the whole K/V cache for itself. `--draft-tree` brings the tree back.
   - Long contexts, three prompts at temperature 0 and 1.0: 25 to 41% more tokens a second at 60K, 64 to 90% at 125K. One prompt at 235K went from 29.3 to 59.5 tokens/s. All but the last 8K tokens of these prompts were not really read, only their time to answer was measured.

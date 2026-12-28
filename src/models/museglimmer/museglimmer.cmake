@@ -7,6 +7,7 @@ endif()
 target_include_directories(museglimmer_stq_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
 target_link_libraries(museglimmer_stq_mxfp8 PUBLIC ${_gpu_runtime_target})
 set(_museglimmer_kernel_cu_srcs src/models/museglimmer/kernels/attn.cu src/models/museglimmer/kernels/attn_mma.cu
+  src/models/museglimmer/kernels/attn_rows.cu
   src/models/museglimmer/kernels/attn_g11.cu src/models/museglimmer/kernels/prompt_g11.cu
   src/models/museglimmer/kernels/attn_prompt.cu src/models/museglimmer/kernels/attn_prompt_g11.cu
   src/models/museglimmer/kernels/glue.cu
@@ -79,6 +80,9 @@ if(BUILD_TESTING)
   add_executable(museglimmer_attn_parity tests/models/museglimmer/attn_parity.cpp)
   target_link_libraries(museglimmer_attn_parity PRIVATE museglimmer_kernels ${_gpu_runtime_target} warnings)
   basalt_gpu_test(NAME museglimmer_attn_parity COMMAND museglimmer_attn_parity)
+  add_executable(museglimmer_attn_decode_parity tests/models/museglimmer/attn_decode_parity.cpp)
+  target_link_libraries(museglimmer_attn_decode_parity PRIVATE museglimmer_kernels ${_gpu_runtime_target} warnings)
+  basalt_gpu_test(NAME museglimmer_attn_decode_parity COMMAND museglimmer_attn_decode_parity)
   # the glue kernels and the decode attention's merge against plain references: the same bits (GPU, synthetic)
   basalt_mark_hip_sources(tests/models/museglimmer/glue_parity.cu)
   add_executable(museglimmer_glue_parity tests/models/museglimmer/glue_parity.cu)
