@@ -19,6 +19,7 @@
 #include <climits>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <string>
 
 namespace basalt::models::museglimmer {
@@ -84,6 +85,14 @@ __device__ __forceinline__ unsigned pack_h2(float lo, float hi) {
 constexpr int kHipKLd = HD + 8;       // 136 halves, 16B-aligned
 constexpr int kHipVLd = kDecKeys + 8; // 24 halves, 16B-aligned
 constexpr size_t kHipSmemBytes = (size_t) (kDecKeys * kHipKLd + HD * kHipVLd) * 2; // 10,496 B
+
+// RDNA 4: a tile's values lie dim-major in 32-byte rows, the 16-byte piece of keys 8 g .. 8 g + 7 of dim `d` here (in halves).
+// Dims 8 apart, which one store writes, are neighbouring rows turned by the dim, and the piece is XORed by the row: neither
+// a store's nor a product's lanes crowd a bank.
+__device__ __forceinline__ int hip_v_at(int d, int g) {
+    const int e = d & 7, row = ((d >> 3) + 2 * e) & 15;
+    return (e * 16 + row) * kDecKeys + ((g ^ ((row >> 2) & 1)) << 3);
+}
 
 template <int RG, int KF>
 __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int rows) {
@@ -217,9 +226,68 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int
         }
     };
 
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    // A thread's part of a tile (its keys in a row of one 8-dim piece), held as stored while the tile before it is worked
+    // on, then decoded into shared memory.
+    constexpr int kPart = kDecKeys * (HD / 8) / kThreads;
+    constexpr bool kN4 = KF == (int) KvType::N4;
+    using Held = std::conditional_t<kN4, uint2, uint4>;
+    Held hk[kPart], hv[kPart];
+    const auto take = [&](const void* base, int64_t stride, int cell, int c, bool ok) -> Held {
+        if constexpr (kN4) {
+            const uint8_t* bp = static_cast<const uint8_t*>(base) + kv_elem(stride, cell, sh.n_kv, 0, HD / 2, 1);
+            const uint2 v = make_uint2(*reinterpret_cast<const uint32_t*>(bp + (int64_t) h * (HD / 2) + 4 * c),
+                                       *(bp + (int64_t) sh.n_kv * (HD / 2) + (int64_t) h * (HD / kKvGroup4) + c / 2));
+            return ok ? v : make_uint2(0u, 0u);
+        } else {
+            return decode8(base, stride, cell, c, ok);
+        }
+    };
+    const auto open = [&](const Held& v) -> uint4 {
+        if constexpr (kN4) return kv4_decode8(v.x, (uint8_t) v.y);
+        else return v;
+    };
+    const auto fetch_tile = [&](int tile) {
+        const int c = tid & 15, j0 = (tid >> 4) * kPart;
+#pragma unroll
+        for (int u = 0; u < kPart; ++u) {
+            const int key = tile * kDecKeys + j0 + u;
+            const bool ok = key >= kmin && key <= kmax;
+            const int cell = ok ? (int) cell_of(key) : 0;
+            hk[u] = take(cache.k, cache.cs, cell, c, ok);
+            hv[u] = take(cache.v, cache.vcs, cell, c, ok);
+        }
+    };
+    const auto store_tile = [&](int) {
+        const int c = tid & 15, j0 = (tid >> 4) * kPart;
+        uint4 vv[kPart];
+#pragma unroll
+        for (int u = 0; u < kPart; ++u) {
+            *reinterpret_cast<uint4*>(Kt + (size_t) (j0 + u) * kHipKLd + 8 * c) = open(hk[u]);
+            vv[u] = open(hv[u]);
+        }
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {   // their values go out two keys a store at least
+            const auto dims = [&](int u) { return reinterpret_cast<const uint32_t*>(&vv[u])[e >> 1]; };
+            const uint32_t sel = (e & 1) ? 0x07060302u : 0x05040100u;
+            if constexpr (kPart == 1) {
+                Vt[hip_v_at(8 * c + e, j0 >> 3) + (j0 & 7)] = __ushort_as_half((uint16_t) ((e & 1) ? dims(0) >> 16 : dims(0)));
+            } else {
+#pragma unroll
+                for (int u = 0; u < kPart; u += 2)
+                    *reinterpret_cast<uint32_t*>(Vt + hip_v_at(8 * c + e, (j0 + u) >> 3) + ((j0 + u) & 7)) =
+                        __builtin_amdgcn_perm(dims(u + 1), dims(u), sel);
+            }
+        }
+    };
+#endif
+
     const auto load_tile = [&](int tile) {
         constexpr int per_row = HD / 8; // 16
         constexpr int kItems = (kDecKeys * per_row) / kThreads; // 8 for RG=1, 2 for RG=4
+#if defined(__gfx1200__) || defined(__gfx1201__)
+        store_tile(tile);
+#else
 #pragma unroll
         for (int u = 0; u < kItems; ++u) {
             const int x = tid + u * kThreads;
@@ -234,6 +302,7 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int
 #pragma unroll
             for (int e = 0; e < 8; ++e) Vt[(size_t) (8 * c + e) * kHipVLd + j] = vh[e];
         }
+#endif
     };
 
     auto lds_sync = []() {
@@ -254,8 +323,15 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int
 
     for (int tile = t0; tile <= t1; ++tile) {
         if (tile > t0) lds_sync();
+#if defined(__gfx1200__) || defined(__gfx1201__)
+        if (tile == t0) fetch_tile(tile);
+#endif
         load_tile(tile);
         lds_sync();
+#if defined(__gfx1200__) || defined(__gfx1201__)
+        fetch_tile(min(tile + 1, t1));   // its loads run beside this tile's products
+        __builtin_amdgcn_sched_barrier(0);
+#endif
         if (!wact || tile < wt0 || tile > wt1) continue;
 
         v8f32 s = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
@@ -322,7 +398,8 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int
         float sum = 0.f;
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const float pv = (!active || s[i] == -INFINITY) ? 0.f : exp2f(s[i] - mn);
+            // the instruction alone: 0 for a masked key (-inf) and below 2^-126, which no sum with a 1 in it notices
+            const float pv = active ? __builtin_amdgcn_exp2f(s[i] - mn) : 0.f;
             sum += pv;
             pf[i] = static_cast<_Float16>(__float2half_rn(pv));
         }
@@ -340,7 +417,7 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_mma_hip_kernel(MmaArgs a, int
 #pragma unroll
         for (int dt = 0; dt < KS; ++dt) {
             const int d_row = dt * 16 + l_row;
-            const uint4 vv = *reinterpret_cast<const uint4*>(Vt + (size_t) d_row * kHipVLd + half * 8);
+            const uint4 vv = *reinterpret_cast<const uint4*>(Vt + hip_v_at(d_row, half));
             vf16 vf_a;
             __builtin_memcpy(&vf_a, &vv, 16);
             o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(vf_a, pf, o[dt]);
