@@ -4,11 +4,11 @@
 // activations as f16 pairs, BF16 weights against int8 activations as bf16 pairs, each conversion exact, so a k16 MMA
 // from zero is the block's exact dot product up to its fp32 accumulation.
 
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cstdint>
 
-namespace basalt::kernels::mxmma {
+namespace wavefire::kernels::mxmma {
 
 /// MXFP8's UE8M0 block scale: 2^(u - 127), 0xFF (NaN) as 0, 0 as 2^-127.
 __device__ __forceinline__ float ue8m0_f32(uint32_t u) {
@@ -43,23 +43,23 @@ __device__ __forceinline__ void s8x4_half2(uint32_t w, uint32_t& lo, uint32_t& h
 
 /// Two int8 (the low 16 bits, the lower byte the lower half) as a bf16 pair, exactly (|v| <= 128 has 8 bits).
 __device__ __forceinline__ uint32_t s8x2_bf16x2(uint32_t w) {
-    return basalt::gpu::f32x2_to_bf16x2_bits((float) (int8_t) (w >> 8), (float) (int8_t) (w & 0xFFu));
+    return wavefire::gpu::f32x2_to_bf16x2_bits((float) (int8_t) (w >> 8), (float) (int8_t) (w & 0xFFu));
 }
 
 /// Two E4M3 codes (the low 16 bits) as an f16 pair, exactly.
 __device__ __forceinline__ uint32_t e4m3x2_half2(uint32_t w) {
-    return basalt::gpu::e4m3x2_to_f16x2_bits(w);
+    return wavefire::gpu::e4m3x2_to_f16x2_bits(w);
 }
 
 /// d = a b + c on mma.m16n8k16 with f16 operands and fp32 accumulation.
 __device__ __forceinline__ void mma_f16_k16(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const float (&c)[4]) {
     d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = c[3];
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 /// d = a b + c on mma.m16n8k16 with bf16 operands and fp32 accumulation.
 __device__ __forceinline__ void mma_bf16_k16(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const float (&c)[4]) {
     d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = c[3];
-    basalt::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
-}  // namespace basalt::kernels::mxmma
+}  // namespace wavefire::kernels::mxmma

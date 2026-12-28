@@ -3,7 +3,7 @@ section read. The directory is ROOT/docs, where a release archive puts it beside
 docs/assets are web-only and never listed.
 
 Search is forgiving: filler words are dropped, a word matches its plural and -ing/-ed forms, and a section needs only one
-of the words. Sections that match more of the words rank first, then by BM25: a word found in most sections ("basalt")
+of the words. Sections that match more of the words rank first, then by BM25: a word found in most sections ("wavefire")
 weighs little, a rare one a lot, a heading or file-name hit counts extra, and changelog history ranks under current pages."""
 import bisect
 import collections

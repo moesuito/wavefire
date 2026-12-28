@@ -1,16 +1,16 @@
-// src/models/qwen4exp/kernels/dec_moe.cuh - see include/basalt/models/qwen4exp/kernels/dec_moe.hpp.  The decode MoE tail's device code: types, helpers and
+// src/models/qwen4exp/kernels/dec_moe.cuh - see include/wavefire/models/qwen4exp/kernels/dec_moe.hpp.  The decode MoE tail's device code: types, helpers and
 // kernel templates, with no kernel of its own in it, so a TU that includes it compiles only the kernels it names.  The kernels
 // are in dec_moe_kernels.cuh and dec_moe_peer.cuh, the launchers in dec_moe_host.cuh.
 #pragma once
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/log.hpp"
-#include "basalt/kernels/doorbell.cuh"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/kernels/doorbell.cuh"
 
 #include <type_traits>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int kDmThreads = 256;
@@ -265,7 +265,7 @@ __device__ __forceinline__ void dm_landed_read(const DmGlueArgs& a, unsigned& ne
 __device__ __forceinline__ void dm_landed_wait(const DmGlueArgs& a, unsigned need, unsigned have) {
     if (a.landed == nullptr || have >= need) return;
     for (unsigned i = 1; dm_ld_acquire(a.landed) < need; ++i) {
-        if ((i & 1023u) == 0u && a.landed_stop != nullptr && basalt::kernels::doorbell_load_acquire((const uint32_t*) a.landed_stop) == 0xffffffffu) break;
+        if ((i & 1023u) == 0u && a.landed_stop != nullptr && wavefire::kernels::doorbell_load_acquire((const uint32_t*) a.landed_stop) == 0xffffffffu) break;
         __nanosleep(128);
     }
 }
@@ -924,7 +924,7 @@ __device__ __forceinline__ bool dm_wait_ge(const DmWatch& w, const DmShared* sm,
                                            unsigned int want, uint32_t phase, int g, bool limit) {
     unsigned int v, spins = 0;
     unsigned long long t0 = 0;
-    while ((v = basalt::kernels::doorbell_load_acquire((const uint32_t*) word)) < want) {
+    while ((v = wavefire::kernels::doorbell_load_acquire((const uint32_t*) word)) < want) {
         __nanosleep(20);
         if ((++spins & 255u) != 0u) continue;
         if (*(volatile unsigned int*) w.abort != 0u) return false;
@@ -1011,7 +1011,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
         if (g != g_waited) {
             if (tid == 0) {
                 if (watch == nullptr) {
-                    while (basalt::kernels::doorbell_load_acquire((const uint32_t*) (done + g)) < (unsigned int) nrb) __nanosleep(20);
+                    while (wavefire::kernels::doorbell_load_acquire((const uint32_t*) (done + g)) < (unsigned int) nrb) __nanosleep(20);
                     __threadfence();
                 } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb, 1u, g, true)) {
                     sm.stop = 1;   // the window is aborted: its rows are not needed
@@ -1188,7 +1188,7 @@ __device__ __forceinline__ bool dm_grid_sync(const DmWatch& w, unsigned int* bar
 constexpr int kDmWarmGo = 3, kDmWarmArr = 4, kDmWarmRing = 5, kDmWarmN = 6, kDmWarmSink = 7;
 constexpr int kDmWarmTok = 5;   // tokens of a ring the predictor reads
 
-__device__ __forceinline__ unsigned int dm_ld(const unsigned int* p) { return basalt::kernels::doorbell_load_acquire((const uint32_t*) p); }
+__device__ __forceinline__ unsigned int dm_ld(const unsigned int* p) { return wavefire::kernels::doorbell_load_acquire((const uint32_t*) p); }
 
 // Between ring `next - 1` (rows xq of n_tok tokens, layer `layer`) and ring `next` (layer + 1), on blocks 1..nb-1
 // while block 0 waits for the next doorbell, once every block has left the ring: the router of layer + 1 on these
@@ -1608,4 +1608,4 @@ int dm_vram_blocks() {
 }
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

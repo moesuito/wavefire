@@ -1,5 +1,5 @@
-#include "basalt/core/conversation_cache.hpp"
-#include "basalt/core/conversation_prefault.hpp"
+#include "wavefire/core/conversation_cache.hpp"
+#include "wavefire/core/conversation_prefault.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -9,7 +9,7 @@
 #include <thread>
 #include <atomic>
 
-using namespace basalt::core;
+using namespace wavefire::core;
 
 namespace {
 int checks = 0;

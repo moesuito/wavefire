@@ -5,17 +5,17 @@
 // stq_dense.cu (T = 1..8), guaranteeing 32-bit row identity across T = 1..64.
 #include "stq_dense_internal.cuh"
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstdint>
 
-namespace basalt::models::museglimmer::stq_detail {
+namespace wavefire::models::museglimmer::stq_detail {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 // The decode policies of stq_dense.cu's twin kernels here: the dynamic policy resolves the rate and decode
 // parameters per matrix (m = 0: w0, m = 1: w1) of a dual launch, the static one ignores m.
@@ -104,8 +104,8 @@ __device__ __forceinline__ void ws4_stage(const DenseRowsArgs& a, unsigned bx, u
         RawWord p0 = half_word(2 * b0, q0), p1 = half_word(2 * b0, q1);
 #pragma unroll 1
         for (int b = b0; b < b1; ++b) {
-            basalt::gpu::wmma_v8f32 dh0[NG];
-            basalt::gpu::wmma_v8f32 dh1[NG];
+            wavefire::gpu::wmma_v8f32 dh0[NG];
+            wavefire::gpu::wmma_v8f32 dh1[NG];
 #pragma unroll
             for (int g = 0; g < NG; ++g) {
                 dh0[g] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -133,7 +133,7 @@ __device__ __forceinline__ void ws4_stage(const DenseRowsArgs& a, unsigned bx, u
                     for (int j = 0; j < LW::NW; ++j) w1[j] = t1[lw.idx[j]];
                     Policy::frag(lw, w0, pp, af0);
                     Policy::frag(lw, w1, pp, af1);
-                    basalt::gpu::wmma_v8f16 va0, va1;
+                    wavefire::gpu::wmma_v8f16 va0, va1;
                     wmma_pack_a_pair_lds_gfx12(af0, af1, va0, va1, sm.apack[warp], lane);
 #pragma unroll
                     for (int g = 0; g < NG; ++g) wmma_accum_gfx12(dh0[g], va0, hv[g]);
@@ -257,4 +257,4 @@ void launch_dense_ws(const DenseRowsArgs& a, cudaStream_t st) {
     }
 }
 
-}  // namespace basalt::models::museglimmer::stq_detail
+}  // namespace wavefire::models::museglimmer::stq_detail

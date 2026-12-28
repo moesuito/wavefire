@@ -1,15 +1,15 @@
-// src/kernels/cuda/expert_plan.cu - moe_plan and moe_sort (basalt/kernels/expert_plan.hpp).
-#include "basalt/kernels/expert_plan.hpp"
-#include "basalt/kernels/expert_plan.cuh"
-#include "basalt/kernels/pdl.hpp"
+// src/kernels/cuda/expert_plan.cu - moe_plan and moe_sort (wavefire/kernels/expert_plan.hpp).
+#include "wavefire/kernels/expert_plan.hpp"
+#include "wavefire/kernels/expert_plan.cuh"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <atomic>
 #include <stdexcept>
 #include <string>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 void check(const char* what) {
@@ -134,4 +134,4 @@ void moe_plan(const int32_t* ids, int rows, int k, int n_expert, const unsigned 
     check("moe_plan");
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

@@ -6,7 +6,7 @@ Three settings say how a run uses its cards. The engine never picks a mode or a 
 the proportions, and a mode the model cannot run, or a card that would hold nothing, is refused with the reason before the load.
 
 They mean the same in the server (`"gpu"`, `"gpu-mode"` and `"gpu-share"` in a model entry, or `--gpu`, `--gpu-mode`, `--gpu-share`),
-in `basalt` itself and in `basalt-bench`. The server also supports `gpu-mode pool`.
+in `wavefire` itself and in `wavefire-bench`. The server also supports `gpu-mode pool`.
 
 | Setting | Values | Default |
 | --- | --- | --- |
@@ -16,8 +16,8 @@ in `basalt` itself and in `basalt-bench`. The server also supports `gpu-mode poo
 
 - Cards are numbered as the driver numbers them. The first card listed is the main card; `all` is every visible card in order, so
   GPU 0 is the main card.
-- On AMD cards (HIP), `basalt` itself runs the first visible cards in order: `gpu 1` or `gpu 1,0` is refused with the
-  `HIP_VISIBLE_DEVICES` (or `ROCR_VISIBLE_DEVICES`) value to start it with instead. The server and `basalt-bench` set
+- On AMD cards (HIP), `wavefire` itself runs the first visible cards in order: `gpu 1` or `gpu 1,0` is refused with the
+  `HIP_VISIBLE_DEVICES` (or `ROCR_VISIBLE_DEVICES`) value to start it with instead. The server and `wavefire-bench` set
   `HIP_VISIBLE_DEVICES` for the engine they start.
 - Every card must be RDNA 4.
 - A number past the visible cards or a card listed twice stops the start with an error.
@@ -53,7 +53,7 @@ split`. More cards than a mode takes is refused with the most it takes. One mode
 
 ## Request pooling
 
-With `basalt serve --gpu 0,1 --gpu-mode pool`, the server runs one single-GPU engine per selected card. In a config file
+With `wavefire serve --gpu 0,1 --gpu-mode pool`, the server runs one single-GPU engine per selected card. In a config file
 set `"gpu": "0,1", "gpu-mode": "pool"` in the model entry. `gpu: all` uses every visible card. Each card needs room for
 its own model and KV cache. The slot limit `max-running` applies per replica. Pool mode has no
 `gpu-share` setting.

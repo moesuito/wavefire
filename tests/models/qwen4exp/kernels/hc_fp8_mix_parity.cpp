@@ -4,9 +4,9 @@
 // a checksum of all outputs, so two builds compare by it.
 //
 //     build/hc_fp8_mix_parity
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +14,7 @@
 #include <random>
 #include <vector>
 
-namespace K = basalt::kernels;
+namespace K = wavefire::kernels;
 
 namespace {
 constexpr int H = 2048, S = 4, KT = H * S, R = 256, TM = 8, CK = 3;

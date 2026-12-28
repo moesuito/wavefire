@@ -1,5 +1,5 @@
 // src/kernels/cuda/window_gemm_sliced.cuh - the decode window products against FP8 E4M3 matrices, K sliced across a
-// block's warps (see include/basalt/kernels/window_gemm.hpp).  No kernel is instantiated here.
+// block's warps (see include/wavefire/kernels/window_gemm.hpp).  No kernel is instantiated here.
 //
 // A block owns 16 rows of one matrix over the whole K; its KW warps each take a fixed slice of every group of KW * 64 KB
 // values (warp w: values w * 64 KB .. + 64 KB - 1 of the group), so there is no split across blocks, no workspace and
@@ -18,7 +18,7 @@
 
 #include "window_gemm.cuh"
 
-namespace basalt::kernels::wgemm::detail {
+namespace wavefire::kernels::wgemm::detail {
 
 template <int KW, int KB, int NT, int ST>
 struct SlicedCfg {
@@ -43,9 +43,9 @@ __device__ __forceinline__ uint16_t f32_to_bf16_rn_bits(float v) {
 }
 
 template <int N> __device__ __forceinline__ void cp_async_ca(void* smem, const void* gmem) {
-    if constexpr (N == 16) basalt::gpu::cp_sync_16(smem, gmem);
-    else if constexpr (N == 8) basalt::gpu::cp_sync_8(smem, gmem);
-    else basalt::gpu::cp_sync_4(smem, gmem);
+    if constexpr (N == 16) wavefire::gpu::cp_sync_16(smem, gmem);
+    else if constexpr (N == 8) wavefire::gpu::cp_sync_8(smem, gmem);
+    else wavefire::gpu::cp_sync_4(smem, gmem);
 }
 
 // One block's 16 rows: tile `tile` of the call's tiles.
@@ -190,4 +190,4 @@ __global__ __launch_bounds__((SlicedCfg<KW, KB, NT, ST>::kThreads)) void wgemm_s
     sliced_stage<KW, KB, NT, ST>(a, blockIdx.x, smem);
 }
 
-}  // namespace basalt::kernels::wgemm::detail
+}  // namespace wavefire::kernels::wgemm::detail

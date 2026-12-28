@@ -2,7 +2,7 @@
 // calls on a window's rows.
 #include "models/museglimmer/session_internal.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 model::Result Session::decode_window(const model::DecodeRequest& r) {
     if (r.n_tokens < 1) return {model::Status::Error, "museglimmer: an empty window"};
@@ -234,4 +234,4 @@ model::Result Session::set_history(const int32_t* tokens, int64_t n) {
     return {};
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

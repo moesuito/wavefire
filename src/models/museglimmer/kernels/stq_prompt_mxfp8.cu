@@ -7,9 +7,9 @@
 //   - SwiGLU + fused down input Hadamard-128 + MXFP8 quantization
 #include "stq_prompt_internal.cuh"
 
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -22,10 +22,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer::stq_detail {
+namespace wavefire::models::museglimmer::stq_detail {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 constexpr int kMxBT = 128;
 constexpr int kMxBR = 128;
@@ -45,7 +45,7 @@ void check_cuda_mx(const char* what) {
 
 
 __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, const void* p) {
-    basalt::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
+    wavefire::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
 }
 
 __device__ __forceinline__ float ue8m0_to_f32(uint32_t sb) {
@@ -338,8 +338,8 @@ union G12Lds {
 
 __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmArgs a) {
     using v4i32 = int32_t __attribute__((ext_vector_type(4)));
-    using basalt::gpu::wmma_v2i32;
-    using basalt::gpu::wmma_v8f32;
+    using wavefire::gpu::wmma_v2i32;
+    using wavefire::gpu::wmma_v8f32;
     alignas(16) __shared__ G12Lds sm;
 
     const int tid = (int) threadIdx.x;
@@ -677,4 +677,4 @@ void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const 
     run_single_mxfp8_strips(down, a_dn_codes, a_dn_scales, w_pool, w_pool_bytes, y, ld_y, M, st);
 }
 
-}  // namespace basalt::models::museglimmer::stq_detail
+}  // namespace wavefire::models::museglimmer::stq_detail

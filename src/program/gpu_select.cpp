@@ -1,11 +1,11 @@
 // src/program/gpu_select.cpp - see gpu_select.hpp.
-#include "basalt/program/gpu_select.hpp"
+#include "wavefire/program/gpu_select.hpp"
 
-#include "basalt/core/cuda_cc.hpp"
+#include "wavefire/core/cuda_cc.hpp"
 
-#include "basalt/log.hpp"
-#include "basalt/platform/dynlib.hpp"
-#include "basalt/platform/process.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/dynlib.hpp"
+#include "wavefire/platform/process.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -13,9 +13,9 @@
 #include <cmath>
 #include <cstring>
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
-namespace basalt::program {
+namespace wavefire::program {
 
 namespace {
 
@@ -297,7 +297,7 @@ std::vector<GpuCard> visible_gpus(bool& known) {
 
 void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& cards) {
     const std::string list = visible_list(visible, cards);
-    basalt::platform::set_env("HIP_VISIBLE_DEVICES", list);
+    wavefire::platform::set_env("HIP_VISIBLE_DEVICES", list);
 }
 
 std::string check_fixed_view(const std::vector<GpuCard>& visible, const std::vector<int>& cards) {
@@ -357,8 +357,8 @@ bool select_gpus(const std::string& text, const std::string& mode_text, const st
     const std::vector<GpuCard> visible = visible_gpus(known);
     const GpuChoice c = choose_gpus(spec, mode, share_text, visible, known);
     if (!c.error.empty()) { err = c.error; return false; }
-    for (const std::string& s : c.notes) basalt::log::info(label, "%s", s.c_str());
-    if (!c.warning.empty()) basalt::log::warn(label, "%s", c.warning.c_str());
+    for (const std::string& s : c.notes) wavefire::log::info(label, "%s", s.c_str());
+    if (!c.warning.empty()) wavefire::log::warn(label, "%s", c.warning.c_str());
     apply_gpus(visible, c.cards);
     used.clear();
     for (int i : c.cards) used.push_back((size_t) i < visible.size() ? visible[(size_t) i] : unknown_card(i));
@@ -366,4 +366,4 @@ bool select_gpus(const std::string& text, const std::string& mode_text, const st
     return true;
 }
 
-}  // namespace basalt::program
+}  // namespace wavefire::program

@@ -3,8 +3,8 @@
 // reserve and margin, the cut model::split_cut takes from them, and which card runs a layer.
 #include "models/museglimmer/split.hpp"
 
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/prompt.hpp"
 
@@ -14,7 +14,7 @@
 #include <random>
 #include <vector>
 
-using namespace basalt::models::museglimmer;
+using namespace wavefire::models::museglimmer;
 
 namespace {
 int fail = 0;
@@ -44,13 +44,13 @@ int main() {
     head.name = "output";
     head.bytes = 7777;
     p.tensors[head.name] = head;
-    basalt::model::GpuCards c;
-    c.mode = basalt::program::GpuMode::Split;
+    wavefire::model::GpuCards c;
+    c.mode = wavefire::program::GpuMode::Split;
     c.cards.resize(2);
     c.cards[0].free = 2 * kSplitMargin + 100000;
     c.cards[1].free = kSplitMargin + 50000;
     const uint64_t cell = (uint64_t) kv_cell_bytes(KvType::F16, 2, 64);
-    const basalt::model::SplitSpec s = split_spec_of(p, 4096, KvType::F16, c, 3000, 200, kSplitMargin);
+    const wavefire::model::SplitSpec s = split_spec_of(p, 4096, KvType::F16, c, 3000, 200, kSplitMargin);
     check(s.layer.size() == 4 && s.layer[0] == 1500 + 2 * cell * 1152, "a window layer: its tensors and its ring (128 + 1024, whole 96s)");
     check(s.layer[3] == 1500 + 2 * cell * 4096, "a global layer: its tensors and its cells at the context");
     check(s.fixed.size() == 2 && s.fixed[0] == 3200 && s.fixed[1] == 200, "the main card's fixed part and each card's own");
@@ -95,7 +95,7 @@ int main() {
         }
         const uint64_t expected_layer = stq_pair_blob_bytes(8704, 6656, 56) + stq_pair_blob_bytes(6656, 4096, 56) +
                                         2 * stq_pair_blob_bytes(19968, 6656, 48) + stq_pair_blob_bytes(6656, 19968, 48);
-        const basalt::model::SplitSpec ss = split_spec_of(ps, 8192, KvType::I8, c, 0, 0, kSplitMargin);
+        const wavefire::model::SplitSpec ss = split_spec_of(ps, 8192, KvType::I8, c, 0, 0, kSplitMargin);
         const uint64_t gcell = (uint64_t) kv_cell_bytes(KvType::I8, 2, 128);
         check(ss.layer[3] == expected_layer + 2 * gcell * 8192, "STQ global layer bytes include all 5 STQ blobs + KV");
         const uint64_t pp_nv = PromptPath::bytes(ps.geo, false, false), pp_stq = PromptPath::bytes(ps.geo, false, true);
@@ -107,7 +107,7 @@ int main() {
 
     // Wide-K (> kExl3MaxN = 8192) CPU PAIR1 reference parity: K = 19968 (ffn_down width), rows = 128, n = 48.
     {
-        namespace cpu = basalt::kernels::cpu;
+        namespace cpu = wavefire::kernels::cpu;
         constexpr int K = 19968, rows = 128, n = 48;
         const int tid = cpu::kStqPairTypeBase + (n - 24) / 2;
         std::mt19937 rng(42);
@@ -118,8 +118,8 @@ int main() {
         }
         std::uniform_real_distribution<float> sd(0.5f, 1.25f);
         std::vector<uint16_t> suh(K), svh(rows);
-        for (int i = 0; i < K; ++i) suh[(size_t) i] = basalt::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
-        for (int i = 0; i < rows; ++i) svh[(size_t) i] = basalt::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
+        for (int i = 0; i < K; ++i) suh[(size_t) i] = wavefire::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
+        for (int i = 0; i < rows; ++i) svh[(size_t) i] = wavefire::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
         std::normal_distribution<float> nd(0.f, 1.f);
         std::vector<float> x(2 * K);
         for (float& v : x) v = nd(rng);

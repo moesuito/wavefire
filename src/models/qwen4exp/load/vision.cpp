@@ -1,11 +1,11 @@
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/models/qwen4exp/shared_names.hpp"
-#include "basalt/models/qwen4exp/vision_geometry.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/models/qwen4exp/shared_names.hpp"
+#include "wavefire/models/qwen4exp/vision_geometry.hpp"
+#include "wavefire/platform/memory.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
 
-namespace basalt::models::qwen4exp::generate {
+namespace wavefire::models::qwen4exp::generate {
 
 int vision(Context& context) {
     auto& o = *context.o;
@@ -24,58 +24,58 @@ int vision(Context& context) {
     // the hash and the table's per-head bias read the same head ranges
     // (a pack without per-layer embeddings, Qwen4-MoE's default, has no PLE tensors and wires none)
     const bool has_ple = wt.find("blk.1.ple_key.weight") != nullptr;
-    basalt::kernels::PleConsts ple_consts;
+    wavefire::kernels::PleConsts ple_consts;
     if (has_ple) {
         if (!o.ple_io_given && !o.diag_rows) {
-            basalt::platform::HostMemory hm;
-            if (basalt::platform::host_available_memory(hm) && hm.available >= (96ULL << 30)) {
+            wavefire::platform::HostMemory hm;
+            if (wavefire::platform::host_available_memory(hm) && hm.available >= (96ULL << 30)) {
                 o.ple_io = "ram";
-                basalt::log::info("basalt generate", "ple-io: auto -> ram (%.1f GiB host RAM available)", (double) hm.available / 1073741824.0);
+                wavefire::log::info("wavefire generate", "ple-io: auto -> ram (%.1f GiB host RAM available)", (double) hm.available / 1073741824.0);
             }
         }
         std::string perr;
         try {
-            perr = basalt::kernels::ple_consts_from_meta(basalt::GgufFile(o.native_shards.front()), ple_consts);
+            perr = wavefire::kernels::ple_consts_from_meta(wavefire::GgufFile(o.native_shards.front()), ple_consts);
         } catch (const std::exception& e) {
             perr = e.what();
         }
         if (!perr.empty()) {
-            basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), perr.c_str());
+            wavefire::log::error("wavefire generate", "%s: %s", o.model.c_str(), perr.c_str());
             return 1;
         }
     }
-    basalt::kernels::PleTable ple_table;
-    std::vector<float> ple_emb_host((size_t) basalt::kernels::ple_n_embd());
+    wavefire::kernels::PleTable ple_table;
+    std::vector<float> ple_emb_host((size_t) wavefire::kernels::ple_n_embd());
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     if (has_ple) {
-        if (!o.ple_io_given && basalt::core::current_device_integrated()) {
-            const uint64_t table_b = basalt::kernels::PleTable::table_bytes(o.model);
+        if (!o.ple_io_given && wavefire::core::current_device_integrated()) {
+            const uint64_t table_b = wavefire::kernels::PleTable::table_bytes(o.model);
             size_t own_free = 0, own_total = 0;
-            if (!basalt::core::nvml_device_memory(own_free, own_total)) own_free = 0;
+            if (!wavefire::core::nvml_device_memory(own_free, own_total)) own_free = 0;
             AutoPleInputs ap;
             ap.integrated = true;
             ap.ple_io_given = o.ple_io_given;
             ap.table_bytes = table_b;
             ap.expert_bytes = context.expert_total_bytes != nullptr ? *context.expert_total_bytes : 0;
             ap.carveout_free = own_free;
-            ap.ram_available = basalt::platform::available_memory();
-            ap.commit_available = basalt::platform::available_commit();
-            ap.ram_reserve = basalt::platform::ram_reserve();
+            ap.ram_available = wavefire::platform::available_memory();
+            ap.commit_available = wavefire::platform::available_commit();
+            ap.ram_reserve = wavefire::platform::ram_reserve();
             if (auto_ple_in_ram(ap)) {
                 o.ple_io = "ram";
-                basalt::log::info("basalt generate", "n-gram table: auto-selected --ple-io ram on integrated GPU (%.2f GiB)",
+                wavefire::log::info("wavefire generate", "n-gram table: auto-selected --ple-io ram on integrated GPU (%.2f GiB)",
                                   (double) table_b / 1073741824.0);
             }
         } else if (!o.ple_io_given && !o.diag_rows) {
-            basalt::platform::HostMemory hm;
-            if (basalt::platform::host_available_memory(hm) && hm.available >= (96ULL << 30)) {
+            wavefire::platform::HostMemory hm;
+            if (wavefire::platform::host_available_memory(hm) && hm.available >= (96ULL << 30)) {
                 o.ple_io = "ram";
-                basalt::log::info("basalt generate", "ple-io: auto -> ram (%.1f GiB host RAM available)", (double) hm.available / 1073741824.0);
+                wavefire::log::info("wavefire generate", "ple-io: auto -> ram (%.1f GiB host RAM available)", (double) hm.available / 1073741824.0);
             }
         }
-        basalt::kernels::PleIoOptions pio;
-        pio.mode = o.ple_io == "ram" ? basalt::kernels::PleIo::Mmap : basalt::kernels::PleIo::Direct;
+        wavefire::kernels::PleIoOptions pio;
+        pio.mode = o.ple_io == "ram" ? wavefire::kernels::PleIo::Mmap : wavefire::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
         pio.reads = context.reads;   // the table in RAM is a part of the start's one pass
         pio.consts = ple_consts;
@@ -88,41 +88,41 @@ int vision(Context& context) {
         {
             pio.keepalive_ms = 40.0;
             pio.keepalive_window_s = 60.0;
-            if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
+            if (pio.mode != wavefire::kernels::PleIo::Direct) pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.model, err, pio)) {
             return fatal_start_error(err);
         }
         // a token's sixteen rows are one hidden-wide vector: the table's row width is the model's (n_embd / 16)
-        if ((int64_t) ple_table.head_dim() * basalt::kernels::PLE_N_HEADS != g.n_embd) {
-            basalt::log::error("basalt generate", "%s: the n-gram table's rows are %d wide; the model's hidden size %lld needs %lld",
+        if ((int64_t) ple_table.head_dim() * wavefire::kernels::PLE_N_HEADS != g.n_embd) {
+            wavefire::log::error("wavefire generate", "%s: the n-gram table's rows are %d wide; the model's hidden size %lld needs %lld",
                                o.model.c_str(), ple_table.head_dim(), (long long) g.n_embd,
-                               (long long) (g.n_embd / basalt::kernels::PLE_N_HEADS));
+                               (long long) (g.n_embd / wavefire::kernels::PLE_N_HEADS));
             return 1;
         }
-        if (pio.mode == basalt::kernels::PleIo::Direct) {
+        if (pio.mode == wavefire::kernels::PleIo::Direct) {
             // --ple-io direct's random reads (up to --ple-inflight at once) are for SSDs; a rotational disk can take
             // longer than the stall watchdog's limit for one prompt chunk's rows.  Recommended, not forced.
             std::string dev;
-            if (basalt::platform::disk_rotational(o.model, dev) == 1)
-                basalt::log::warn("basalt generate", "the n-gram table (%s) is on a rotational disk (%s): "
+            if (wavefire::platform::disk_rotational(o.model, dev) == 1)
+                wavefire::log::warn("wavefire generate", "the n-gram table (%s) is on a rotational disk (%s): "
                                      "--ple-io direct reads it at random and can stall a prompt for minutes. "
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
                                      "recommended", o.model.c_str(), dev.c_str());
         }
         if (pio.keepalive_ms > 0)
-            basalt::log::info("basalt generate", "the SSD is kept awake while rows are read: one page of the table after "
+            wavefire::log::info("wavefire generate", "the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request ", pio.keepalive_ms, pio.keepalive_window_s);
-        else if (pio.mode == basalt::kernels::PleIo::Direct)
-            basalt::log::info("basalt generate", "SSD keep-alive off: the SSD may fall asleep between reads");
-        const basalt::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
-        const basalt::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");
-        const basalt::core::WeightRef* wnk = wt.find("blk.1.ple_norm_key.weight");
-        const basalt::core::WeightRef* wnq = wt.find("blk.1.ple_norm_query.weight");
-        const basalt::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
-        const basalt::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
+        else if (pio.mode == wavefire::kernels::PleIo::Direct)
+            wavefire::log::info("wavefire generate", "SSD keep-alive off: the SSD may fall asleep between reads");
+        const wavefire::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
+        const wavefire::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");
+        const wavefire::core::WeightRef* wnk = wt.find("blk.1.ple_norm_key.weight");
+        const wavefire::core::WeightRef* wnq = wt.find("blk.1.ple_norm_query.weight");
+        const wavefire::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
+        const wavefire::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
         if (!wk || !wv || !wnk || !wnq || !wnc || !wc) {
-            basalt::log::error("basalt generate", "the model has no blk.1.ple_* tensors, so the PLE cannot be wired");
+            wavefire::log::error("wavefire generate", "the model has no blk.1.ple_* tensors, so the PLE cannot be wired");
             return 1;
         }
         // `ple_key` is S2 and the loader has already widened its scales to f32, so the two planes are located
@@ -137,7 +137,7 @@ int vision(Context& context) {
         if (wk->quantized()) {
             if (!wk->native_data || (wk->native_type != 42 && wk->native_type != 18 && wk->native_type != 23 &&
                                      wk->native_type != 8) || !wk->native_q8_1) {
-                basalt::log::error("basalt generate", "native PLE key is absent or incompatible");
+                wavefire::log::error("wavefire generate", "native PLE key is absent or incompatible");
                 return 1;
             }
             ss.ple.w.key_native_data = wk->native_data;
@@ -152,10 +152,10 @@ int vision(Context& context) {
         // the kernel the low halves of the f32 words: a plausible wrong layer-1 routing, not an error.  The converter
         // narrows it (index kind 3); a file that was not converted that way is refused here.  BF16 (kind 4) has the
         // same size and is not F16.
-        const bool f16 = wc->kind == basalt::core::WeightKind::F16InF32 ||
-                         (wc->kind == basalt::core::WeightKind::Verbatim && wc->code_bits == 0);
+        const bool f16 = wc->kind == wavefire::core::WeightKind::F16InF32 ||
+                         (wc->kind == wavefire::core::WeightKind::Verbatim && wc->code_bits == 0);
         if (!f16 || wc->bytes != (uint64_t) wc->elements * 2) {
-            basalt::log::error("basalt generate", "blk.1.ple_conv1d.weight is not stored as F16 (index kind %d, "
+            wavefire::log::error("wavefire generate", "blk.1.ple_conv1d.weight is not stored as F16 (index kind %d, "
                                  "%llu B for %lld values); the PLE conv1d kernel reads F16 - convert the model again "
                                  "with tools/convert/convert.py",
                          (int) wc->kind, (unsigned long long) wc->bytes, (long long) wc->elements);
@@ -170,9 +170,9 @@ int vision(Context& context) {
         // `ss.ple.hist` and the ready() check wait for `session_init`, which carves the history - the session is
         // allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
-        if (cudaMalloc((void**) &ple_emb_dev, (size_t) basalt::kernels::ple_n_embd() * 4) != cudaSuccess ||
-            cudaMalloc((void**) &ple_scratch, basalt::core::ple_run_scratch_bytes()) != cudaSuccess) {
-            basalt::log::error("basalt generate", "the PLE buffers failed");
+        if (cudaMalloc((void**) &ple_emb_dev, (size_t) wavefire::kernels::ple_n_embd() * 4) != cudaSuccess ||
+            cudaMalloc((void**) &ple_scratch, wavefire::core::ple_run_scratch_bytes()) != cudaSuccess) {
+            wavefire::log::error("wavefire generate", "the PLE buffers failed");
             return 1;
         }
         ss.ple.emb_dev = ple_emb_dev;
@@ -182,38 +182,38 @@ int vision(Context& context) {
     // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
     // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
     // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
-    basalt::vision::CudaEncoder vis_enc;
+    wavefire::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
     if (o.vision_in_engine && o.serve) {
         const auto t0 = Clock::now();
         std::string verr;
-        basalt::vision::Mmproj mp;
+        wavefire::vision::Mmproj mp;
         if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
         if (!verr.empty() || !mp.open(context.srcs->vision, verr) || !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
-            basalt::log::error("basalt generate", "the image encoder: %s", verr.c_str());
+            wavefire::log::error("wavefire generate", "the image encoder: %s", verr.c_str());
             return 1;
         }
         mp.release();
         void* tmp = nullptr;
         const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
         if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
-            basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
+            wavefire::log::error("wavefire generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
             return 1;
         }
-        const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
-        const basalt::vision::Geometry geo = vision_geometry();
-        const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
+        const wavefire::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+        const wavefire::vision::Geometry geo = vision_geometry();
+        const wavefire::vision::Size sz = wavefire::vision::fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;
-        basalt::vision::normalize_planar(basalt::vision::to_canvas(gray, sz), planar);
-        basalt::vision::patchify(planar, sz, geo, patches);
+        wavefire::vision::normalize_planar(wavefire::vision::to_canvas(gray, sz), planar);
+        wavefire::vision::patchify(planar, sz, geo, patches);
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
         cudaFree(tmp);
         if (!warm) {
-            basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
+            wavefire::log::error("wavefire generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+        wavefire::log::info("wavefire serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
                              "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
                      (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
                      std::chrono::duration<double>(Clock::now() - t0).count());
@@ -222,11 +222,11 @@ int vision(Context& context) {
     float* d_parts = nullptr;
     if (cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
         cudaMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
-        basalt::log::error("basalt generate", "the parts buffer failed");
+        wavefire::log::error("wavefire generate", "the parts buffer failed");
         return 1;
     }
 
-    basalt::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
+    wavefire::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
 
     context.ple_table = &ple_table;
     context.vis_enc = &vis_enc;

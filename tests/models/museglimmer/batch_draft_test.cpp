@@ -4,11 +4,11 @@
 // and every slot's draft ids and confidences, must be its twin's bit for bit: the rings the batch wrote are the ones each
 // slot's own commit writes, and a block's path does not depend on the blocks beside it in its pass. A twin's block drafted
 // alone (draft_begin) offers the solo window's tree: its nodes marked by the chance 2, the first the path's first draft.
-// Needs a Muse Glimmer pack with its drafter (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either.
+// Needs a Muse Glimmer pack with its drafter (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either.
 #include "models/museglimmer/adapter.hpp"
 
-#include "basalt/core/start_refusal.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/core/start_refusal.hpp"
+#include "wavefire/program/options.hpp"
 
 #include <cuda_runtime.h>
 
@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-using namespace basalt;
+using namespace wavefire;
 
 namespace {
 
@@ -41,11 +41,11 @@ constexpr int kSlots = 4, kDrafts = 15, kWindow = 3;
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();

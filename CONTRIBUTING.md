@@ -54,10 +54,10 @@ ctest --test-dir build -R q8_mma_parity --output-on-failure
 
 **Microbenchmark.** Time per call and GB/s of weights read, before and after. On an RX 9060 XT a good kernel reads weights at about 300 GB/s.
 
-**End to end.** `basalt-bench` with the old and the new build in ABBA order (old, new, new, old), in one session, with nothing else using the card:
+**End to end.** `wavefire-bench` with the old and the new build in ABBA order (old, new, new, old), in one session, with nothing else using the card:
 
 ```sh
-basalt-bench --model PACK --engine build-old/bin/basalt -p 4096,16384 -t conv,struct,prose --seed 1 -- --kv nvfp4
+wavefire-bench --model PACK --engine build-old/bin/wavefire -p 4096,16384 -t conv,struct,prose --seed 1 -- --kv nvfp4
 ```
 
 Report all four runs. Sampled text can take another path after a change, so compare milliseconds per window as well as tokens per second.

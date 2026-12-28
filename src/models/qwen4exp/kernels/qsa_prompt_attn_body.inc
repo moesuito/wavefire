@@ -1,5 +1,5 @@
 // qsa_prompt_attn_body.inc - the code of qsa_prompt_attn.cu, included once per shape: Q4_NS names the namespace of the copy and Q4_SHAPE the
-// shape its constants come from (include/basalt/models/qwen4exp/shape.hpp).
+// shape its constants come from (include/wavefire/models/qwen4exp/shape.hpp).
 namespace Q4_NS {
 namespace {
 
@@ -14,12 +14,12 @@ constexpr int QS = HD + 8;        // q row stride in halves (bank-conflict-free 
 
 // m16n8k16 with f16 inputs and FP32 accumulation.
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, const uint32_t* b) {
-    basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[0], b[1]);
 }
 
 __device__ __forceinline__ void mma161616(float* c0, float* c1, const uint32_t* a,
                                           const uint32_t* b0, const uint32_t* b1) {
-    basalt::gpu::mma_m16n16k16_f32_f16(c0[0], c0[1], c0[2], c0[3],
+    wavefire::gpu::mma_m16n16k16_f32_f16(c0[0], c0[1], c0[2], c0[3],
                                        c1[0], c1[1], c1[2], c1[3],
                                        a[0], a[1], a[2], a[3],
                                        b0[0], b0[1], b1[0], b1[1]);
@@ -550,13 +550,13 @@ __device__ __forceinline__ int swz16(int row, int row_bytes, int chunk) {
 }
 __device__ __forceinline__ const void* smem_addr(const void* p) { return p; }
 __device__ __forceinline__ void ldsm_x4(uint32_t* r, const void* a) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], a);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], a);
 }
 __device__ __forceinline__ void ldsm_x2(uint32_t* r, const void* a) {
-    basalt::gpu::ldmatrix_x2(r[0], r[1], a);
+    wavefire::gpu::ldmatrix_x2(r[0], r[1], a);
 }
 __device__ __forceinline__ void ldsm_x4_t(uint32_t* r, const void* a) {
-    basalt::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], a);
+    wavefire::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], a);
 }
 template <int BYTES>
 __device__ __forceinline__ void cp_async_zfill(void* smem, const void* gmem, bool valid) {
@@ -1263,7 +1263,7 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
         std::exit(1);
     }
     return true;
@@ -1294,7 +1294,7 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
         std::exit(1);
     }
     return true;

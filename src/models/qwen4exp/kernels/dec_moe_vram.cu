@@ -2,7 +2,7 @@
 #include "dec_moe_prelude.cuh"
 #include "dec_moe_vram.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 
 // cooperative: the grid is resident at once (the down items wait on other blocks' gate/up items)
 template<typename F>
@@ -18,7 +18,7 @@ void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, cons
         : cudaLaunchKernel((const void*) kernel, dim3((unsigned) blocks), dim3(kDmThreads),
                            params, 0, (cudaStream_t) stream);
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dec_moe_vram: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "dec_moe_vram: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -41,4 +41,4 @@ int dm_vram_pair_launch(const NativeExpertLayout& L, bool tma, const DmPlan* pla
     return blocks;
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

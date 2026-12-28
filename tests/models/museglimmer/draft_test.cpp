@@ -4,12 +4,12 @@
 // confidences within 0.018, and the same block for both sessions bit for bit. A block drafted alone (draft_begin) offers
 // the candidates' best-first tree for a solo window instead: 15 nodes marked by the chance 2, the first the path's first
 // draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its drafter (argument or
-// BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's community port (its
+// WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's community port (its
 // reference's first draft after this anchor).
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/pack.hpp"
 
-#include "basalt/program/options.hpp"
+#include "wavefire/program/options.hpp"
 
 #include <cuda_runtime.h>
 
@@ -21,7 +21,7 @@
 #include <memory>
 #include <string>
 
-using namespace basalt;
+using namespace wavefire;
 
 namespace {
 
@@ -41,11 +41,11 @@ void need(const model::Result& e, const char* what) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();

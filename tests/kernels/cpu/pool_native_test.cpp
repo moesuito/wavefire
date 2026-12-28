@@ -8,13 +8,13 @@
 // experts (more than the pool's buffers too), 1 to 8 tokens per expert, at several active worker counts, with a
 // pause longer than the workers' spin in the middle, and fails on the first differing word or untouched output.
 // `--bench` prints the time and rate of one layer of 15 experts.
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/ggml/ggml.h"
-#include "basalt/kernels/cpu/expert.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/cpu/native_expert.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/kernels/cpu/swiglu.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/kernels/cpu/expert.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/kernels/cpu/native_expert.hpp"
+#include "wavefire/kernels/cpu/pool.hpp"
+#include "wavefire/kernels/cpu/swiglu.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -27,7 +27,7 @@
 #include <thread>
 #include <vector>
 
-namespace cpu = basalt::kernels::cpu;
+namespace cpu = wavefire::kernels::cpu;
 
 namespace {
 

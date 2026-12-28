@@ -1,29 +1,29 @@
-// src/models/qwen4exp/kernels/kv_stream.cu - see include/basalt/models/qwen4exp/kernels/kv_stream.hpp.
-#include "basalt/core/device_copy.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/wait_abort.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+// src/models/qwen4exp/kernels/kv_stream.cu - see include/wavefire/models/qwen4exp/kernels/kv_stream.hpp.
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/wait_abort.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_disk.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_stream.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_k8v5.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "kv_stream: %s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "kv_stream: %s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -303,14 +303,14 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
                        void* stream) {
     if (n_q <= 0) return;
     if (s.n_head_kv * s.page_size * (s.head_dim / KV_Q8_GROUP) * 2 % 16 != 0) {
-        basalt::log::error("basalt", "kv_stream: a block's scale run must be a multiple of 16 bytes");
+        wavefire::log::error("wavefire", "kv_stream: a block's scale run must be a multiple of 16 bytes");
         std::exit(1);
     }
     // one sweep step looks at RT consecutive slots `(hand + thread) % n_slots`; with fewer slots than RT two
     // threads see the same slot and may both take it for two different misses.  The engine never streams with fewer
     // than qsa_kv_resident_min() / page_size = 5,120 slots, so this is a guard, not a limit.
     if (m.n_slots < kKvStreamMinSlots) {
-        basalt::log::error("basalt", "kv_stream: %lld slots is fewer than the resolve block (%d): the clock sweep would take a "
+        wavefire::log::error("wavefire", "kv_stream: %lld slots is fewer than the resolve block (%d): the clock sweep would take a "
                              "slot twice", (long long) m.n_slots, RT);
         std::exit(1);
     }
@@ -326,7 +326,7 @@ void kv_stream_resolve_seg(const QsaSegTable& t, const int32_t* ids, const int32
     static_assert(kKvStreamMinSlots == RT, "a streamed slot's pool holds at least one sweep step");
     if (t.n_seg <= 0) return;
     if (s.n_head_kv * s.page_size * (s.head_dim / KV_Q8_GROUP) * 2 % 16 != 0) {
-        basalt::log::error("basalt", "kv_stream: a block's scale run must be a multiple of 16 bytes");
+        wavefire::log::error("wavefire", "kv_stream: a block's scale run must be a multiple of 16 bytes");
         std::exit(1);
     }
     // the slots' pool sizes live in the device table: the caller holds every streamed slot to kKvStreamMinSlots
@@ -381,7 +381,7 @@ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int 
 KvStreamCounters kv_stream_counters(const KvStreamMap& m) {
     int32_t c[kKvCtlInts] = {};
     KvStreamCounters r;
-    if (m.ctl == nullptr || basalt::core::device_copy(c, m.ctl, sizeof(c), cudaMemcpyDeviceToHost) != cudaSuccess) return r;
+    if (m.ctl == nullptr || wavefire::core::device_copy(c, m.ctl, sizeof(c), cudaMemcpyDeviceToHost) != cudaSuccess) return r;
     const unsigned long long* u = reinterpret_cast<const unsigned long long*>(c + 4);
     r.misses = u[0];
     r.lookups = u[1];
@@ -641,11 +641,11 @@ void kv_stream_resolve_disk(KvStreamMap m, const QsaAttnPools& slots, const KvHo
                             const QsaShapes& s, void* stream) {
     if (disk.doorbell == nullptr || m.ctl == nullptr || n_q <= 0 || cap <= 0) return;
     if (m.n_slots < RT) {
-        basalt::log::error("basalt", "kv_stream_resolve_disk: %lld slots < %d resolve block", (long long) m.n_slots, RT);
+        wavefire::log::error("wavefire", "kv_stream_resolve_disk: %lld slots < %d resolve block", (long long) m.n_slots, RT);
         std::exit(1);
     }
     if (s.n_head_kv * s.page_size * (s.head_dim / KV_Q8_GROUP) * 2 % 16 != 0) {
-        basalt::log::error("basalt", "kv_stream_resolve_disk: a block's scale run must be a multiple of 16 bytes");
+        wavefire::log::error("wavefire", "kv_stream_resolve_disk: a block's scale run must be a multiple of 16 bytes");
         std::exit(1);
     }
     unsigned long long* abort_word = wait_abort_device_word();
@@ -709,4 +709,4 @@ void kv_disk_unpack_to_stage(const QsaAttnPools& stage, int64_t stage_off, int64
     check("disk unpack stage");
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

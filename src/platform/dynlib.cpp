@@ -1,20 +1,20 @@
-// src/platform/dynlib.cpp - see include/basalt/platform/dynlib.hpp.
-#include "basalt/platform/dynlib.hpp"
+// src/platform/dynlib.cpp - see include/wavefire/platform/dynlib.hpp.
+#include "wavefire/platform/dynlib.hpp"
 
 #include <algorithm>
 #include <string>
 #include <vector>
 
-#include "basalt/platform/file.hpp"
+#include "wavefire/platform/file.hpp"
 
 #if defined(_WIN32)
-#include "basalt/platform/win.hpp"
+#include "wavefire/platform/win.hpp"
 #else
 #include <dlfcn.h>
 #include <link.h>
 #endif
 
-namespace basalt::platform {
+namespace wavefire::platform {
 
 #if defined(_WIN32)
 namespace {
@@ -142,4 +142,4 @@ void* DynLib::address(const char* name) const { return h_ == nullptr ? nullptr :
 void DynLib::reset() { h_ = nullptr; }   // never dlclosed, as before: the management library stays loaded
 #endif
 
-}  // namespace basalt::platform
+}  // namespace wavefire::platform

@@ -1,9 +1,9 @@
 // tests/models/qwen4exp/kernels/gdn_dec_hip_parity.cpp - the decode window's GDN recurrence (gdn_dec_hip.hpp) against a double
 // reference at Qwen4-35B-A3B's shape: the conv rows, the gates and the quantized output of every window of 1 to 16 tokens,
 // and the state a single token writes back.  A token's bits must not depend on how many follow it.
-#include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +13,7 @@
 #include <random>
 #include <vector>
 
-using namespace basalt::kernels;
+using namespace wavefire::kernels;
 
 namespace {
 

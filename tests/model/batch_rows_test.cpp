@@ -1,7 +1,7 @@
 // tests/model/batch_rows_test.cpp - every model that batches sizes its batch windows from the slots a start runs
 // (--max-running) through model::batch_window_rows, so a start of fewer slots holds fewer rows and reserves less.
-#include "basalt/model/batch_rows.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/model/batch_rows.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cstdio>
 #include <functional>
@@ -20,7 +20,7 @@ void check(bool ok, const std::string& what) {
 void model_rows(const char* name, const std::function<int(int)>& rows, int window, int cap) {
     bool same = true, grows = true;
     for (int n = 1; n <= 64; ++n) {
-        same = same && rows(n) == basalt::model::batch_window_rows(n, window, cap);
+        same = same && rows(n) == wavefire::model::batch_window_rows(n, window, cap);
         grows = grows && (n == 1 || rows(n) >= rows(n - 1));
     }
     check(same, std::string(name) + ": rows from model::batch_window_rows");
@@ -31,12 +31,12 @@ void model_rows(const char* name, const std::function<int(int)>& rows, int windo
 }  // namespace
 
 int main() {
-    using basalt::model::batch_window_rows;
+    using wavefire::model::batch_window_rows;
     check(batch_window_rows(1, 8, 256) == 8 && batch_window_rows(8, 8, 256) == 64 && batch_window_rows(64, 8, 256) == 256,
           "the rule: slots x window, at most the cap");
     check(batch_window_rows(0, 8, 256) == 8, "no slots count as one");
 
-    namespace q = basalt::kernels;
+    namespace q = wavefire::kernels;
     model_rows("qwen4exp", [](int n) { return q::verify_window_rows(n, 0); }, q::kVerifySegMaxT, q::kVerifyMaxT);
     check(q::verify_window_rows(1, 5) == 8 && q::verify_window_rows(0, 5) == 5, "qwen4exp: a solo verifier keeps --spec rows");
 

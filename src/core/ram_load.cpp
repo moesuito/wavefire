@@ -1,12 +1,12 @@
 // src/core/ram_load.cpp - the RAM tier's memory: allocation, pinning and registration.
-#include "basalt/core/ram_load.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/vmm.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/core/ram_load.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/vmm.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -16,7 +16,7 @@
 #include <thread>
 #include <utility>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 namespace {
 
@@ -142,7 +142,7 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
         if (e == cudaSuccess) return true;
         p.refused = cudaGetErrorString(e);
         if (off != 0 || n != bytes)
-            basalt::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
+            wavefire::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
                 (unsigned long long) (off >> 20), (unsigned long long) (n >> 20), (int) e, p.refused.c_str());
         (void) cudaGetLastError();
         return false;
@@ -422,4 +422,4 @@ std::vector<RamPin> pin_ram_spans(const std::vector<uint8_t*>& spans, const std:
     return pins;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

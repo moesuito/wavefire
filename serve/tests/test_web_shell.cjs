@@ -25,7 +25,7 @@ function boot(url) {
     history: { pushState(_s, _t, href) { setUrl(href); log.push("push " + loc.pathname); } },
     window: { addEventListener: (t, f) => { listeners[t] = f; } },
     BTViews: { console: view("console"), requests: view("requests") },
-    BTI18N: { t: k => k === "static.monitor.basaltRequests" ? "Wavefire requests" : k, onChange(fn) { ctx.onLang = fn; } },
+    BTI18N: { t: k => k === "static.monitor.wavefireRequests" ? "Wavefire requests" : k, onChange(fn) { ctx.onLang = fn; } },
     BTBar: { page: null, init(_el, p) { this.page = p; log.push("bar " + p); }, setPage(p) { this.page = p; }, follow(cb) { ctx.onState = cb; return () => log.push("reconnect"); } },
     BTLock: { init(cb) { ctx.onKey = cb; } },
   };
@@ -135,7 +135,7 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
 // a language switch re-titles the page in place
 {
   const b = boot("/api-monitor");
-  b.ctx.BTI18N.t = k => (k === "static.monitor.basaltRequests" ? "Solicitudes de Wavefire" : k);
+  b.ctx.BTI18N.t = k => (k === "static.monitor.wavefireRequests" ? "Solicitudes de Wavefire" : k);
   b.ctx.onLang("es");
   assert.equal(b.doc.title, "Solicitudes de Wavefire");
 }

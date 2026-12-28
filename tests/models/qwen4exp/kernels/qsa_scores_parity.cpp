@@ -4,11 +4,11 @@
 // same in every window width; the selection identical to the reference top-k on continuous, tied and equal scores; then
 // a microbench line per kernel with the keys warm in L2 and flushed from it.
 //   qsa_scores_parity [iters]
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_select.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +19,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 void ck(cudaError_t e, const char* w) {

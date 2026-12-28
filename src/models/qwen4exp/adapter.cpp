@@ -4,18 +4,18 @@
 #include "models/qwen4exp/load/engine_local.hpp"
 #include "models/qwen4exp/meta.hpp"
 
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/core/model_file.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/core/model_file.hpp"
+#include "wavefire/models/qwen4exp/decode/layout.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
 #include "unicode_flags.hpp"
-#include "basalt/models/qwen4exp/options.hpp"
-#include "basalt/program/qwen_forms.hpp"
-#include "basalt/core/elastic_kv.hpp"
+#include "wavefire/models/qwen4exp/options.hpp"
+#include "wavefire/program/qwen_forms.hpp"
+#include "wavefire/core/elastic_kv.hpp"
 
 
-namespace basalt::models::qwen4exp {
+namespace wavefire::models::qwen4exp {
 namespace {
 
 constexpr const char* kPrefix = "qwen4exp.";
@@ -96,4 +96,4 @@ public:
 
 std::unique_ptr<model::ModelAdapter> make_adapter() { return std::make_unique<Adapter>(); }
 
-}  // namespace basalt::models::qwen4exp
+}  // namespace wavefire::models::qwen4exp

@@ -1,4 +1,4 @@
-// src/kernels/cuda/gdn_prompt.cu - the prompt path's GDN (include/basalt/kernels/gdn_prompt.hpp): gates, conv, and the
+// src/kernels/cuda/gdn_prompt.cu - the prompt path's GDN (include/wavefire/kernels/gdn_prompt.hpp): gates, conv, and the
 // gated delta rule in chunks of 16 tokens on the tensor cores.
 // Per chunk and key head, gdn_prepare_kernel convolves q/k and builds the L2-normalized BF16 q/k packet, and per value
 // head the within-chunk solve (I + L)^-1 diag(beta), the decayed q.k products and the cumulative decays;
@@ -6,20 +6,20 @@
 // Q S (TF32 / BF16 MMA), the residual through the solve, the output, and S = decay S + K^T diag(suffix) Delta.
 // Adapted from Infernix (Ian Ranson and contributors), src/ops/linear_attention/gated_delta_net/chunked/,
 // Apache-2.0: see THIRD_PARTY_LICENSES.
-#include "basalt/kernels/gdn_prompt.hpp"
-#include "basalt/prefill/i8_rows.cuh"
+#include "wavefire/kernels/gdn_prompt.hpp"
+#include "wavefire/prefill/i8_rows.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int S = 128, HK = 16;
@@ -50,24 +50,24 @@ __host__ __device__ constexpr int square_index(int row, int col) { return row * 
 
 __device__ __forceinline__ float ex2(float x) { return exp2f(x); }
 __device__ __forceinline__ void ldsm_x2(unsigned& r0, unsigned& r1, const void* p) {
-    basalt::gpu::ldmatrix_x2(r0, r1, p);
+    wavefire::gpu::ldmatrix_x2(r0, r1, p);
 }
 __device__ __forceinline__ void ldsm_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, const void* p) {
-    basalt::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
+    wavefire::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
 }
 __device__ __forceinline__ void ldsm_x4_t(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, const void* p) {
-    basalt::gpu::ldmatrix_x4_trans(r0, r1, r2, r3, p);
+    wavefire::gpu::ldmatrix_x4_trans(r0, r1, r2, r3, p);
 }
 __device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
 __device__ __forceinline__ void mma_tf32(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    basalt::gpu::mma_m16n8k8_f32_tf32(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k8_f32_tf32(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src, int bytes) {
-    basalt::gpu::cp_sync_masked_16(dst, src, bytes);
+    wavefire::gpu::cp_sync_masked_16(dst, src, bytes);
 }
 // FP32 or BF16 activations (a dense prompt chunk passes BF16 rows, a caller on the FP32 path FP32)
 __device__ __forceinline__ float ld1(const float* p) { return *p; }
@@ -275,7 +275,7 @@ template <int DV> __device__ __forceinline__ int value_index(int row, int col) {
     else return row * DV + col;
 }
 
-__device__ __forceinline__ void mbar_arrive(uint64_t* b) { basalt::gpu::mbar_arrive(b); }
+__device__ __forceinline__ void mbar_arrive(uint64_t* b) { wavefire::gpu::mbar_arrive(b); }
 
 template <class In, int HV, int DV>
 __global__ void __launch_bounds__((DV / 16) * 32, 4) gdn_chunk_coop_gfx12_kernel(
@@ -654,7 +654,7 @@ __global__ void gdn_conv_hist_kernel(float* __restrict__ hist, const In* __restr
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::abort();
     }
 }
@@ -732,7 +732,7 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
         static std::atomic<int> sms[64];
         int dev = 0;
         cudaGetDevice(&dev);
-        if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "gdn_recurrence: device %d out of range", dev); std::abort(); }
+        if (dev < 0 || dev >= 64) { wavefire::log::error("wavefire", "gdn_recurrence: device %d out of range", dev); std::abort(); }
         int n = sms[dev].load(std::memory_order_relaxed);
         if (!n) {
             cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
@@ -783,4 +783,4 @@ void gdn_prompt_warm() {
     (void) cudaFuncGetAttributes(&a, gdn_gates_kernel<32>);
     (void) cudaGetLastError();
 }
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

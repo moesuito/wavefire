@@ -1,9 +1,9 @@
 // src/models/museglimmer/session.cpp - a Muse Glimmer session's setup: the forward scratch its sessions share, the session's
 // own buffers, and make_session.
 #include "models/museglimmer/session_internal.hpp"
-#include "basalt/core/alloc_granule.hpp"
+#include "wavefire/core/alloc_granule.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 Shared::~Shared() {
     if (draft_done) cudaEventDestroy(draft_done);
@@ -239,4 +239,4 @@ std::unique_ptr<model::ModelSession> make_session(MuseGlimmerModel& model, std::
     return s;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -1,37 +1,37 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/platform/compiler.hpp"
-#include "basalt/platform/system.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/exl3_kernels.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/models/qwen4exp/kernels/native_moe.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
-#include "basalt/models/qwen4exp/kernels/gr.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/platform/system.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/exl3_kernels.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_moe.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/cvec.hpp"
+#include "wavefire/models/qwen4exp/kernels/gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 // post(l, group): experts, combine
 bool Verifier::WindowRecorder::post(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     if (g.dense()) return layer_tail(l);   // the feed-forward ran in `pre`
     const int n = T;
     const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
@@ -47,9 +47,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     const int32_t* p_start2 = pl + ptr_off + 4 * capx;
     float* hit_out = v_.hit_out_;
     float* parts_out = v_.parts_;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     const bool v8_stq = lay.native && lay.has_per_expert(l) && v_.v8_descs_ != nullptr &&
-                        basalt::kernels::cpu::stq_pair_supported(lay.gu_type(l, 0));
+                        wavefire::kernels::cpu::stq_pair_supported(lay.gu_type(l, 0));
     const Exl3ExpertDesc* v8_layer_descs =
         v8_stq ? (const Exl3ExpertDesc*) v_.v8_descs_ + (size_t) l * (size_t) g.n_expert : nullptr;
     // the VRAM groups now; the PCIe groups once the copy engine has landed them in staging.
@@ -57,7 +57,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf) {
         // the layer's GGUF formats (i-quant gate/up, Q2_0 / IQ4_NL down) or v8 per-expert STQ-PAIR1
         const auto& f = lay.fmt[(size_t) l];
-        const void* gx = f.gu_act == basalt::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
+        const void* gx = f.gu_act == wavefire::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
         if (v8_layer_descs != nullptr) {
             PdlScope ps(pdl);
             exl3_expert_grouped_v8_dev(f.n_embd, f.n_ff, v8_layer_descs, v_.ids_, gp, gs, gn, p_dst, p_tok, cap, cap,
@@ -74,7 +74,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
         // the grouped call's activation: the layer input's float rows (the route kernel's xm) or the q8_1 rows, by the
         // layer's activation kind (as native_expert_act_rows)
-        const void* gx = f.gu_act == basalt::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
+        const void* gx = f.gu_act == wavefire::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
         DmPlan* P = v_.dm_->plan;
         v_.landed_glue_ = false; stamp(l, 33);
         if (v8_layer_descs != nullptr) {
@@ -132,7 +132,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         }
         moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
     }
-    const bool wait_fork_events = !basalt::platform::is_windows();
+    const bool wait_fork_events = !wavefire::platform::is_windows();
     if (wait_fork_events && !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
     }
@@ -169,8 +169,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 // the shared expert's gate row
                 for (const char* nm : {"hc_ffn_down.weight", "hc_ffn_inject.weight", "hc_ffn_up.weight"}) {
                     const WeightRef* w = nv.get(nm);
-                    basalt::kernels::Hc8View hv;
-                    if (w != nullptr && basalt::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
+                    wavefire::kernels::Hc8View hv;
+                    if (w != nullptr && wavefire::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
                 }
                 for (const char* nm : {"ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"}) {
                     const WeightRef* w = nv.get(nm);
@@ -224,17 +224,17 @@ bool Verifier::WindowRecorder::post(int64_t l) {
 // the widest window whose combine layer l's first read forms once a token: the FP8 read's stream route, else one token
 int Verifier::WindowRecorder::comb_columns(int64_t l) const {
     const WeightRef* wd = l < g.n_layers ? LayerView(wt, l).get("hc_attn_down.weight") : nullptr;
-    return wd != nullptr && N == 2048 && basalt::kernels::hc_fp8_mix_has(wd->data) ? basalt::kernels::kHcFp8StreamColumns : 1;
+    return wd != nullptr && N == 2048 && wavefire::kernels::hc_fp8_mix_has(wd->data) ? wavefire::kernels::kHcFp8StreamColumns : 1;
 }
 
 void Verifier::WindowRecorder::flush_comb() {
     comb_def = false;
-    basalt::kernels::native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, g.n_embd, K, T, cs);
+    wavefire::kernels::native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, g.n_embd, K, T, cs);
 }
 
 // the layer's output is written (the last layer's, when the head does not fuse it) and a control vector applied
 bool Verifier::WindowRecorder::layer_tail(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int n = T;
     if (l == g.n_layers - 1) {
         if (!fuse_head_gr) {
@@ -249,7 +249,7 @@ bool Verifier::WindowRecorder::layer_tail(int64_t l) {
 
 // a dense model's feed-forward: gate and up on the ffn read's rows, silu(gate) * up, down, into the layer's output
 bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int n = T;
     const WeightRef *wg = need(v, "ffn_gate.weight", err), *wu = need(v, "ffn_up.weight", err),
                     *wd = need(v, "ffn_down.weight", err);
@@ -274,4 +274,4 @@ bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

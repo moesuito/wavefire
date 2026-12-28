@@ -1,13 +1,13 @@
 // src/platform/direct_file_internal.hpp - shared helpers for DirectFile's Windows and POSIX backends.
 #pragma once
 
-#include "basalt/platform/direct_file.hpp"
+#include "wavefire/platform/direct_file.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <string>
 
-namespace basalt::platform::direct_file_detail {
+namespace wavefire::platform::direct_file_detail {
 
 /// A queued read: `submit` only queues it; the pool's threads issue it.
 struct Pending {
@@ -38,4 +38,4 @@ inline void update_size(std::atomic<uint64_t>& sz, uint64_t end_off) {
     }
 }
 
-}  // namespace basalt::platform::direct_file_detail
+}  // namespace wavefire::platform::direct_file_detail

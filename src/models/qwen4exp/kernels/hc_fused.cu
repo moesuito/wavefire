@@ -1,16 +1,16 @@
-// src/models/qwen4exp/kernels/hc_fused.cu - see include/basalt/models/qwen4exp/kernels/hc_fused.hpp.
+// src/models/qwen4exp/kernels/hc_fused.cu - see include/wavefire/models/qwen4exp/kernels/hc_fused.hpp.
 //
 // The 8-bit copies of the hyper-connection matrices, and the fused read (hc_fp8_mix.cu).
-#include "basalt/core/cuda_cc.hpp"
-#include "basalt/core/device_copy.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/q8_1_finite.hpp"
+#include "wavefire/core/cuda_cc.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/q8_1_finite.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -22,9 +22,9 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 constexpr int G8 = 32;
 __global__ void hc8_quant_kernel(const uint16_t* w, int64_t groups, int gpr, int srow, int8_t* q, uint16_t* sc,
@@ -98,7 +98,7 @@ bool hc8_make(const uint16_t* w, int rows, int cols, Hc8Copy& c) {
     c.srow = srow;
     if (hc8_alloc((void**) &c.q, c.bytes) != cudaSuccess) {
         cudaGetLastError();
-        basalt::log::error("basalt hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
+        wavefire::log::error("wavefire hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
         return false;
     }
     c.s = reinterpret_cast<uint16_t*>(c.q + n);
@@ -168,7 +168,7 @@ const void* hc8_register(const uint16_t* w, int rows, int cols, int8_t** q, uint
     c.bytes = (size_t) n + (size_t) rows * c.srow * 2;
     if (hc8_alloc((void**) &c.q, c.bytes) != cudaSuccess) {
         cudaGetLastError();
-        basalt::log::error("basalt hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
+        wavefire::log::error("wavefire hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
         return nullptr;
     }
     c.s = reinterpret_cast<uint16_t*>(c.q + n);
@@ -207,14 +207,14 @@ void hc_fused_set_debug(unsigned long long*) {}
 void hc_fused_read(const HcFusedArgs& a, void* stream) {
     if (a.n_embd == 2048 && hc_fp8_mix_has(a.w_down)) {
         if (!hc_fp8_mix_read(a, stream)) {
-            basalt::log::error("basalt", "hc_fused_read: the FP8 read refused its arguments");
+            wavefire::log::error("wavefire", "hc_fused_read: the FP8 read refused its arguments");
             std::exit(1);
         }
         return;
     }
-    basalt::log::error("basalt", "hc_fused_read: no fused read for a width of %d without its FP8 matrices",
+    wavefire::log::error("wavefire", "hc_fused_read: no fused read for a width of %d without its FP8 matrices",
                        a.n_embd);
     std::exit(1);
 }
 void hc_test_hold_sms(int, int*, int*, void*) {}
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

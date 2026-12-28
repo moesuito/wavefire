@@ -16,10 +16,10 @@ Usage: ./scripts/install.sh [options]
 
 Options:
   --arch <targets>     HIP GPU target(s), semicolon-separated: gfx1200, gfx1201 (default: the cards found here)
-  --models <list>      Value for -DBASALT_MODELS (default: all)
+  --models <list>      Value for -DWAVEFIRE_MODELS (default: all)
   --build-dir <dir>    Build directory when configuring directly (default: build-hip)
   --preset <name>      Use a specific CMake configure/build preset (e.g. hip-release)
-  --skip-doctor        Skip running 'bin/caldera doctor' after build
+  --skip-doctor        Skip running 'bin/wavefire doctor' after build
   -h, --help           Show this help message
 EOF
 }
@@ -30,7 +30,7 @@ die() {
 }
 
 info() {
-  echo "[caldera] $*"
+  echo "[wavefire] $*"
 }
 
 version_ge() {
@@ -202,9 +202,9 @@ if [[ -n "${CMAKE_PREFIX_PATH:-}" ]]; then
   PREFIX_ARG="${ROCM_PATH};${CMAKE_PREFIX_PATH//:/;}"
 fi
 CMAKE_COMMON_ARGS=(
-  "-DBASALT_BACKEND=HIP"
-  "-DBASALT_MODELS=${MODELS}"
-  "-DBASALT_HIP_ARCHES=${TARGET_ARCHS}"
+  "-DWAVEFIRE_BACKEND=HIP"
+  "-DWAVEFIRE_MODELS=${MODELS}"
+  "-DWAVEFIRE_HIP_ARCHES=${TARGET_ARCHS}"
   "-DCMAKE_HIP_ARCHITECTURES=${TARGET_ARCHS}"
   "-DGPU_TARGETS=${TARGET_ARCHS}"
   "-DCMAKE_HIP_COMPILER=${HIP_CLANG}"
@@ -225,18 +225,18 @@ else
   cmake --build "${BUILD_DIR}"
 fi
 
-# 4. Create caldera convenience symlinks alongside basalt binaries.
+# 4. Create wavefire convenience symlinks alongside wavefire binaries.
 mkdir -p "${REPO_ROOT}/bin"
-if [[ -x "${REPO_ROOT}/bin/basalt" ]]; then
-  ln -sfn basalt "${REPO_ROOT}/bin/caldera"
-  info "linked bin/caldera -> basalt"
+if [[ -x "${REPO_ROOT}/bin/wavefire" ]]; then
+  ln -sfn wavefire "${REPO_ROOT}/bin/wavefire"
+  info "linked bin/wavefire -> wavefire"
 else
-  die "expected executable bin/basalt not found after build"
+  die "expected executable bin/wavefire not found after build"
 fi
 
-if [[ -x "${REPO_ROOT}/bin/basalt-bench" ]]; then
-  ln -sfn basalt-bench "${REPO_ROOT}/bin/caldera-bench"
-  info "linked bin/caldera-bench -> basalt-bench"
+if [[ -x "${REPO_ROOT}/bin/wavefire-bench" ]]; then
+  ln -sfn wavefire-bench "${REPO_ROOT}/bin/wavefire-bench"
+  info "linked bin/wavefire-bench -> wavefire-bench"
 fi
 
 # 5. Ensure Python server environment exists when uv is available.
@@ -246,11 +246,11 @@ if [[ ! -d "${REPO_ROOT}/.venv" ]] && command -v uv >/dev/null 2>&1 && [[ -f "${
 fi
 
 # 6. Verify machine setup.
-if [[ "${SKIP_DOCTOR}" -eq 0 && -x "${REPO_ROOT}/bin/basalt-device" ]]; then
-  info "running bin/basalt-device"
-  "${REPO_ROOT}/bin/basalt-device"
+if [[ "${SKIP_DOCTOR}" -eq 0 && -x "${REPO_ROOT}/bin/wavefire-device" ]]; then
+  info "running bin/wavefire-device"
+  "${REPO_ROOT}/bin/wavefire-device"
 else
   info "skipping device check (--skip-doctor)"
 fi
 
-info "install complete. Start the server with: bin/caldera serve --config examples/config-16gb.json"
+info "install complete. Start the server with: bin/wavefire serve --config examples/config-16gb.json"

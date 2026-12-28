@@ -1,21 +1,21 @@
 // Muse Glimmer adapter: registers the architecture, validates and describes the file from its `museglimmer.*` metadata, and
 // loads the pack into a MuseGlimmerModel.
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/core/model_file.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/core/model_file.hpp"
+#include "wavefire/log.hpp"
 
 #include <cstdlib>
-#include "basalt/model/flags.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/model/flags.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/program/options.hpp"
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/meta.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/split.hpp"
 #include "pretok_cased.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
 // The release's tokenizer.json splits with OpenAI's o200k expression (llama.cpp's GPT4O pre-type): the shared cased split
@@ -79,15 +79,15 @@ public:
         return draft_block(o.model);
     }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
-        if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt museglimmer")) return code;
+        if (const auto code = model::check_kv(kv_formats(), o.kv, "wavefire museglimmer")) return code;
         const int block = draft_block(o.model);
         if (o.spec_given && (o.spec < 0 || o.spec > kRows)) {
-            basalt::log::error("basalt museglimmer", "--spec %d: 0 (off) to %d", o.spec, kRows);
+            wavefire::log::error("wavefire museglimmer", "--spec %d: 0 (off) to %d", o.spec, kRows);
             return 2;
         }
         if (!o.spec_given) o.spec = block;
         if (o.spec >= 2 && block == 0) {
-            basalt::log::warn("basalt museglimmer", "--spec %d off: the pack has no drafter", o.spec);
+            wavefire::log::warn("wavefire museglimmer", "--spec %d off: the pack has no drafter", o.spec);
             o.spec = 0;
         }
         return std::nullopt;
@@ -115,4 +115,4 @@ private:
 
 std::unique_ptr<model::ModelAdapter> make_adapter() { return std::make_unique<Adapter>(); }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

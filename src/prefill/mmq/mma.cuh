@@ -61,7 +61,7 @@ namespace ggml_cuda_mma {
         int * xi = (int *) t.x;
         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + ((threadIdx.x / t.I) * (t.J / 2)) % t.J;
         uint32_t r0, r1;
-        basalt::gpu::ldmatrix_x2(r0, r1, xs);
+        wavefire::gpu::ldmatrix_x2(r0, r1, xs);
         xi[0] = (int) r0; xi[1] = (int) r1;
     }
 
@@ -71,7 +71,7 @@ namespace ggml_cuda_mma {
         int * xi = (int *) t.x;
         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride;
         uint32_t r0, r1;
-        basalt::gpu::ldmatrix_x2(r0, r1, xs);
+        wavefire::gpu::ldmatrix_x2(r0, r1, xs);
         xi[0] = (int) r0; xi[1] = (int) r1;
     }
 
@@ -81,18 +81,18 @@ namespace ggml_cuda_mma {
         int * xi = (int * ) t.x;
         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + (threadIdx.x / t.I) * (t.J / 2);
         uint32_t r0, r1, r2, r3;
-        basalt::gpu::ldmatrix_x4(r0, r1, r2, r3, xs);
+        wavefire::gpu::ldmatrix_x4(r0, r1, r2, r3, xs);
         xi[0] = (int) r0; xi[1] = (int) r1; xi[2] = (int) r2; xi[3] = (int) r3;
     }
 
     static __device__ __forceinline__ void mma(
             tile<16, 8, int> & D, const tile<16, 4, int> & A, const tile<8, 4, int> & B) {
-        basalt::gpu::mma_m16n8k16_s32_s8(D.x[0], D.x[1], D.x[2], D.x[3], (uint32_t) A.x[0], (uint32_t) A.x[1], (uint32_t) B.x[0]);
+        wavefire::gpu::mma_m16n8k16_s32_s8(D.x[0], D.x[1], D.x[2], D.x[3], (uint32_t) A.x[0], (uint32_t) A.x[1], (uint32_t) B.x[0]);
     }
 
     static __device__ __forceinline__ void mma(
             tile<16, 8, int> & D, const tile<16, 8, int> & A, const tile<8, 8, int> & B) {
-        basalt::gpu::mma_m16n8k32_s32_s8(D.x[0], D.x[1], D.x[2], D.x[3],
+        wavefire::gpu::mma_m16n8k32_s32_s8(D.x[0], D.x[1], D.x[2], D.x[3],
                                          (uint32_t) A.x[0], (uint32_t) A.x[1], (uint32_t) A.x[2], (uint32_t) A.x[3],
                                          (uint32_t) B.x[0], (uint32_t) B.x[1]);
     }

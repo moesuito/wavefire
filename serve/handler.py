@@ -1907,7 +1907,7 @@ def make_handler(target: Service | Router):
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
             checked_sampling(req)                             # likewise a sampling value out of range
             self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
-            req[LOGPROBS_KEY] = checked_logprobs(req)         # Basalt's logprobs, as Chat Completions takes them
+            req[LOGPROBS_KEY] = checked_logprobs(req)         # Wavefire's logprobs, as Chat Completions takes them
             stop_strings(req)                                 # likewise a bad stop
             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
             self._take_turn(bool(req.get("stream")), messages=messages)

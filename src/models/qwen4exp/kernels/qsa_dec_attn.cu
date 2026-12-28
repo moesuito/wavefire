@@ -1,32 +1,32 @@
-// src/models/qwen4exp/kernels/qsa_dec_attn.cu - see include/basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp.
-#include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/kernels/packed_byte.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/q8_1_fm.cuh"
+// src/models/qwen4exp/kernels/qsa_dec_attn.cu - see include/wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp.
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/kernels/kv_fp4.cuh"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/kernels/packed_byte.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/q8_1_fm.cuh"
 #include "kernels/cuda/fp4_cvt.cuh"   // e2m1x8_f16x2, nv4_scale_pair: the NVFP4 tile decode (this file builds for the arch-specific target)
 #include "fwht256.cuh"   // fwht256_regs: the merge's un-rotation of a rotated pool
 #include "smem_opt_in.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <type_traits>
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
 // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 using ushort = unsigned short;
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -73,4 +73,4 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

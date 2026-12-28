@@ -1,10 +1,10 @@
 // tests/platform/process_pipe_test.cpp - platform::spawn_piped, the pipe calls and capture_output, with this program as
 // the child. CPU only, no model. `--echo` is the child's mode: it answers each line of its input with the same line
 // upper-cased on its output, reports on its error stream, and ends with code 7 when its input ends.
-#include "basalt/core/progress.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/process.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/process.hpp"
+#include "wavefire/platform/system.hpp"
 
 #include <cctype>
 #include <chrono>
@@ -30,7 +30,7 @@ void check(bool ok, const std::string& what) {
 
 int child_echo() {
     // the protocol is newline-framed bytes: no text-mode translation may touch it
-    basalt::platform::set_stdio_binary();
+    wavefire::platform::set_stdio_binary();
     std::fprintf(stderr, "child ready\n");
     std::fflush(stderr);
     std::string line;
@@ -44,14 +44,14 @@ int child_echo() {
 std::string read_line(int fd) {
     std::string line;
     char c = 0;
-    while (basalt::platform::pipe_read(fd, &c, 1) == 1 && c != '\n') line += c;
+    while (wavefire::platform::pipe_read(fd, &c, 1) == 1 && c != '\n') line += c;
     return line;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc > 2 && std::strcmp(argv[1], "--exec") == 0)
-        return basalt::platform::exec_replacing(std::vector<std::string>(argv + 2, argv + argc));
+        return wavefire::platform::exec_replacing(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::strcmp(argv[1], "--echo") == 0) return child_echo();
     if (argc > 1 && std::strcmp(argv[1], "--exit-negative") == 0) std::_Exit(-1073741819);   // 0xC0000005, a Windows crash
     if (argc > 1 && std::strcmp(argv[1], "--both") == 0) {
@@ -65,8 +65,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "--crash-terminate") == 0) {
-        basalt::platform::install_crash_handler();
-        basalt::core::progress_at("decode", 17, 64);
+        wavefire::platform::install_crash_handler();
+        wavefire::core::progress_at("decode", 17, 64);
         try {
             throw std::runtime_error("boom");
         } catch (...) {
@@ -74,8 +74,8 @@ int main(int argc, char** argv) {
         }
     }
     if (argc > 1 && std::strcmp(argv[1], "--crash-abort") == 0) {
-        basalt::platform::install_crash_handler();
-        basalt::core::progress_at("decode", 17, 64);
+        wavefire::platform::install_crash_handler();
+        wavefire::core::progress_at("decode", 17, 64);
         std::abort();
     }
     if (argc > 1 && std::strcmp(argv[1], "--hard-exit") == 0) {
@@ -103,15 +103,15 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         std::fputs("before-hard-exit\n", stderr);
-        basalt::core::end_engine(basalt::core::kStallExit);
+        wavefire::core::end_engine(wavefire::core::kStallExit);
     }
-    using namespace basalt::platform;
+    using namespace wavefire::platform;
     const std::string self = module_path();
     check(!self.empty(), "the program knows its own path");
     check(process_id() > 0, "process_id");
     check(!python_interpreter(".").empty(), "python_interpreter names something");
 
-    const std::string log = temp_dir() + "/basalt_process_pipe_test.err";
+    const std::string log = temp_dir() + "/wavefire_process_pipe_test.err";
     PipedChild pc;
     std::string err;
     check(spawn_piped({self, "--echo"}, log, pc, err), "the child starts: " + err);
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
     // a program that cannot be started is refused, not crashed
     PipedChild none;
     std::string err2;
-    const bool started = spawn_piped({temp_dir() + "/basalt_no_such_program"}, log, none, err2);
+    const bool started = spawn_piped({temp_dir() + "/wavefire_no_such_program"}, log, none, err2);
     if (started) {   // fork starts a child that fails at exec: its exit code says so
         check(child_wait(none.child, 10000) != 0, "a missing program ends non-zero");
         close_fd(none.in_fd);
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
     {
         PipedChild bad_log;
         std::string bad_err;
-        check(!spawn_piped({self, "--echo"}, temp_dir() + "/basalt_no_such_dir_xyz/err.log", bad_log, bad_err) && !bad_err.empty(),
+        check(!spawn_piped({self, "--echo"}, temp_dir() + "/wavefire_no_such_dir_xyz/err.log", bad_log, bad_err) && !bad_err.empty(),
               "unopenable stderr_path fails spawn_piped cleanly");
     }
 
@@ -189,10 +189,10 @@ int main(int argc, char** argv) {
     const std::string tricky = "a&echo INJECTED|b>c^d%TEMP%\"q\"";
     const auto lit = capture_output({self, "--print-arg", tricky}, false);
     check(lit.has_value() && *lit == tricky, "capture_output passes shell metacharacters literally");
-    const auto missing = capture_output({temp_dir() + "/basalt_no_such_program_xyz"}, false);
+    const auto missing = capture_output({temp_dir() + "/wavefire_no_such_program_xyz"}, false);
     check(!missing.has_value(), "capture_output returns nullopt for missing program");
 
-    const std::string crash_log = temp_dir() + "/basalt_process_crash_test.err";
+    const std::string crash_log = temp_dir() + "/wavefire_process_crash_test.err";
     PipedChild crashed;
     std::string crash_err;
     check(spawn_piped({self, "--crash-terminate"}, crash_log, crashed, crash_err), "crash child starts: " + crash_err);
@@ -205,12 +205,12 @@ int main(int argc, char** argv) {
         std::ifstream cf(crash_log);
         std::string cline;
         std::getline(cf, cline);
-        check(cline.find("basalt crash: error: unhandled exception (boom) in decode (17) chunk 64") != std::string::npos,
+        check(cline.find("wavefire crash: error: unhandled exception (boom) in decode (17) chunk 64") != std::string::npos,
               "crash handler writes exception and stage to stderr");
     }
     std::remove(crash_log.c_str());
 
-    const std::string abort_log = temp_dir() + "/basalt_process_abort_test.err";
+    const std::string abort_log = temp_dir() + "/wavefire_process_abort_test.err";
     PipedChild aborted;
     std::string abort_err;
     check(spawn_piped({self, "--crash-abort"}, abort_log, aborted, abort_err), "abort child starts: " + abort_err);
@@ -223,18 +223,18 @@ int main(int argc, char** argv) {
         std::ifstream af(abort_log);
         std::string aline;
         std::getline(af, aline);
-        check(aline.find("basalt crash: error: SIGABRT in decode (17) chunk 64") != std::string::npos,
+        check(aline.find("wavefire crash: error: SIGABRT in decode (17) chunk 64") != std::string::npos,
               "crash handler logs SIGABRT and stage to stderr");
     }
     std::remove(abort_log.c_str());
 
-    const std::string hard_log = temp_dir() + "/basalt_process_hard_exit_test.err";
+    const std::string hard_log = temp_dir() + "/wavefire_process_hard_exit_test.err";
     PipedChild hard;
     std::string hard_err;
     check(spawn_piped({self, "--hard-exit"}, hard_log, hard, hard_err), "hard-exit child starts: " + hard_err);
     if (hard.in_fd >= 0) {
         const int rc = child_wait(hard.child, 10000);
-        check(rc == basalt::core::kStallExit, "end_engine hard-exits promptly with kStallExit (70)");
+        check(rc == wavefire::core::kStallExit, "end_engine hard-exits promptly with kStallExit (70)");
         close_fd(hard.in_fd);
         close_fd(hard.out_fd);
         child_close(hard.child);

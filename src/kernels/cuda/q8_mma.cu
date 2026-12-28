@@ -1,19 +1,19 @@
-// src/kernels/cuda/q8_mma.cu - see include/basalt/kernels/q8_mma.hpp.
+// src/kernels/cuda/q8_mma.cu - see include/wavefire/kernels/q8_mma.hpp.
 //
 // Adapted from NInfer (Neroued and contributors), Apache-2.0: src/ops/linear/kernels/q8/q8_a16_mma.cuh (q8_a16_mma_kernel),
 // q8_schedule.cuh (Q8A16MmaSchedule) and the tile tables of src/ops/linear/split/q8/shapes/n6144_k2048.cu,
 // src/ops/linear/swiglu/q8/shapes/n12288_k2048.cu and src/ops/dynamic_grouped_conv/add/add.cpp. The output here is FP32
 // rows [token][row] in place of BF16, and the gate/up pair runs as two products.
-#include "basalt/kernels/q8_mma.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/q8_mma.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cstdint>
 #include <cstring>
 
-namespace basalt::kernels::q8mma {
+namespace wavefire::kernels::q8mma {
 namespace {
 struct Segs {
     Seg s[kMaxSegs];
@@ -376,4 +376,4 @@ void run(Table, const Seg* segs, int n, int64_t K, const uint16_t* x, int T, voi
     if (T <= 32) return launch_wmma<32>(a);
     launch_wmma<64>(a);
 }
-}  // namespace basalt::kernels::q8mma
+}  // namespace wavefire::kernels::q8mma

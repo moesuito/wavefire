@@ -1,22 +1,22 @@
-// src/kernels/cuda/q80_screen.cu - see include/basalt/kernels/q80_screen.hpp.
+// src/kernels/cuda/q80_screen.cu - see include/wavefire/kernels/q80_screen.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose one-column Q8_0 arithmetic the exact rows repeat.
-#include "basalt/kernels/q80_screen.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/head_proxy.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/q80p.cuh"
-#include "basalt/kernels/q80p_dot.cuh"
-#include "basalt/log.hpp"
+#include "wavefire/kernels/q80_screen.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/head_proxy.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/q80p.cuh"
+#include "wavefire/kernels/q80p_dot.cuh"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cstdint>
 #include <algorithm>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int WARP = 32;
@@ -296,7 +296,7 @@ __global__ void __launch_bounds__(128) q80_screen_score_cols_kernel(const uint4*
     #pragma unroll
                     for (int mi = 0; mi < 2; ++mi) {
                         int d0 = 0, d1 = 0, d2 = 0, d3 = 0;
-                        basalt::gpu::mma_m16n8k32_s32_u8_s8(d0, d1, d2, d3, a[mi][0], a[mi][1], a[mi][2], a[mi][3], bw0, bw1);
+                        wavefire::gpu::mma_m16n8k32_s32_u8_s8(d0, d1, d2, d3, a[mi][0], a[mi][1], a[mi][2], a[mi][3], bw0, bw1);
                         acc[cg][mi * 2][0][0] += sg[mi][0] * (dd.x * (float) d0 - 1.5f * xx.x);
                         acc[cg][mi * 2][0][1] += sg[mi][0] * (dd.y * (float) d1 - 1.5f * xx.y);
                         acc[cg][mi * 2][1][0] += sg[mi][1] * (dd.x * (float) d2 - 1.5f * xx.x);
@@ -472,21 +472,21 @@ __global__ void __launch_bounds__(512) q80_screen_topk_kernel(const Q80B* __rest
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
 void check_planes(int n_in, bool planes, const char* what) {
     if (planes && n_in != 2048) {
-        basalt::log::error("basalt", "%s: no planes for rows of %d values", what, n_in);
+        wavefire::log::error("wavefire", "%s: no planes for rows of %d values", what, n_in);
         std::exit(1);
     }
 }
 
 void check_width(int n_in, const char* what) {
     if (!q80_screen_supported(n_in)) {
-        basalt::log::error("basalt", "%s: no screen for rows of %d values", what, n_in);
+        wavefire::log::error("wavefire", "%s: no screen for rows of %d values", what, n_in);
         std::exit(1);
     }
 }
@@ -572,7 +572,7 @@ void q80_screen_topk(const void* screen, const void* head_q8_0, const void* x_q8
     check_planes(n_in, planes, "q80_screen_topk");
     if (ncols <= 0) return;
     if (k < 1 || k > kTopCand || stride < 2 + 2 * k) {
-        basalt::log::error("basalt", "q80_screen_topk: %d candidates in rows of %d floats", k, stride);
+        wavefire::log::error("wavefire", "q80_screen_topk: %d candidates in rows of %d floats", k, stride);
         std::exit(1);
     }
     const cudaStream_t s = (cudaStream_t) stream;
@@ -604,4 +604,4 @@ void q80_screen_topk(const void* screen, const void* head_q8_0, const void* x_q8
     check("q80_screen_topk");
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

@@ -17,8 +17,8 @@
       "binaryDir": "${sourceDir}/build-${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "BASALT_BACKEND": "HIP",
-        "BASALT_MODELS": "all"
+        "WAVEFIRE_BACKEND": "HIP",
+        "WAVEFIRE_MODELS": "all"
       }
     },
     {
@@ -26,7 +26,7 @@
       "displayName": "HIP Release (RDNA 4: gfx1200 and gfx1201)",
       "inherits": "hip-base",
       "cacheVariables": {
-        "BASALT_HIP_ARCHES": "gfx1200;gfx1201",
+        "WAVEFIRE_HIP_ARCHES": "gfx1200;gfx1201",
         "CMAKE_HIP_ARCHITECTURES": "gfx1200;gfx1201"
       }
     }

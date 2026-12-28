@@ -59,7 +59,7 @@ set(_qwen4exp_kernels_cu_srcs
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
 )
-basalt_mark_hip_sources(${_qwen4exp_kernels_cu_srcs}
+wavefire_mark_hip_sources(${_qwen4exp_kernels_cu_srcs}
   src/models/qwen4exp/kernels/qsa_prompt_attn.cu
   src/models/qwen4exp/kernels/qsa_dec_attn.cu
   src/models/qwen4exp/kernels/dec_moe_peer_t_m0.cu

@@ -228,7 +228,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
   const enCtx = { window: {} };
   vm.runInNewContext(enSrc, enCtx);
-  const enDict = enCtx.window.BASALT_LOCALES.en;
+  const enDict = enCtx.window.WAVEFIRE_LOCALES.en;
 
   const makeI18n = (lang = "en", tag = "en-US", suffix = "") => ({
     lang,

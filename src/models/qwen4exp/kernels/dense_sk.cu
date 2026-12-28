@@ -9,19 +9,19 @@
 // logical warp's blocks added in order (acc = fmaf(d_x, dot, acc)), the logical warps' sums in dense_tc's order, the row
 // scale last.  Logical warp w = 4 q + h owns blocks 16 c + 4 h .. + 3 of the 512-value chunks c = q, q + Q, .. (Q = 2
 // at K = 2048, the pair kernel; 6 at K = 4096, the one-matrix kernel's 24 logical warps).
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int kRowsPerCta = 8;   // a warp a row
@@ -268,10 +268,10 @@ __global__ void __launch_bounds__(kRowsPerCta * 32) dense_sk_kernel(const uint8_
 // each block is one m16n8k32 per fragment.  The dot leaves the MMA biased by 1.5 * 2^23 (its accumulator input), so the
 // float it is in is one subtraction away and exact (|dot| <= 32 * 127 * 127 < 2^22).
 __device__ __forceinline__ void mma_s8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k32_s32_s8(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ void ldsm_x4(uint32_t (&r)[4], const void* p) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
     *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
@@ -909,9 +909,9 @@ void dense_sk(const void* w0, float* y0, int n_out0, const void* w1, float* y1, 
     else launch_ch<8>(ncols, w0, y0, n_out0, w1, y1, w1 ? n_out1 : 0, x_q8_1, s);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dense_sk: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "dense_sk: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

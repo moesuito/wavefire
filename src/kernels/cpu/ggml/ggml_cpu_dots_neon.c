@@ -12,7 +12,7 @@
 // once, which the engine never asks for.
 #define GGML_COMMON_DECL_C
 #define GGML_COMMON_IMPL_C
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
 #include "ggml_impl.h"
 

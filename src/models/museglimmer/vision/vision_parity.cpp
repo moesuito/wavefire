@@ -9,8 +9,8 @@
 // NAME.shuffled.npy (the adapter's input rows [cells][4 x width]); for frames also NAME.prepool.npy, the same groups run
 // with no pooling (the shuffled rows of every patch), and NAME.grid.npy (gh, gw of a group's patches), for
 // tools/museglimmer_video_pool_check.py.
-#include "basalt/platform/file.hpp"
-#include "basalt/vision/preprocess.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/vision/preprocess.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "models/museglimmer/vision/encoder.hpp"
 
@@ -21,8 +21,8 @@
 #include <vector>
 
 namespace {
-using namespace basalt::models::museglimmer;
-using namespace basalt::models::museglimmer::vision;
+using namespace wavefire::models::museglimmer;
+using namespace wavefire::models::museglimmer::vision;
 
 void save_npy(const std::string& path, const std::vector<float>& v, const std::vector<size_t>& shape) {
     std::string dims;
@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
     vision::Geometry g;
     if (!read_geometry(*pack.file.meta().get("gguf_kv"), pack.geo.n_embd, pack.geo.rms_eps, g, err))
         return std::fprintf(stderr, "geometry: %s\n", err.c_str()), 1;
-    const int fd = basalt::platform::open_fd_utf8(argv[a0]);
+    const int fd = wavefire::platform::open_fd_utf8(argv[a0]);
     ImageEncoder enc;
     if (!cpu) {
         const TensorFind find = [&](const std::string& n, int& type, uint64_t& off, uint64_t& bytes) {
@@ -114,9 +114,9 @@ int main(int argc, char** argv) {
                                  resize_lanczos(frames[f + 1], p.w(c), p.h(c), Lanczos::Pillow)});
         } else {
             const std::vector<uint8_t> bytes = slurp(path);
-            basalt::vision::Image img;
+            wavefire::vision::Image img;
             std::vector<uint8_t> alpha;
-            if (!basalt::vision::decode_image(bytes.data(), bytes.size(), img, err, basalt::vision::kMaxImagePixels, &alpha))
+            if (!wavefire::vision::decode_image(bytes.data(), bytes.size(), img, err, wavefire::vision::kMaxImagePixels, &alpha))
                 return std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()), 1;
             Rgb src;
             src.w = img.w;
@@ -157,6 +157,6 @@ int main(int argc, char** argv) {
         std::printf("%s: %zu frame group(s) of %dx%d px\n", name.c_str(), pairs.size(), pairs[0].first.w, pairs[0].first.h);
     }
     enc.release();
-    basalt::platform::close_fd(fd);
+    wavefire::platform::close_fd(fd);
     return 0;
 }

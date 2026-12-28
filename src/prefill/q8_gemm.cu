@@ -1,20 +1,20 @@
-// src/prefill/q8_gemm.cu - see include/basalt/prefill/q8_gemm.hpp.
+// src/prefill/q8_gemm.cu - see include/wavefire/prefill/q8_gemm.hpp.
 // Blackwell TMA + int8 tensor-core GEMM for block-32 Q8_0 matrices in planes:
 // - Large shapes (>= 12 waves at 128x128): 16-warp unified 128x128 double-buffered TMA kernel (70 KiB SMEM, 128 regs, 0 spills).
 // - Smaller / narrower shapes: 2-CTA/SM warp-specialized 64x64 TMA kernel (35 KiB SMEM, ldmatrix.x4 A & B, 0 spills).
 // - Quantizer: vectorized 128-element warp quantizer (4 blocks of 32 floats per warp via float4/char4).
-#include "basalt/prefill/q8_gemm.hpp"
+#include "wavefire/prefill/q8_gemm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/log.hpp"
 
 #include <cmath>
 #include <cstdlib>
 
-namespace basalt::prefill::q8 {
+namespace wavefire::prefill::q8 {
 namespace {
 
 size_t pad16(size_t n) { return (n + 15) & ~size_t(15); }
@@ -38,8 +38,8 @@ __global__ void q8_quantize_kernel(const void* __restrict__ x, int64_t rows, int
     const int64_t idx = r * ld + b * 32 + lane;
     float v = 0.0f;
     if constexpr (Kind == 0) v = reinterpret_cast<const float*>(x)[idx];
-    else if constexpr (Kind == 1) v = basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[idx]);
-    else v = basalt::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[idx]);
+    else if constexpr (Kind == 1) v = wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[idx]);
+    else v = wavefire::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[idx]);
     float amax = fabsf(v);
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
@@ -88,7 +88,7 @@ __device__ __forceinline__ void store_q8_epi(
     const int64_t idx = t * ld_dst + r;
     if (epi == (int) Epilogue::Store) dst[idx] = v;
     else if (epi == (int) Epilogue::Add) dst[idx] += v;
-    else reinterpret_cast<uint16_t*>(dst)[idx] = basalt::kernels::bf16_from_f32(v);
+    else reinterpret_cast<uint16_t*>(dst)[idx] = wavefire::kernels::bf16_from_f32(v);
 }
 
 // Dual-arch (gfx11 / gfx12) Wave32 INT8 WMMA block-32 Q8_0 GEMM.
@@ -205,7 +205,7 @@ __global__ __launch_bounds__(BM * 2, (BM == 128 && BN == 128) ? 4 : 2) void q8_g
             const int ln = tid - kb_w * BN;
             const int64_t gr = n0 + ln;
             s_ws[kb_w][ln] = (kb_w < nkb && gr < w_rows)
-                                 ? basalt::kernels::f32_from_f16(ws_t[(b0 + kb_w) * w_sld + gr])
+                                 ? wavefire::kernels::f32_from_f16(ws_t[(b0 + kb_w) * w_sld + gr])
                                  : 0.0f;
         }
         __syncthreads();
@@ -358,7 +358,7 @@ __global__ __launch_bounds__(256) void q8_gemm_wmma_gfx12_kernel(
         const int64_t b0 = k0 >> 5;
         const int nkb = (k0 + 32 < w_cols) ? 2 : 1;
         pas = (sc_kb < nkb && sc_gt < rows) ? as_t[(b0 + sc_kb) * a_sld + sc_gt] : 0.0f;
-        pws = (sc_kb < nkb && sc_gr < w_rows) ? basalt::kernels::f32_from_f16(ws_t[(b0 + sc_kb) * w_sld + sc_gr]) : 0.0f;
+        pws = (sc_kb < nkb && sc_gr < w_rows) ? wavefire::kernels::f32_from_f16(ws_t[(b0 + sc_kb) * w_sld + sc_gr]) : 0.0f;
     };
     auto store_tile = [&](const uint4& pa0, const uint4& pa1, const uint4& pw0, const uint4& pw1, float pas, float pws) {
         const int c0 = tid;
@@ -499,4 +499,4 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
         gemm(seg[i].w, seg[i].w_scales_t, seg[i].rows, w_cols, act, rows, seg[i].dst, seg[i].ld_dst, epi, stream);
 }
 
-}  // namespace basalt::prefill::q8
+}  // namespace wavefire::prefill::q8

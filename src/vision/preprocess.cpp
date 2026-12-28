@@ -1,5 +1,5 @@
-// src/vision/preprocess.cpp - see basalt/vision/preprocess.hpp.
-#include "basalt/vision/preprocess.hpp"
+// src/vision/preprocess.cpp - see wavefire/vision/preprocess.hpp.
+#include "wavefire/vision/preprocess.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +15,7 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
-namespace basalt::vision {
+namespace wavefire::vision {
 
 bool decode_image(const uint8_t* data, size_t len, Image& out, std::string& err, int64_t max_pixels, std::vector<uint8_t>* alpha) {
     if (data == nullptr || len == 0) { err = "empty image"; return false; }
@@ -261,4 +261,4 @@ void patchify(const std::vector<float>& planar, Size canvas, const Geometry& g, 
                 }
 }
 
-}  // namespace basalt::vision
+}  // namespace wavefire::vision

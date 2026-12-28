@@ -1,12 +1,12 @@
-// src/spec/suffix_drafter.cpp - see include/basalt/spec/suffix_drafter.hpp.
-#include "basalt/spec/suffix_drafter.hpp"
+// src/spec/suffix_drafter.cpp - see include/wavefire/spec/suffix_drafter.hpp.
+#include "wavefire/spec/suffix_drafter.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cstring>
 #include <string>
 
-namespace basalt::spec {
+namespace wavefire::spec {
 
 namespace {
 uint64_t mix(uint64_t x) {
@@ -604,4 +604,4 @@ int SuffixDrafter::propose_series(size_t generated, int cap, int32_t* out,
     return 0;
 }
 
-}  // namespace basalt::spec
+}  // namespace wavefire::spec

@@ -15,15 +15,15 @@
 // Every width takes the same K segments (16 a stream row) and the same up kernel: a token's bits do not depend on its
 // window.
 //
-// Where Basalt's state differs from NInfer's, only the loads and stores at the boundary change: the residual R and
+// Where Wavefire's state differs from NInfer's, only the loads and stores at the boundary change: the residual R and
 // the block output are FP32 rows (the block output may be the routed experts' combine, formed here), the injection
 // coefficients are carried raw (gate 2 sigmoid(inj / 4) applied where read), the norm gain is the FP32 (1 + w), the
 // normalized rows the epilogues read are a BF16 copy the combine writes, and the mixed rows are FP32.
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/q8_1_finite.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/q8_1_finite.hpp"
+#include "wavefire/log.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -32,7 +32,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int kHipWidth = 2048;
@@ -68,7 +68,7 @@ HipScratch ensure_hip_scratch() {
         const size_t part_bytes = (size_t) kHipDownKSplit * kHipMaxCols * kHipRank * sizeof(float);
         std::uint8_t* base = nullptr;
         if (cudaMalloc((void**) &base, xn_bytes + part_bytes) != cudaSuccess || base == nullptr) {
-            basalt::log::error("basalt", "hc_fp8_mix (HIP): failed to allocate %zu bytes scratch",
+            wavefire::log::error("wavefire", "hc_fp8_mix (HIP): failed to allocate %zu bytes scratch",
                                xn_bytes + part_bytes);
             std::abort();
         }
@@ -452,7 +452,7 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     if (a.T < 1 || a.T > kHipMaxCols || a.n_embd != kHipWidth || (a.apply && a.inj_prev == nullptr) ||
         (a.c_parts != nullptr && (a.c_k < 1 || a.c_k > kHipMaxParts)) ||
         (a.w_inject != nullptr && a.inject_out == nullptr)) {
-        basalt::log::error("basalt", "hc_fp8_mix (HIP): invalid read (%d tokens at width %d)", a.T, a.n_embd);
+        wavefire::log::error("wavefire", "hc_fp8_mix (HIP): invalid read (%d tokens at width %d)", a.T, a.n_embd);
         std::abort();
     }
     const HipScratch sc = ensure_hip_scratch();
@@ -489,4 +489,4 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     return cudaGetLastError() == cudaSuccess;
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

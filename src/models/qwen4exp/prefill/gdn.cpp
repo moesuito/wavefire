@@ -1,11 +1,11 @@
 #include "run.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
-#include "basalt/prefill/i8_gemm.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/models/qwen4exp/decode/layout.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/prefill/i8_gemm.hpp"
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
@@ -33,7 +33,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV)) return false;
     }
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
-    const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
+    const wavefire::kernels::GdnGate act = g.gdn_gate_silu ? wavefire::kernels::GdnGate::Silu : wavefire::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
     const bool out_native = g.native_dense || wo->i8 == nullptr;
     if (!out_native) {
@@ -55,4 +55,4 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

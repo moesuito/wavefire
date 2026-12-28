@@ -1,8 +1,8 @@
-#include "basalt/ggml/ggml.h"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/cpu/native_expert.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx2.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx512.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/kernels/cpu/native_expert.hpp"
+#include "wavefire/kernels/cpu/nvfp4_avx2.hpp"
+#include "wavefire/kernels/cpu/nvfp4_avx512.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace cpu = basalt::kernels::cpu;
+namespace cpu = wavefire::kernels::cpu;
 
 namespace {
 enum class Mode { Avx2Base, Avx2Dpbusd, Avx2Vnni, Avx2Disp, Avx512 };

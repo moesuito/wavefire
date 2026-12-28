@@ -6,7 +6,7 @@
 //    fp16), a window's rows together or alone;
 //  - the prompt attention over an NVFP4 cache against a double reference over the decoded values.
 // Exits 77 without a GPU.
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -21,7 +21,7 @@
 #include <random>
 #include <vector>
 
-namespace mg = basalt::models::museglimmer;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 

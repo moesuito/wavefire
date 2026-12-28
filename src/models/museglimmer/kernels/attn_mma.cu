@@ -9,8 +9,8 @@
 // is online, in fp32, base 2. (The prompt attention is attn_prompt.cu.)
 #include "attn_split.cuh"
 #include "kv_fp4.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -22,10 +22,10 @@
 #include <type_traits>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 // What a launch reads: the decode rows at their own positions in their segments' caches, `out` the scratch
 struct MmaArgs {
@@ -388,4 +388,4 @@ void attn_chunks(const Attn& d, int rows, cudaStream_t st) {
     check("attn_chunks");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

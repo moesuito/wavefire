@@ -1,16 +1,16 @@
 // src/core/elastic_array.cpp - see elastic_array.hpp.
-#include "basalt/core/elastic_array.hpp"
+#include "wavefire/core/elastic_array.hpp"
 
-#include "basalt/core/device.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/core/vmm.hpp"
+#include "wavefire/core/device.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/core/vmm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <limits>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 namespace {
 // The new bytes are zero before any other stream can read them.
@@ -148,4 +148,4 @@ void ElasticArray::trim(uint64_t bytes) {
     backed_ = std::min(backed_, extents_.empty() ? 0 : extents_.back().off + extents_.back().bytes);
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

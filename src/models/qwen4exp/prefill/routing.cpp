@@ -1,18 +1,18 @@
 #include "experts.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/models/qwen4exp/decode/layout.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused.hpp"
+#include "wavefire/prefill/moe_fp4.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <string>
 #include <vector>
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
@@ -147,4 +147,4 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

@@ -29,7 +29,7 @@ Inputs
 From an NVFP4 checkpoint (--sections-from with --checkpoint)
   --checkpoint DIR   NVIDIA Model Optimizer's NVFP4 safetensors (config.json, the model-NNNNN-of-NNNNN shards, the FP8
                      n-gram table shards, tokenizer files, generation_config.json, README.md). The routed experts keep
-                     their E2M1 codes and UE4M3 scales, moved into Basalt's blocks with the FP32 tail {s_gate, s_up,
+                     their E2M1 codes and UE4M3 scales, moved into Wavefire's blocks with the FP32 tail {s_gate, s_up,
                      s_down, 0} from weight_scale_2. A dense projection the checkpoint stores in a quantized form is
                      decoded to its values and quantized once: MXFP8 (E4M3 codes, one E8M0 scale per 32) and FP8 (one
                      FP32 scale) to Q6_K, NVFP4 (as NVIDIA's quantization-aware distillation exports its shared
@@ -103,7 +103,7 @@ Options
   --force            overwrite --out
 
 Every mode writes a version 2 file; its `hc8` section is computed from the file's own hyper-connection matrices
-(tools/convert/hc8.py). Sections are listed in include/basalt/core/model_format.hpp. Everything is streamed.
+(tools/convert/hc8.py). Sections are listed in include/wavefire/core/model_format.hpp. Everything is streamed.
 """
 from __future__ import annotations
 
@@ -1221,7 +1221,7 @@ def qwen4_draft_vocab(n_vocab: int) -> bytes | None:
 
 
 def from_checkpoint(a) -> None:
-    """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Basalt's layout,
+    """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Wavefire's layout,
     every other tensor converted once from BF16, the n-gram table from FP8 or NVFP4, metadata and tokenizer from the
     checkpoint's files); drafter and vision are copied from BASE byte for byte."""
     import multiprocessing

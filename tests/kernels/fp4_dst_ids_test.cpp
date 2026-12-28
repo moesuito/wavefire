@@ -1,8 +1,8 @@
-// tests/kernels/fp4_dst_ids_test.cpp - regression test for basalt::prefill::fp4::run dst_ids row scatter
+// tests/kernels/fp4_dst_ids_test.cpp - regression test for wavefire::prefill::fp4::run dst_ids row scatter
 // across both swiglu=true and swiglu=false paths, small-M and WMMA-tile row counts, and representative (N, K) shapes.
-#include "basalt/ggml/ggml.h"
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/prefill/moe_fp4.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace {
-namespace fp4 = basalt::prefill::fp4;
+namespace fp4 = wavefire::prefill::fp4;
 
 constexpr float kSentinel = 1337.25f;
 

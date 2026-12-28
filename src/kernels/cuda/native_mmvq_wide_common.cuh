@@ -2,10 +2,10 @@
 // for wide (ncols > 8) exact masked-MMA MMVQ kernels.
 #pragma once
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstddef>
@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::kernels::detail {
+namespace wavefire::kernels::detail {
 
 constexpr int kWideQK = 256;
 constexpr int kWideQ8K = 32;
@@ -59,7 +59,7 @@ __device__ __forceinline__ int wide_load_int_b2(const void* ptr, int i32) {
 __device__ __forceinline__ void wide_mma_s8(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
                                             uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
 }
 
 // Shared-memory partial buffer: [32 reference lanes][128 * NT_TOT slots], 0 padding, 0 bank conflicts on both
@@ -122,4 +122,4 @@ inline void wide_launch_check() {
     }
 }
 
-}  // namespace basalt::kernels::detail
+}  // namespace wavefire::kernels::detail

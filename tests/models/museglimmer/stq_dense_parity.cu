@@ -7,12 +7,12 @@
 //   - mixed-rate fused MLP (the -v2 packs' gate/up/down rates): dual vs fallback gate+up launches, FP64 parity, T-invariance
 //   - CUDA graph capture and replay bitwise identity
 //   - optional --bench microbenchmark comparing STQ decode GB/s and us/call against NVFP4 wgemm
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -26,10 +26,10 @@
 #include <string>
 #include <vector>
 
-namespace mg = basalt::models::museglimmer;
-namespace cpu = basalt::kernels::cpu;
-namespace wg = basalt::kernels::wgemm;
-namespace nvfp4p = basalt::kernels::nvfp4p;
+namespace mg = wavefire::models::museglimmer;
+namespace cpu = wavefire::kernels::cpu;
+namespace wg = wavefire::kernels::wgemm;
+namespace nvfp4p = wavefire::kernels::nvfp4p;
 
 namespace {
 
@@ -71,11 +71,11 @@ struct HostStqMat {
         svh.resize((size_t) rows);
         for (int64_t i = 0; i < K; ++i) {
             const float v = (rng() & 1 ? 1.f : -1.f) * sd(rng);
-            suh[(size_t) i] = basalt::kernels::f16_from_f32(v);
+            suh[(size_t) i] = wavefire::kernels::f16_from_f32(v);
         }
         for (int64_t i = 0; i < rows; ++i) {
             const float v = (rng() & 1 ? 1.f : -1.f) * sd(rng);
-            svh[(size_t) i] = basalt::kernels::f16_from_f32(v);
+            svh[(size_t) i] = wavefire::kernels::f16_from_f32(v);
         }
     }
 

@@ -23,18 +23,18 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/packed_byte.hpp"
-#include "basalt/kernels/q8_1_finite.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/packed_byte.hpp"
+#include "wavefire/kernels/q8_1_finite.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/pdl.hpp"
 #include "native_mmvq_wide.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdint>
@@ -45,7 +45,7 @@
 #include <type_traits>
 #include <string>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int QK = 256;
@@ -1600,15 +1600,15 @@ static_assert(MAX_NCOLS * MvCfg<2>::R * 9 * 4 <= MvCfg<2>::SMEM && MAX_NCOLS * M
               "the partial sums reuse the ring");
 
 template<int N> __device__ __forceinline__ void mv_cp(void* dst, const void* src) {
-    if constexpr (N == 16) basalt::gpu::cp_sync_16(dst, src);
-    else if constexpr (N == 8) basalt::gpu::cp_sync_8(dst, src);
-    else basalt::gpu::cp_sync_4(dst, src);
+    if constexpr (N == 16) wavefire::gpu::cp_sync_16(dst, src);
+    else if constexpr (N == 8) wavefire::gpu::cp_sync_8(dst, src);
+    else wavefire::gpu::cp_sync_4(dst, src);
 }
 __device__ __forceinline__ void mv_commit() {}
 template<int N> __device__ __forceinline__ void mv_wait() {}
 __device__ __forceinline__ void mv_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 // iq4_table_lookup's CUDA lookup with the codebook words in registers: the same int8 values
 __device__ __forceinline__ int2 mv_iq4_lookup(uint32_t q4, uint32_t t0, uint32_t t1, uint32_t t2, uint32_t t3) {
@@ -1851,9 +1851,9 @@ void launch_iq4_xs_mma(const void* weights, const void* x_q8_1, float* y, int n_
 __device__ __forceinline__ void qm_mma(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                        uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
 }
-__device__ __forceinline__ void qm_copy16(void* dst, const void* src) { basalt::gpu::cp_sync_16(dst, src); }
+__device__ __forceinline__ void qm_copy16(void* dst, const void* src) { wavefire::gpu::cp_sync_16(dst, src); }
 __device__ __forceinline__ void qm_commit() {}
 template<int N> __device__ __forceinline__ void qm_wait() {}
 struct QmA { int a0, a1, a2, a3; float da, db; };   // rows g and g + 8: ints t and 4 + t of a block, and the scales
@@ -2499,8 +2499,8 @@ struct Q8Planes {
 };
 
 
-__device__ __forceinline__ void qc_copy16(void* dst, const void* src) { basalt::gpu::cp_sync_16(dst, src); }
-__device__ __forceinline__ void qc_copy8(void* dst, const void* src) { basalt::gpu::cp_sync_8(dst, src); }
+__device__ __forceinline__ void qc_copy16(void* dst, const void* src) { wavefire::gpu::cp_sync_16(dst, src); }
+__device__ __forceinline__ void qc_copy8(void* dst, const void* src) { wavefire::gpu::cp_sync_8(dst, src); }
 __device__ __forceinline__ void qc_commit() {}
 template<int N> __device__ __forceinline__ void qc_wait() {}
 __device__ __forceinline__ float qc_out(float v, float softcap) { return softcap > 0.0f ? softcap * tanhf(v * (1.0f / softcap)) : v; }
@@ -3164,4 +3164,4 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
 }
 
 
-} // namespace basalt::kernels
+} // namespace wavefire::kernels

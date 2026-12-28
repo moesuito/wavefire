@@ -1,12 +1,12 @@
 #include "experts.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
-#include "basalt/core/peer_experts.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused.hpp"
+#include "wavefire/prefill/moe_fp4.hpp"
+#include "wavefire/core/peer_experts.hpp"
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::execute() {
@@ -54,4 +54,4 @@ bool Prefill::Run::Chunk::Experts::Group::compute(size_t j, const uint8_t* blob_
     return compute_fp16(j, blob_dev, slot);
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

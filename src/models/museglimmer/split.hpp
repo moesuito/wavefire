@@ -4,16 +4,16 @@
 // to card as fp32 rows, so the cut rounds nothing.
 #pragma once
 
-#include "basalt/model/memory_plan.hpp"
-#include "basalt/model/multi_gpu.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/model/memory_plan.hpp"
+#include "wavefire/model/multi_gpu.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 #include "models/museglimmer/pack.hpp"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 /// The most cards a split takes.
 constexpr int kSplitCards = 8;
@@ -46,4 +46,4 @@ constexpr uint64_t kSplitMargin = 512ull << 20;
 /// The dry run of a split start (memory_plan.hpp): the cut over the asked cards and each card's part.
 void plan_split_memory(const model::MemoryAsk& ask, const Pack& pack, int64_t want, KvType kv, model::MemoryPlan& p);
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

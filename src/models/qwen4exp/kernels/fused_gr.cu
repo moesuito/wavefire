@@ -1,12 +1,12 @@
-// src/models/qwen4exp/kernels/fused_gr.cu - see include/basalt/models/qwen4exp/kernels/fused_gr.hpp.
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+// src/models/qwen4exp/kernels/fused_gr.cu - see include/wavefire/models/qwen4exp/kernels/fused_gr.hpp.
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "smem_opt_in.cuh"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -17,11 +17,11 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -66,7 +66,7 @@ static void a3b_fp8_read(const FusedGrArgs& a, void* stream) {
     h.inject_out = a.inject_out;
     h.mixed = a.mixed;
     if (!hc_fp8_mix_read(h, stream)) {
-        basalt::log::error("basalt", "fused_gr_read: the FP8 read refused its arguments");
+        wavefire::log::error("wavefire", "fused_gr_read: the FP8 read refused its arguments");
         std::exit(1);
     }
 }
@@ -114,7 +114,7 @@ static void a3b_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, v
             h.inject_out = a[0].inject_out;
             h.mixed = a[0].mixed;
             if (!hc_fp8_mix_read(h, stream)) {
-                basalt::log::error("basalt", "fused_gr_read_multi: the FP8 read refused its arguments");
+                wavefire::log::error("wavefire", "fused_gr_read_multi: the FP8 read refused its arguments");
                 std::exit(1);
             }
             return;
@@ -160,4 +160,4 @@ void fused_gr_check() {
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

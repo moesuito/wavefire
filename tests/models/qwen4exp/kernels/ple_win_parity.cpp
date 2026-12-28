@@ -2,14 +2,14 @@
 // ple_block_projected, ple_history_advance, the history copy), bitwise, for windows of 1..7 rows; then both forms
 // captured as graphs and timed at T = 1..4.
 //   ple_win_parity [iters]
-#include "basalt/models/qwen4exp/kernels/native_gr_postops.hpp"
-#include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/ple.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_gr_postops.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/models/qwen4exp/kernels/ple.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +17,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 void ck(cudaError_t e, const char* w) {

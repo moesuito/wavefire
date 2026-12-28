@@ -1,26 +1,26 @@
-// src/prefill/i8_gemm.cu - see include/basalt/prefill/i8_gemm.hpp.
+// src/prefill/i8_gemm.cu - see include/wavefire/prefill/i8_gemm.hpp.
 // Adapted from NInfer (Apache-2.0), src/ops/linear/kernels/fp8/fp8_a8_tma_mma.cuh, fp8_a8_mma_common.cuh and
 // fp8_schedule.cuh (the row-scaled A8 TMA schedule): one producer warp streams 128-byte-swizzled TMA tiles of the
 // activations and the weights through an mbarrier ring, the consumer warps ping-pong their ldmatrix fragments over the
 // k32 steps of a stage and accumulate the whole K in registers; the token and row scales are applied once at the end.
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
-#include "basalt/prefill/i8_gemm.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/prefill/i8_rows.cuh"
+#include "wavefire/prefill/i8_gemm.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/prefill/i8_rows.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/kernels/i8p.cuh"
-#include "basalt/log.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/kernels/i8p.cuh"
+#include "wavefire/log.hpp"
 
 #include <cmath>
 #include <cstdlib>
 
-namespace basalt::prefill::i8 {
+namespace wavefire::prefill::i8 {
 namespace {
 
 using v2i32 = int32_t __attribute__((ext_vector_type(2)));
@@ -46,8 +46,8 @@ __global__ void i8_quantize_kernel(const void* __restrict__ x, int64_t rows, int
     for (int64_t c = tid; c < cols; c += blockDim.x) {
         float v = 0.0f;
         if constexpr (Kind == 0) v = reinterpret_cast<const float*>(x)[r * ld + c];
-        else if constexpr (Kind == 1) v = basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
-        else v = basalt::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else if constexpr (Kind == 1) v = wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else v = wavefire::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
         amax = fmaxf(amax, fabsf(v));
     }
     amax = warp_max(amax);
@@ -65,8 +65,8 @@ __global__ void i8_quantize_kernel(const void* __restrict__ x, int64_t rows, int
     for (int64_t c = tid; c < cols; c += blockDim.x) {
         float v = 0.0f;
         if constexpr (Kind == 0) v = reinterpret_cast<const float*>(x)[r * ld + c];
-        else if constexpr (Kind == 1) v = basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
-        else v = basalt::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else if constexpr (Kind == 1) v = wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else v = wavefire::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
         cr[c] = code(v, inv);
     }
     if (tid == 0) scales[r] = sc;
@@ -137,12 +137,12 @@ __device__ __forceinline__ void load_planes_tile_64(
     uint32_t* out32 = reinterpret_cast<uint32_t*>(&dst[lr][hb * 32]);
     if (gr < max_rows && gk < w_cols) {
         const int b = (int)(gk >> 5);
-        const uint8_t* rowp = wb + gr * basalt::kernels::i8p::kRowBytes;
-        basalt::kernels::i8p::Block blk;
-        blk.hi4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::hi4_at(b, gr));
-        blk.lo4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::lo4_at(b, gr));
+        const uint8_t* rowp = wb + gr * wavefire::kernels::i8p::kRowBytes;
+        wavefire::kernels::i8p::Block blk;
+        blk.hi4 = *reinterpret_cast<const uint4*>(rowp + wavefire::kernels::i8p::hi4_at(b, gr));
+        blk.lo4 = *reinterpret_cast<const uint4*>(rowp + wavefire::kernels::i8p::lo4_at(b, gr));
         uint32_t q[8];
-        basalt::kernels::i8p::codes(blk, q);
+        wavefire::kernels::i8p::codes(blk, q);
 #pragma unroll
         for (int i = 0; i < 8; ++i) out32[i] = q[i];
     } else {
@@ -156,7 +156,7 @@ __device__ __forceinline__ void store_epilogue(
     const int64_t idx = t * ld_dst + r;
     if (epi == (int) Epilogue::Store) reinterpret_cast<float*>(dst)[idx] = v;
     else if (epi == (int) Epilogue::Add) reinterpret_cast<float*>(dst)[idx] += v;
-    else reinterpret_cast<uint16_t*>(dst)[idx] = basalt::kernels::bf16_from_f32(v);
+    else reinterpret_cast<uint16_t*>(dst)[idx] = wavefire::kernels::bf16_from_f32(v);
 }
 
 // Native gfx1201 Wave32 INT8 WMMA v2 GEMM: BM=64, BN=64, BK=64, 4 warps (2x2), each warp computes 32x32.
@@ -281,12 +281,12 @@ __device__ __forceinline__ void load_planes_tile_128(
     uint32_t* out32 = reinterpret_cast<uint32_t*>(&dst[lr][hb * 32]);
     if (gr < max_rows && gk < w_cols) {
         const int b = (int)(gk >> 5);
-        const uint8_t* rowp = wb + gr * basalt::kernels::i8p::kRowBytes;
-        basalt::kernels::i8p::Block blk;
-        blk.hi4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::hi4_at(b, gr));
-        blk.lo4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::lo4_at(b, gr));
+        const uint8_t* rowp = wb + gr * wavefire::kernels::i8p::kRowBytes;
+        wavefire::kernels::i8p::Block blk;
+        blk.hi4 = *reinterpret_cast<const uint4*>(rowp + wavefire::kernels::i8p::hi4_at(b, gr));
+        blk.lo4 = *reinterpret_cast<const uint4*>(rowp + wavefire::kernels::i8p::lo4_at(b, gr));
         uint32_t q[8];
-        basalt::kernels::i8p::codes(blk, q);
+        wavefire::kernels::i8p::codes(blk, q);
 #pragma unroll
         for (int i = 0; i < 8; ++i) out32[i] = q[i];
     } else {
@@ -744,4 +744,4 @@ void gemm(const void* w, int64_t w_rows, int64_t w_cols, const void* act, int64_
     gemm_segmented(&s, 1, w_cols, act, tokens, epi, stream);
 }
 
-}  // namespace basalt::prefill::i8
+}  // namespace wavefire::prefill::i8

@@ -1,11 +1,11 @@
-// src/models/museglimmer/kernels/glue.cu - the glue between the products (basalt/models/museglimmer/kernels.hpp): a block
+// src/models/museglimmer/kernels/glue.cu - the glue between the products (wavefire/models/museglimmer/kernels.hpp): a block
 // per row, its sums in a fixed order, so a row's bits do not depend on the rows beside it.
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -15,10 +15,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 constexpr int kThreads = 256;
 constexpr int kEndThreads = 1024;
@@ -329,8 +329,8 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_nvfp4_gfx12_kernel(
     const uint8_t* w_scales = w_planes + bk::nvfp4p::scale_offset(N, K);
     constexpr float kE2m1[8] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
 
-    basalt::gpu::wmma_v8f32 acc0 = {0, 0, 0, 0, 0, 0, 0, 0};
-    basalt::gpu::wmma_v8f32 acc1 = {0, 0, 0, 0, 0, 0, 0, 0};
+    wavefire::gpu::wmma_v8f32 acc0 = {0, 0, 0, 0, 0, 0, 0, 0};
+    wavefire::gpu::wmma_v8f32 acc1 = {0, 0, 0, 0, 0, 0, 0, 0};
 
     for (int k0 = 0; k0 < K; k0 += BK) {
         const uint4 z = {0, 0, 0, 0};
@@ -368,7 +368,7 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_nvfp4_gfx12_kernel(
             const uint4 a0u = *reinterpret_cast<const uint4*>(&as[wm * 32 + l_r][kb]);
             const uint4 a1u = *reinterpret_cast<const uint4*>(&as[wm * 32 + 16 + l_r][kb]);
             const uint4 b0u = *reinterpret_cast<const uint4*>(&bs[wn * 16 + l_r][kb]);
-            basalt::gpu::wmma_v8bf16 va0, va1, vb0;
+            wavefire::gpu::wmma_v8bf16 va0, va1, vb0;
             __builtin_memcpy(&va0, &a0u, 16);
             __builtin_memcpy(&va1, &a1u, 16);
             __builtin_memcpy(&vb0, &b0u, 16);
@@ -402,4 +402,4 @@ bool bf16_gemm_scaled_nvfp4(int rows, int cols, int K, const float* scale, const
     return true;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -1,11 +1,11 @@
-# tools/vision - basalt-vision, the image encoder for the multimodal path, on Basalt's own kernels (no ggml or
+# tools/vision - wavefire-vision, the image encoder for the multimodal path, on Wavefire's own kernels (no ggml or
 # llama.cpp).  Built with the root project, or on its own:
 #
 #   cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release
-#   cmake --build build-vision --target basalt-vision
+#   cmake --build build-vision --target wavefire-vision
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  project(basalt_vision CXX HIP)
+  project(wavefire_vision CXX HIP)
   include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/target_arch.cmake)
   set(CMAKE_CXX_STANDARD 20)
   if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -32,9 +32,9 @@ add_library(vision_core STATIC
   ${VISION_ROOT}/src/vision/gemm_cpu.cpp
   ${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp)
 target_include_directories(vision_core PUBLIC ${VISION_ROOT}/include PRIVATE ${VISION_ROOT}/src/vision)
-if(BASALT_ARM64)
+if(WAVEFIRE_ARM64)
   # the NEON matrix product in place of the AVX2 and AVX-512 BF16 ones
-  basalt_drop_sources(vision_core "gemm_cpu(_avx512)?\.cpp$")
+  wavefire_drop_sources(vision_core "gemm_cpu(_avx512)?\.cpp$")
   target_sources(vision_core PRIVATE ${VISION_ROOT}/src/vision/gemm_cpu_neon.cpp)
 endif()
 if(MSVC)
@@ -54,8 +54,8 @@ target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
 set(_vision_gpu_cu_srcs
   ${VISION_ROOT}/src/vision/encoder_cuda.cu
   ${VISION_ROOT}/src/vision/vision_kernels.cu)
-if(COMMAND basalt_mark_hip_sources)
-  basalt_mark_hip_sources(${_vision_gpu_cu_srcs})
+if(COMMAND wavefire_mark_hip_sources)
+  wavefire_mark_hip_sources(${_vision_gpu_cu_srcs})
 endif()
 add_library(vision_cuda STATIC
   ${_vision_gpu_cu_srcs}
@@ -63,16 +63,16 @@ add_library(vision_cuda STATIC
 target_include_directories(vision_cuda PUBLIC ${VISION_ROOT}/include ${VISION_ROOT}/src/vision)
 target_link_libraries(vision_cuda PUBLIC vision_core ${_gpu_runtime_target} ${_gpu_blas_target})
 
-add_executable(basalt-vision vision.cpp)
-target_compile_definitions(basalt-vision PRIVATE BASALT_VISION_CUDA)
-target_link_libraries(basalt-vision PRIVATE vision_cuda)
-basalt_ship_to_bin(basalt-vision)
+add_executable(wavefire-vision vision.cpp)
+target_compile_definitions(wavefire-vision PRIVATE WAVEFIRE_VISION_CUDA)
+target_link_libraries(wavefire-vision PRIVATE vision_cuda)
+wavefire_ship_to_bin(wavefire-vision)
 # The image and projector paths arrive on the command line, so this program needs the same manifest as the engine:
 # UTF-8 as the process code page and long paths. Built here directly rather than through the root project's helper,
 # because this project also configures on its own.
 if(MSVC)
-  target_link_options(basalt-vision PRIVATE "/MANIFEST:EMBED"
-                      "/MANIFESTINPUT:${VISION_ROOT}/src/platform/basalt.exe.manifest")
+  target_link_options(wavefire-vision PRIVATE "/MANIFEST:EMBED"
+                      "/MANIFESTINPUT:${VISION_ROOT}/src/platform/wavefire.exe.manifest")
 endif()
 
 if(BUILD_TESTING)

@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 /// The E4M3 scale byte of a group of 16 whose largest magnitude is `amax`: amax / 6 to nearest, at least the smallest
 /// positive E4M3 (2^-9, so an all-zero group's scale is a valid divisor).
@@ -55,4 +55,4 @@ __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code
     return make_uint4(pair(0x040c000cu), pair(0x050c010cu), pair(0x060c020cu), pair(0x070c030cu));
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

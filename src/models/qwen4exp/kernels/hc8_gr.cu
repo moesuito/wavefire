@@ -7,16 +7,16 @@
 //   up   : mixed[d] = mean_c xn[c,d] * sigmoid(q_up[c*n_embd + d] . lo), and R' into R_out
 //
 // Every token's values come from the same operations in the same order whatever the token count.
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
 
 #include <hip/hip_cooperative_groups.h>
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 bool hc8_gr_read_multi(const FusedGrArgs*, int, int64_t, int64_t, void*) { return false; }
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

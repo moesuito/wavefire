@@ -9,16 +9,16 @@
 #include <sstream>
 #include <string>
 
-#include "basalt/program/tokenizer.hpp"
+#include "wavefire/program/tokenizer.hpp"
 #include "unicode_flags.hpp"
 
-namespace basalt::program::tokenizer { void pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends); }
+namespace wavefire::program::tokenizer { void pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends); }
 
-using basalt::program::Tokenizer;
+using wavefire::program::Tokenizer;
 
 namespace {
 using PreTok = void (*)(const char*, size_t, std::vector<size_t>&);
-constexpr PreTok kQwen35 = basalt::program::tokenizer::pretok_qwen35;
+constexpr PreTok kQwen35 = wavefire::program::tokenizer::pretok_qwen35;
 }  // namespace
 
 namespace {
@@ -181,8 +181,8 @@ void synthetic() {
 
     // kAsciiFlags matches cpt_flag_table() for every ASCII code point
     {
-        const uint16_t* tbl = basalt::program::tokenizer::cpt_flag_table();
-        for (uint32_t c = 0; c < 128; ++c) CHECK(basalt::program::tokenizer::kAsciiFlags[c] == tbl[c]);
+        const uint16_t* tbl = wavefire::program::tokenizer::cpt_flag_table();
+        for (uint32_t c = 0; c < 128; ++c) CHECK(wavefire::program::tokenizer::kAsciiFlags[c] == tbl[c]);
     }
 }
 

@@ -1,12 +1,12 @@
 // src/models/museglimmer/prompt.cpp - the prompt path of a Muse Glimmer session (prompt.hpp).
 #include "models/museglimmer/prompt.hpp"
 
-#include "basalt/core/on_device.hpp"
-#include "basalt/model/beside.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/prefill/fp4_dense.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/model/beside.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/prefill/fp4_dense.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/split_blas.hpp"
 
@@ -17,11 +17,11 @@
 
 #include <cublas_v2.h>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
-namespace wg = basalt::kernels::wgemm;
-namespace bk = basalt::kernels;
-namespace fp4d = basalt::prefill::fp4_dense;
+namespace wg = wavefire::kernels::wgemm;
+namespace bk = wavefire::kernels;
+namespace fp4d = wavefire::prefill::fp4_dense;
 
 // One allocation carved into the chunk's buffers; with no base it only counts, so the sizing and the allocation agree.
 struct PromptPath::Carve {
@@ -301,4 +301,4 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     }
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

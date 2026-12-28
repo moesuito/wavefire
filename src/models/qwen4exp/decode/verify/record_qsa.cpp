@@ -1,31 +1,31 @@
 #include "common.hpp"
-#include "basalt/core/diag.hpp"
+#include "wavefire/core/diag.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
-#include "basalt/models/qwen4exp/kernels/native_rope.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_k8v5.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_rope.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_mid.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_select.hpp"
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int n = T;
     float* xm = v_.mixed_;
     // ======================= QSA =======================
@@ -313,4 +313,4 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

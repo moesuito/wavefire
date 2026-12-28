@@ -7,9 +7,9 @@
 
 #include <cstdint>
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
-namespace basalt::vision {
+namespace wavefire::vision {
 
 /// x[t] += patch bias + bilinear position embedding (48x48 table) for the patch at merge-order row t.
 void launch_embed_finish(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, cudaStream_t s);
@@ -32,4 +32,4 @@ void launch_bias_gelu(const float* g, const float* bias, __nv_bfloat16* y, int n
 /// y[t][c] = g[t][c] + bias[c]
 void launch_bias_copy(const float* g, const float* bias, float* y, int n, int cols, cudaStream_t s);
 
-}  // namespace basalt::vision
+}  // namespace wavefire::vision

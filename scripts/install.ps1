@@ -15,7 +15,7 @@ $MinCMakeVersion = [version]"3.30.0"
 
 function Write-Info {
     param([string]$Message)
-    Write-Host "[caldera] $Message"
+    Write-Host "[wavefire] $Message"
 }
 
 function Fail {
@@ -144,9 +144,9 @@ if (-not [string]::IsNullOrWhiteSpace($Arch)) {
 $CMakeArgs = @(
     "-S", $RepoRoot,
     "-B", $BuildDir,
-    "-DBASALT_BACKEND=HIP",
-    "-DBASALT_MODELS=$Models",
-    "-DBASALT_HIP_ARCHES=$TargetArchs",
+    "-DWAVEFIRE_BACKEND=HIP",
+    "-DWAVEFIRE_MODELS=$Models",
+    "-DWAVEFIRE_HIP_ARCHES=$TargetArchs",
     "-DCMAKE_HIP_ARCHITECTURES=$TargetArchs",
     "-DGPU_TARGETS=$TargetArchs"
 )
@@ -175,24 +175,24 @@ if ($SelectedGen -eq "Ninja") {
 }
 if ($LASTEXITCODE -ne 0) { Fail "cmake build failed with exit code $LASTEXITCODE" }
 
-# 7. Create caldera.cmd and caldera-bench.cmd wrappers alongside basalt binaries.
+# 7. Create wavefire.cmd and wavefire-bench.cmd wrappers alongside wavefire binaries.
 $BinDir = Join-Path $RepoRoot "bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$BasaltExe = Join-Path $BinDir "basalt.exe"
-if (-not (Test-Path $BasaltExe)) {
-    Fail "expected executable $BasaltExe not found after build."
+$WavefireExe = Join-Path $BinDir "wavefire.exe"
+if (-not (Test-Path $WavefireExe)) {
+    Fail "expected executable $WavefireExe not found after build."
 }
 
-$CalderaWrapper = "@echo off`r`n`"%~dp0basalt.exe`" %*`r`n"
-Set-Content -Path (Join-Path $BinDir "caldera.cmd") -Value $CalderaWrapper -Encoding Ascii
-Write-Info "created bin\caldera.cmd"
+$WavefireWrapper = "@echo off`r`n`"%~dp0wavefire.exe`" %*`r`n"
+Set-Content -Path (Join-Path $BinDir "wavefire.cmd") -Value $WavefireWrapper -Encoding Ascii
+Write-Info "created bin\wavefire.cmd"
 
-$BasaltBenchExe = Join-Path $BinDir "basalt-bench.exe"
-if (Test-Path $BasaltBenchExe) {
-    $CalderaBenchWrapper = "@echo off`r`n`"%~dp0basalt-bench.exe`" %*`r`n"
-    Set-Content -Path (Join-Path $BinDir "caldera-bench.cmd") -Value $CalderaBenchWrapper -Encoding Ascii
-    Write-Info "created bin\caldera-bench.cmd"
+$WavefireBenchExe = Join-Path $BinDir "wavefire-bench.exe"
+if (Test-Path $WavefireBenchExe) {
+    $WavefireBenchWrapper = "@echo off`r`n`"%~dp0wavefire-bench.exe`" %*`r`n"
+    Set-Content -Path (Join-Path $BinDir "wavefire-bench.cmd") -Value $WavefireBenchWrapper -Encoding Ascii
+    Write-Info "created bin\wavefire-bench.cmd"
 }
 
 # 8. Ensure Python server environment exists when uv is available.
@@ -205,10 +205,10 @@ if (-not (Test-Path $VenvDir) -and $UvCmd -and (Test-Path $PyProject)) {
 
 # 9. Verify machine setup.
 if (-not $SkipDoctor) {
-    Write-Info "running bin\caldera.cmd doctor"
-    & (Join-Path $BinDir "caldera.cmd") doctor
+    Write-Info "running bin\wavefire.cmd doctor"
+    & (Join-Path $BinDir "wavefire.cmd") doctor
 } else {
     Write-Info "skipping doctor (-SkipDoctor)"
 }
 
-Write-Info "install complete. Start the server with: .\bin\caldera.cmd serve --config examples\config-16gb.json"
+Write-Info "install complete. Start the server with: .\bin\wavefire.cmd serve --config examples\config-16gb.json"

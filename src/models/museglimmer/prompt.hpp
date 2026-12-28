@@ -7,8 +7,8 @@
 // window and a chunk, so the chunk's keys go straight to their cells.
 #pragma once
 
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "models/museglimmer/split_blas.hpp"
 
 #include <cuda_runtime.h>
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 class MuseGlimmerModel;
 struct Geometry;
@@ -107,4 +107,4 @@ private:
     cudaStream_t beside_ = nullptr;
 };
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

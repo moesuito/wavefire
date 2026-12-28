@@ -3,11 +3,11 @@
 #include "models/museglimmer/vision/kernels.hpp"
 
 #include <cuda_bf16.h>
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/hip_mma.cuh"
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 
-namespace basalt::models::museglimmer::vision {
+namespace wavefire::models::museglimmer::vision {
 
 namespace {
 
@@ -168,7 +168,7 @@ __global__ void qkv_k(const float* g, const float* bias, const int32_t* order, c
 }
 
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
@@ -276,7 +276,7 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
 #pragma unroll
             for (int dt = 0; dt < NT; ++dt) {
                 uint32_t b0, b1;
-                basalt::gpu::ldmatrix_x2_trans(b0, b1, &sV[(kt * 16 + (lane & 15)) * DS + dt * 8]);
+                wavefire::gpu::ldmatrix_x2_trans(b0, b1, &sV[(kt * 16 + (lane & 15)) * DS + dt * 8]);
                 mma16816(o[dt], a, b0, b1);
             }
         }
@@ -418,4 +418,4 @@ void launch_rms(float* x, int rows, int cols, float eps, cudaStream_t s) {
     if (rows > 0) rms_k<<<rows, kThreads, 0, s>>>(x, cols, eps);
 }
 
-}  // namespace basalt::models::museglimmer::vision
+}  // namespace wavefire::models::museglimmer::vision

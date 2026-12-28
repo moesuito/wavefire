@@ -1,16 +1,16 @@
 // src/core/vmm.cpp - the driver's virtual memory functions through the runtime's entry points (no link against the
 // driver library).  Read the header first.
-#include "basalt/core/vmm.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/core/vmm.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/system.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <map>
 #include <mutex>
 
-namespace basalt::core::vmm {
+namespace wavefire::core::vmm {
 namespace {
 
 std::mutex g_ranges_mu;
@@ -73,7 +73,7 @@ hipMemAllocationProp device_prop(int dev) {
 }  // namespace
 
 bool supported() {
-    if (basalt::platform::is_windows()) {
+    if (wavefire::platform::is_windows()) {
         // WDDM HIP drivers can report VMM support while failing or stalling on virtual address
         // reservation/mapping during KV growth; route callers to flat hipMalloc allocations on Windows.
         return false;
@@ -87,7 +87,7 @@ bool supported() {
 }
 
 uint64_t granularity() {
-    if (basalt::platform::is_windows()) {
+    if (wavefire::platform::is_windows()) {
         return 0;
     }
     const hipMemAllocationProp prop = device_prop(current_device());
@@ -126,7 +126,7 @@ bool release_range(uint8_t* va, uint64_t bytes) {
         untrack_reserve(va);
         return true;
     }
-    basalt::log::error("basalt memory", "hipMemAddressFree failed: %s (%d) for %llu B",
+    wavefire::log::error("wavefire memory", "hipMemAddressFree failed: %s (%d) for %llu B",
                        hipGetErrorString(r), (int) r, (unsigned long long) bytes);
     return false;
 }
@@ -140,14 +140,14 @@ unsigned long long map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
     hipMemGenericAllocationHandle_t h{};
     if (const hipError_t r = hipMemCreate(&h, (size_t) bytes, &prop, 0); r != hipSuccess) {
         if (out_of_memory) *out_of_memory = (r == hipErrorOutOfMemory || r == hipErrorMemoryAllocation);
-        basalt::log::warn("basalt memory", "hipMemCreate failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
+        wavefire::log::warn("wavefire memory", "hipMemCreate failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
                           (unsigned long long) bytes);
         (void) hipGetLastError();
         return 0;
     }
     if (const hipError_t r = hipMemMap(va, (size_t) bytes, 0, h, 0); r != hipSuccess) {
         if (out_of_memory) *out_of_memory = r == hipErrorOutOfMemory;
-        basalt::log::warn("basalt memory", "hipMemMap failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
+        wavefire::log::warn("wavefire memory", "hipMemMap failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
                           (unsigned long long) bytes);
         (void) hipMemRelease(h);
         (void) hipGetLastError();
@@ -155,7 +155,7 @@ unsigned long long map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
     }
     if (const hipError_t r = set_rw_access(va, bytes, dev); r != hipSuccess) {
         if (out_of_memory) *out_of_memory = r == hipErrorOutOfMemory;
-        basalt::log::warn("basalt memory", "hipMemSetAccess failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
+        wavefire::log::warn("wavefire memory", "hipMemSetAccess failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
                           (unsigned long long) bytes);
         (void) hipMemUnmap(va, (size_t) bytes);
         (void) hipMemRelease(h);
@@ -169,13 +169,13 @@ bool unmap(uint8_t* va, uint64_t bytes, unsigned long long handle) {
     if (va == nullptr || bytes == 0 || handle == 0) return false;
     const hipError_t ru = hipMemUnmap(va, (size_t) bytes);
     if (ru != hipSuccess) {
-        basalt::log::warn("basalt memory", "hipMemUnmap failed: %s (%d) for %llu B", hipGetErrorString(ru), (int) ru,
+        wavefire::log::warn("wavefire memory", "hipMemUnmap failed: %s (%d) for %llu B", hipGetErrorString(ru), (int) ru,
                           (unsigned long long) bytes);
         return false;
     }
     const hipError_t rr = hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(static_cast<uintptr_t>(handle)));
     if (rr != hipSuccess) {
-        basalt::log::warn("basalt memory", "hipMemRelease failed: %s (%d) after unmapping %llu B", hipGetErrorString(rr),
+        wavefire::log::warn("wavefire memory", "hipMemRelease failed: %s (%d) after unmapping %llu B", hipGetErrorString(rr),
                           (int) rr, (unsigned long long) bytes);
     }
     return true;
@@ -195,9 +195,9 @@ bool release(unsigned long long handle) {
     if (handle == 0) return true;
     const hipError_t r = hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(static_cast<uintptr_t>(handle)));
     if (r == hipSuccess) return true;
-    basalt::log::error("basalt memory", "hipMemRelease failed: %s (%d)", hipGetErrorString(r), (int) r);
+    wavefire::log::error("wavefire memory", "hipMemRelease failed: %s (%d)", hipGetErrorString(r), (int) r);
     return false;
 }
 
-}  // namespace basalt::core::vmm
+}  // namespace wavefire::core::vmm
 

@@ -1,16 +1,16 @@
-// tests/platform/system_test.cpp - the host-system questions in basalt/platform/system.hpp, the DynLib loader and the
+// tests/platform/system_test.cpp - the host-system questions in wavefire/platform/system.hpp, the DynLib loader and the
 // memory-accounting paths. CPU only. Each answer is checked for being usable; none depends on a particular machine.
-#include "basalt/platform/dynlib.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/platform/dynlib.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
+#include "wavefire/platform/system.hpp"
 
 #include <cstdio>
 #include <fstream>
 #include <string>
 
 #if defined(_WIN32)
-#include "basalt/platform/win.hpp"
+#include "wavefire/platform/win.hpp"
 #endif
 
 namespace {
@@ -22,7 +22,7 @@ void check(bool ok, const std::string& what) {
 }  // namespace
 
 int main() {
-    using namespace basalt::platform;
+    using namespace wavefire::platform;
     check(process_id() > 0, "process_id is positive");
 
     // the root is two path components above the executable: what is left of the path is "/<dir>/<name>"
@@ -70,7 +70,7 @@ int main() {
     const DynLib nvml = DynLib::open_nvml();
     if (nvml) {
         check(nvml.sym<void*>("nvmlInit_v2") != nullptr, "the management library, when present, exports nvmlInit_v2");
-        check(nvml.sym<void*>("basalt_no_such_symbol") == nullptr, "and a missing symbol is null");
+        check(nvml.sym<void*>("wavefire_no_such_symbol") == nullptr, "and a missing symbol is null");
     } else {
         std::printf("system: no GPU management library here; the loader returned empty\n");
     }
@@ -78,7 +78,7 @@ int main() {
     check(!moved, "an empty DynLib is false");
 
     // application libraries: a name nobody ships loads nothing; the C runtime's own does load, and names its file
-    check(!DynLib::open_app(DynLib::versioned_name("basalt_no_such_library", 99)), "open_app: a missing library is empty");
+    check(!DynLib::open_app(DynLib::versioned_name("wavefire_no_such_library", 99)), "open_app: a missing library is empty");
 #if defined(_WIN32)
     check(DynLib::versioned_name("avformat", 62) == "avformat-62.dll", "versioned_name follows the platform's spelling");
     const DynLib crt = DynLib::open_app("ucrtbase.dll");

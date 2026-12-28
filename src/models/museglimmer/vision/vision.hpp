@@ -12,14 +12,14 @@
 // group's patches is averaged, so a cell of the video plan is one row.
 #pragma once
 
-#include "basalt/core/model_file.hpp"
+#include "wavefire/core/model_file.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer::vision {
+namespace wavefire::models::museglimmer::vision {
 
 /// The tower's shape (the pack's museglimmer.vision.* keys) and what the text side gives it.
 struct Geometry {
@@ -87,4 +87,4 @@ std::vector<int64_t> sample_frames(int64_t total, double src_fps, double fps, in
 /// The frames a second a video is sampled at: `asked` (a request's fps), or the pack's video_fps when it names none (0).
 double sample_rate(double asked, const Geometry& g);
 
-}  // namespace basalt::models::museglimmer::vision
+}  // namespace wavefire::models::museglimmer::vision

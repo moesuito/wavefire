@@ -1,22 +1,22 @@
 #pragma once
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 #include "common.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
-#include "basalt/models/qwen4exp/kernels/gr.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "wavefire/models/qwen4exp/kernels/gr.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 struct Verifier::WindowRecorder {
     WindowRecorder(Verifier& v, int T, cudaStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
@@ -63,7 +63,7 @@ struct Verifier::WindowRecorder {
     // (the fused read is built for Flash-Next's widths only)
     // the fused read: Flash-Next's widths, and the 2048-wide shape's build of it (no router there)
     const bool dec_hc = kernels::hc_fused_supported() && !g.dense() &&
-                        basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape &&
+                        wavefire::models::qwen4exp::shape_index() == wavefire::models::qwen4exp::kA3bShape &&
                         N == 2048 &&
                         LayerView(wt, v_.lb_).get("hc_attn_down.weight") != nullptr &&
                         kernels::hc_fp8_mix_has(LayerView(wt, v_.lb_).get("hc_attn_down.weight")->data);
@@ -89,4 +89,4 @@ struct Verifier::WindowRecorder {
     bool fuse_head_gr = false;
 };
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

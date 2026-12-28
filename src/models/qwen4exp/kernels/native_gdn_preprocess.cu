@@ -22,15 +22,15 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-#include "basalt/models/qwen4exp/kernels/native_gdn_preprocess.hpp"
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_gdn_preprocess.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 constexpr int S = 128;
 
@@ -71,4 +71,4 @@ void check_launch() {
 }
 }
 
-} // namespace basalt::kernels
+} // namespace wavefire::kernels

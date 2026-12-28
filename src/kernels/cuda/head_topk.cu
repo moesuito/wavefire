@@ -1,25 +1,25 @@
-// src/kernels/cuda/head_topk.cu - see include/basalt/kernels/head_topk.hpp.
+// src/kernels/cuda/head_topk.cu - see include/wavefire/kernels/head_topk.hpp.
 //
 // Adapted from NInfer (Neroued and contributors), Apache-2.0: src/ops/linear/topk/fp8/kernel/mma.cuh
 // (fp8_mma_linear_topk_kernel and its schedules), src/ops/linear/topk/merge.cu, src/ops/linear/topk/workspace.h and the
 // score/id order keys of src/ops/common/cuda/reduce.cuh. The head here is the pack's int8 rows with FP32 row scales in
 // place of FP8 rows with BF16 scales: a code widens to BF16 exactly.
-#include "basalt/kernels/head_topk.hpp"
-#include "basalt/kernels/i8p.cuh"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/head_topk.hpp"
+#include "wavefire/kernels/i8p.cuh"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <hipcub/block/block_merge_sort.hpp>
 #include <hipcub/warp/warp_merge_sort.hpp>
 namespace cub = hipcub;
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
-namespace basalt::kernels::head_topk {
+namespace wavefire::kernels::head_topk {
 namespace {
 
 constexpr int kRowsPerProducer = 64;
@@ -29,22 +29,22 @@ constexpr int kMergeThreads = 256, kMergeItems = 2;
 
 __device__ __forceinline__ int swizzle_xor_64(int row, int col) { return col ^ ((row & 7) << 3); }
 __device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int bytes) {
-    basalt::gpu::cp_sync_masked_16(dst, src, bytes);
+    wavefire::gpu::cp_sync_masked_16(dst, src, bytes);
 }
 __device__ __forceinline__ void cp_async_cg(void* dst, const void* src) {
-    basalt::gpu::cp_sync_16(dst, src);
+    wavefire::gpu::cp_sync_16(dst, src);
 }
 __device__ __forceinline__ void cp_commit() {}
 __device__ __forceinline__ void cp_wait_all() {}
 __device__ __forceinline__ void ldmatrix_x4(unsigned& a, unsigned& b, unsigned& c, unsigned& d, const void* p) {
-    basalt::gpu::ldmatrix_x4(a, b, c, d, p);
+    wavefire::gpu::ldmatrix_x4(a, b, c, d, p);
 }
 __device__ __forceinline__ void ldmatrix_x2(unsigned& a, unsigned& b, const void* p) {
-    basalt::gpu::ldmatrix_x2(a, b, p);
+    wavefire::gpu::ldmatrix_x2(a, b, p);
 }
 __device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
 
 // larger scores win, ties prefer lower ids; key 0 is below every score/id pair
@@ -774,4 +774,4 @@ void run(const uint16_t* x, int columns, int block, int per, const uint8_t* plan
     }
 }
 
-}  // namespace basalt::kernels::head_topk
+}  // namespace wavefire::kernels::head_topk

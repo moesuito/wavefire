@@ -1,27 +1,27 @@
-// src/models/qwen4exp/kernels/qsa_prompt_attn.cu - see include/basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
+// src/models/qwen4exp/kernels/qsa_prompt_attn.cu - see include/wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
 #include <cstdlib>
-#include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
+#include "wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_k8v5.hpp"
+#include "wavefire/kernels/kv_fp4.cuh"
 #include "kernels/cuda/fp4_cvt.cuh"   // e2m1x8_f16x2 for the body's NVFP4 decode
 #include "fwht256.cuh"   // fwht256_regs, which the body's gated NVFP4 kernel rotates q and its output with (the body
                           // is included inside a namespace, so the header comes in here)
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 #include <atomic>
 #include <cmath>
 
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -63,4 +63,4 @@ bool qsa_prompt_attn_gated(const float* q, const QsaAttnPools& pools, const int3
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

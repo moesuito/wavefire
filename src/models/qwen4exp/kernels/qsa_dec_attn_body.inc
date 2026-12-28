@@ -1,5 +1,5 @@
 // qsa_dec_attn_body.inc - the code of qsa_dec_attn.cu, included once per shape: Q4_NS names the namespace of the copy and Q4_SHAPE the
-// shape its constants come from (include/basalt/models/qwen4exp/shape.hpp).
+// shape its constants come from (include/wavefire/models/qwen4exp/shape.hpp).
 namespace Q4_NS {
 namespace {
 
@@ -455,7 +455,7 @@ __device__ __forceinline__ void attn_merge_dev(const AttnArgs& a, int h, int qi,
         float reg[8];
 #pragma unroll
         for (int j = 0; j < 8; ++j) reg[j] = xs[j * 32 + lane];
-        basalt::kernels::fwht256_regs(reg, lane, 0.0625f);
+        wavefire::kernels::fwht256_regs(reg, lane, 0.0625f);
         o = reg[d >> 5];
     }
     a.attn[((size_t) qi * n_head + h) * HD + d] = o;
@@ -492,7 +492,7 @@ __device__ __forceinline__ uint32_t pack_h2(float a, float b) {
     return *reinterpret_cast<const uint32_t*>(&h);
 }
 __device__ __forceinline__ void mma_16816(float* d, const uint32_t* a, uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ void cp_async_commit() {}
 template <int N> __device__ __forceinline__ void cp_async_wait() {}
@@ -849,10 +849,10 @@ __device__ __forceinline__ void v_wait(int pending) {   // cp.async groups still
 }
 
 __device__ __forceinline__ void ldsm_x4(uint32_t (&r)[4], const void* p) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
 }
 __device__ __forceinline__ void ldsm_x4_t(uint32_t (&r)[4], const void* p) {
-    basalt::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], p);
+    wavefire::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], p);
 }
 __device__ __forceinline__ float v_ex2(float x) {
     return exp2f(x);
@@ -1203,12 +1203,12 @@ __global__ void __launch_bounds__(THREADS) verify_attn_merge(AttnArgs a) {
         // (the same butterflies: each warp its 32 elements' lane bits, then each thread the high bits of its column)
         __shared__ float xs[HD];
         const int lane = d & 31;
-        xs[d] = basalt::kernels::fwht256_lane_bits(o, lane, 0.0625f);
+        xs[d] = wavefire::kernels::fwht256_lane_bits(o, lane, 0.0625f);
         __syncthreads();
         float reg[8];
 #pragma unroll
         for (int j = 0; j < 8; ++j) reg[j] = xs[j * 32 + lane];
-        basalt::kernels::fwht256_high_bits(reg);
+        wavefire::kernels::fwht256_high_bits(reg);
         o = reg[d >> 5];
     }
     a.attn[((size_t) qi * n_head + h) * HD + d] = o;
@@ -1289,7 +1289,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
                   float* attn_gated, void* xq, void* merge_after, bool rotate_out) {
     if (n_q <= 0) return;
     if (!Q4_NS::qsa_dec_attn_supported(pools, s) || cap <= 0 || !scratch || !ids || !steps || n_q > 65535) {
-        basalt::log::error("basalt", "qsa_dec_attn: unsupported geometry, pools or buffers");
+        wavefire::log::error("wavefire", "qsa_dec_attn: unsupported geometry, pools or buffers");
         std::exit(1);
     }
     const int mode = kv_mode_of(pools);
@@ -1311,7 +1311,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         verify_attn_launch<false, true>(a, (int) n_q, st, merge_after);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            basalt::log::error("basalt", "qsa_dec_attn: %s", cudaGetErrorString(e));
+            wavefire::log::error("wavefire", "qsa_dec_attn: %s", cudaGetErrorString(e));
             std::exit(1);
         }
         return;
@@ -1338,7 +1338,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         verify_attn_launch<false>(a, (int) n_q, st, merge_after);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            basalt::log::error("basalt", "qsa_dec_attn: %s", cudaGetErrorString(e));
+            wavefire::log::error("wavefire", "qsa_dec_attn: %s", cudaGetErrorString(e));
             std::exit(1);
         }
         return;
@@ -1362,7 +1362,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_dec_attn: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_dec_attn: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -1373,20 +1373,20 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
     if (n_q <= 0) return;
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
         n_q > 65535 || t.n_rows < n_q) {
-        basalt::log::error("basalt", "qsa_dec_attn_seg: unsupported geometry, table or buffers");
+        wavefire::log::error("wavefire", "qsa_dec_attn_seg: unsupported geometry, table or buffers");
         std::exit(1);
     }
     if (mode != 0 && mode != 1 && mode != 5 && mode != 6) {
-        basalt::log::error("basalt", "qsa_dec_attn_seg: unsupported mode %d (0 fp16, 1 int8, 5 q4_0, 6 nvfp4)", mode);
+        wavefire::log::error("wavefire", "qsa_dec_attn_seg: unsupported mode %d (0 fp16, 1 int8, 5 q4_0, 6 nvfp4)", mode);
         std::exit(1);
     }
     if (rotate_out && mode != 5 && mode != 6) {
-        basalt::log::error("basalt", "qsa_dec_attn_seg: rotate_out is only for the rotated modes 5/6");
+        wavefire::log::error("wavefire", "qsa_dec_attn_seg: rotate_out is only for the rotated modes 5/6");
         std::exit(1);
     }
     if (!rotate_out && (mode == 5 || mode == 6) && q_full != nullptr) {
         // the merge would read H·o; the gate is a function of the un-rotated value, so it cannot run there
-        basalt::log::error("basalt", "qsa_dec_attn_seg: mode %d needs rotate_out to gate in the merge", mode);
+        wavefire::log::error("wavefire", "qsa_dec_attn_seg: mode %d needs rotate_out to gate in the merge", mode);
         std::exit(1);
     }
     AttnArgs a;
@@ -1407,7 +1407,7 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
         else verify_attn_launch<true>(a, (int) n_q, st, nullptr);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            basalt::log::error("basalt", "qsa_dec_attn_seg: %s", cudaGetErrorString(e));
+            wavefire::log::error("wavefire", "qsa_dec_attn_seg: %s", cudaGetErrorString(e));
             std::exit(1);
         }
         return;
@@ -1433,7 +1433,7 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
     launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_dec_attn_seg: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_dec_attn_seg: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }

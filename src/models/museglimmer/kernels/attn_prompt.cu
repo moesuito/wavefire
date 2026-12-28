@@ -7,8 +7,8 @@
 // The m16n8k16 fragment use (the scores' accumulators reused as the probabilities' A fragments, keys and values through
 // ldmatrix) follows FlashAttention-2 as llama.cpp's fattn-mma-f16 lays it out (MIT). The softmax is online, in fp32,
 // base 2 (the hardware's ex2); a row's output is multiplied by sigmoid of its gate as it is stored.
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 #include "kv_fp4.cuh"
 
 #include <cuda_fp16.h>
@@ -20,10 +20,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 constexpr int HD = kHeadDim;
 constexpr float kLog2e = 1.4426950408889634f;
 
@@ -345,4 +345,4 @@ void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
         throw std::runtime_error(std::string("museglimmer attn_prompt: ") + cudaGetErrorString(e));
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -1,44 +1,44 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/models/qwen4exp/kernels/native_router.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
-#include "basalt/kernels/gdn_window.hpp"
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/models/qwen4exp/kernels/gr.hpp"
-#include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/ple.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_router.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/ple_dev.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/models/qwen4exp/kernels/cvec.hpp"
+#include "wavefire/kernels/gdn_window.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/models/qwen4exp/kernels/gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/ple.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_fused.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
 #include <algorithm>
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 // --exp hc_pf_next: a read ends by pulling the next read's int8-row w_down and w_up into L2 (the weights are constant data), so
 // the next read's dependent hops run against L2 rather than DRAM
-static void hc_pf_next(basalt::kernels::HcFusedArgs& h, const WeightRef* wd, const WeightRef* wu) {
-    static const bool on = basalt::core::exp_flag("hc_pf_next", 0) != 0;
+static void hc_pf_next(wavefire::kernels::HcFusedArgs& h, const WeightRef* wd, const WeightRef* wu) {
+    static const bool on = wavefire::core::exp_flag("hc_pf_next", 0) != 0;
     if (!on || wd == nullptr || wu == nullptr || wd->i8 == nullptr || wu->i8 == nullptr) return;
     const size_t db = (size_t) wd->ne0 * (size_t) wd->ne1, ub = (size_t) wu->ne0 * (size_t) wu->ne1;
     if ((const char*) wd->i8_scales != (const char*) wd->i8 + db || (const char*) wu->i8_scales != (const char*) wu->i8 + ub) return;
@@ -48,7 +48,7 @@ static void hc_pf_next(basalt::kernels::HcFusedArgs& h, const WeightRef* wd, con
 
 // pre(l, group): up to the ring
 bool Verifier::WindowRecorder::pre(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int n = T;
     stamp(l, 0);
     const LayerView v(wt, l);
@@ -189,7 +189,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             h.pf[0] = wn[1]->data; h.pf_bytes[0] = (size_t) HC * N * sizeof(float);
             hc_pf_next(h, wd[1], wu[1]);
             {   // --exp head_pf=MB: the last layer's first read pulls the head's first rows into L2, which the screen reads first
-                static const int64_t head_pf_mb = basalt::core::exp_flag("head_pf", 0);
+                static const int64_t head_pf_mb = wavefire::core::exp_flag("head_pf", 0);
                 if (head_pf_mb > 0 && l == g.n_layers - 1 && v_.head_ != nullptr && v_.head_->weights() != nullptr) {
                     h.pf[3] = v_.head_->weights();
                     h.pf_bytes[3] = (size_t) head_pf_mb << 20;
@@ -298,8 +298,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
                 pa.tally = v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr;
                 if (n == 1 && !dm && (N % 32 == 0) &&
-                    basalt::kernels::cpu::expert_layout().native &&
-                    basalt::kernels::cpu::expert_layout().fmt[(size_t) l].gu_act != basalt::kernels::cpu::kNativeActF32) {
+                    wavefire::kernels::cpu::expert_layout().native &&
+                    wavefire::kernels::cpu::expert_layout().fmt[(size_t) l].gu_act != wavefire::kernels::cpu::kNativeActF32) {
                     pa.q8_x = xm;
                     pa.q8_out = v_.nat_xq_;
                     pa.q8_n_embd = (int) N;
@@ -395,7 +395,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         nsw.gate_type = wsg->native_type; nsw.gate_data = wsg->native_data;
         nsw.up_type = wsu->native_type; nsw.up_data = wsu->native_data;
         nsw.down_type = wsd->native_type; nsw.down_data = wsd->native_data;
-        if (nat_q8_done && sh_pair && wsd->native_type == basalt::kernels::kNativeI8Row) {
+        if (nat_q8_done && sh_pair && wsd->native_type == wavefire::kernels::kNativeI8Row) {
             nsw.q8_1 = v_.nat_xq_;
             nsw.x_q8_ready = true;
         } else if (ffn_hc_q8) {
@@ -419,10 +419,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
     // mixed_, which stays live until post
     if (dm || nat_q8_done) {}
-    else if (basalt::kernels::cpu::expert_layout().native) {
-        const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
+    else if (wavefire::kernels::cpu::expert_layout().native) {
+        const auto& f = wavefire::kernels::cpu::expert_layout().fmt[(size_t) l];
         // float-row layers read mixed_ directly in post() (matches the dm path)
-        if (f.gu_act != basalt::kernels::cpu::kNativeActF32)
+        if (f.gu_act != wavefire::kernels::cpu::kNativeActF32)
             native_expert_act_rows(f, xm, n, v_.nat_xq_, cs);
     } else
         quantize_q8_0_scaled(xm, v_.hit_xq_, v_.hit_xs_, (int64_t) n * N, cs);
@@ -430,4 +430,4 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

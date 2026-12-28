@@ -1,30 +1,30 @@
 #include "common.hpp"
 #include "expert_plan.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/platform/compiler.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_disk.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 #include <algorithm>
 #include <atomic>
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 namespace verify_detail {
 bool g_commit_async = false;   // see Verifier::set_commit_async
 }
 
-basalt::kernels::GdnCommitLayers Verifier::commit_gdn_layer(int64_t gdn_index) const {
-    using namespace basalt::kernels;
+wavefire::kernels::GdnCommitLayers Verifier::commit_gdn_layer(int64_t gdn_index) const {
+    using namespace wavefire::kernels;
     const ModelGeometry& g = *g_;
     const SessionState& ss = *ss_;
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, MT = max_t_;
@@ -42,11 +42,11 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_layer(int64_t gdn_index) c
 }
 
 // the stage's GDN layers from its first (only that one when the later ones are lazy)
-basalt::kernels::GdnCommitLayers Verifier::commit_gdn_args() const {
+wavefire::kernels::GdnCommitLayers Verifier::commit_gdn_args() const {
     const ModelGeometry& g = *g_;
     int64_t gdn_index = 0;
     for (int64_t l = 0; l < lb_; ++l) gdn_index += is_qsa_layer(g, l) ? 0 : 1;
-    basalt::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index);
+    wavefire::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index);
     ga.n_layers = 0;
     for (int64_t l = lb_; l < le_; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
     if (lazy_on()) ga.n_layers = std::min(ga.n_layers, 1);
@@ -68,7 +68,7 @@ bool Verifier::settle_commit(std::string& err) {
     const OnDevice on_device(device_);
     try {
         // the finisher a window of the same graphs would have started with: nothing is left to claim, it marks the epoch
-        basalt::kernels::gdn_commit_finish(commit_gdn_args(), commit_ctl_, cs_, fin_blocks_);
+        wavefire::kernels::gdn_commit_finish(commit_gdn_args(), commit_ctl_, cs_, fin_blocks_);
     } catch (const std::exception& e) {
         err = std::string("verify: settling the commit: ") + e.what();
         return false;
@@ -76,17 +76,17 @@ bool Verifier::settle_commit(std::string& err) {
     const cudaError_t se = cudaStreamSynchronize(cs_);
     if (se != cudaSuccess) { err = std::string("verify: settling the commit: ") + cudaGetErrorString(se); return false; }
     // the epoch's begin kernel left the lazy claims at zero when its commit took every layer itself
-    if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_)) { err = "verify: settling the commit: the lazy claims"; return false; }
+    if (!wavefire::kernels::gdn_commit_lazy_none(commit_ctl_)) { err = "verify: settling the commit: the lazy claims"; return false; }
     return true;
 }
 
 // the stage's GDN layers after its first, the lazy ones
-basalt::kernels::GdnCommitLayers Verifier::commit_gdn_lazy_args() const {
+wavefire::kernels::GdnCommitLayers Verifier::commit_gdn_lazy_args() const {
     const ModelGeometry& g = *g_;
     int64_t gdn_index = 0, n = 0;
     for (int64_t l = 0; l < lb_; ++l) gdn_index += is_qsa_layer(g, l) ? 0 : 1;
     for (int64_t l = lb_; l < le_; ++l) n += is_qsa_layer(g, l) ? 0 : 1;
-    basalt::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index + 1);
+    wavefire::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index + 1);
     ga.n_layers = (int) std::max<int64_t>(n - 1, 0);
     return ga;
 }
@@ -95,8 +95,8 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_lazy_args() const {
 void Verifier::apply_lazy() {
     if (!lz_pending_) return;
     lz_pending_ = false;
-    const basalt::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
-    basalt::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
+    const wavefire::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
+    wavefire::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
     cudaEventRecord(commit_done_, cm_);
     commit_pending_ = true;
 }
@@ -120,7 +120,7 @@ bool Verifier::capture_commit(std::string& err) {
     cudaGraphExec_t& exec_c = commit_exec_[lazy_on() ? 1 : 0];
     bool& stale_c = stale_commit_[lazy_on() ? 1 : 0];
     if (exec_c != nullptr && !stale_c) return true;
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
     const QsaShapes s = shapes_of(g);
@@ -230,7 +230,7 @@ bool Verifier::commit_flush(std::string& err) {
 }
 
 bool Verifier::commit_early(std::string& err) {
-    static const bool on = basalt::core::exp_flag("commit_early", 0) != 0;
+    static const bool on = wavefire::core::exp_flag("commit_early", 0) != 0;
     // the previous epoch's graph has read h_commit_ once its begin kernel ran (h_pend_)
     if (!on || early_ || last_batch_ || last_t_ != 1 || next_ != nullptr || !g_commit_async || gs_split_ ||
         commit_deferred_ != 0 || commit_exec_[lazy_on() ? 1 : 0] == nullptr || !commit_begun())
@@ -281,7 +281,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         if (gs_split_ && gs_live_) {   // the peer's heads, on its stream behind its window
             const OnDevice on(gs_dev_);
             gs_ca_.n_keep = h_commit_;
-            basalt::kernels::gdn_commit_layers(gs_ca_, dm_->ps, kCommitBlocks);
+            wavefire::kernels::gdn_commit_layers(gs_ca_, dm_->ps, kCommitBlocks);
         }
         // set_commit_async: no wait here - the next window's first node waits for the epoch (the host names it in
         // h_pend_), and the drafter (its own stream) reads only this window's final rows and its own K/V.  h_commit_ is
@@ -350,4 +350,4 @@ bool Verifier::wait_commit(std::string& err) {
     return next_ == nullptr || next_->wait_commit(err);
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

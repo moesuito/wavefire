@@ -3,14 +3,14 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
-namespace basalt::program::serve {
+namespace wavefire::program::serve {
 
 // ---- where this request starts reading: the live session, or a checkpoint, whose tokens and pictures are
 // exactly the start of this prompt - at most n - 1 of them, the last token is always the first window
 bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs) {
     const int64_t L = (int64_t) pre.size();
     if (L < 1 || L > n - 1) return false;
-    if (!basalt::core::conversation_ids_equal(pre.data(), pre.size(), ids32.data())) return false;
+    if (!wavefire::core::conversation_ids_equal(pre.data(), pre.size(), ids32.data())) return false;
     return runtime_.imgs_below(runtime_.req_imgs, L) == pre_imgs;
 }
 
@@ -74,7 +74,7 @@ void Request::respell_prompt() {
     splice_held(best->data(), meet, ids32.data(), n, ids);
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     runtime_.cur = ids;
-    basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
+    wavefire::log::info("wavefire serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
                       "(%+lld tokens)", from.c_str(), (long long) at, (long long) (grown - n));
     const int64_t delta = grown - n;
     if (delta != 0 && !runtime_.req_imgs.empty()) {
@@ -160,7 +160,7 @@ Flow Request::restore() {
         runtime_.cvec_cached = s0.cvec;
         merge_slot_checkpoints(s0.checks, runtime_.checks,
                                [](const int32_t* a, size_t n_ids, const int32_t* b) {
-                                   return basalt::core::conversation_ids_equal(a, n_ids, b);
+                                   return wavefire::core::conversation_ids_equal(a, n_ids, b);
                                });
         s0.cached = false;
         s0.partial = false;
@@ -215,7 +215,7 @@ Flow Request::restore() {
     // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
     // RAM guard's wait below (the read takes RAM)
     on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
-                       : basalt::core::ConversationStore::Match{};
+                       : wavefire::core::ConversationStore::Match{};
     from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {
@@ -229,32 +229,32 @@ Flow Request::restore() {
     // few tokens (the server's wrap-up after a thinking budget) is part of a reply already streaming: no wait.
     // RAM that stayed low through a whole wait sits there (the machine's steady state): the requests after it start
     // at once, until the guard reads RAM back above its floor.
-    const basalt::platform::RamLevel ram_at_start = basalt::platform::ram_guard_level();
-    if (ram_at_start == basalt::platform::RamLevel::Ok) runtime_.ram_low_steady = false;
-    if (!runtime_.batch_on() && ram_at_start != basalt::platform::RamLevel::Ok) {
+    const wavefire::platform::RamLevel ram_at_start = wavefire::platform::ram_guard_level();
+    if (ram_at_start == wavefire::platform::RamLevel::Ok) runtime_.ram_low_steady = false;
+    if (!runtime_.batch_on() && ram_at_start != wavefire::platform::RamLevel::Ok) {
         runtime_.shed_if_low();
         if (runtime_.ram_low_steady) {
             uint64_t avail = 0, floor = 0;
-            (void) basalt::platform::ram_guard_level(&avail, &floor);
-            basalt::log::info("basalt serve", "RAM low (%llu MiB free < %llu MiB guard), as through the last wait: "
+            (void) wavefire::platform::ram_guard_level(&avail, &floor);
+            wavefire::log::info("wavefire serve", "RAM low (%llu MiB free < %llu MiB guard), as through the last wait: "
                               "the request starts without waiting", (unsigned long long) (avail >> 20),
                               (unsigned long long) (floor >> 20));
-        } else if (!basalt::platform::ram_continues_live(from_live && !incoming && !from_disk && slot_source < 0,
+        } else if (!wavefire::platform::ram_continues_live(from_live && !incoming && !from_disk && slot_source < 0,
                                                           n - resume)) {
             uint64_t avail = 0, floor = 0;
-            (void) basalt::platform::ram_guard_level(&avail, &floor);
-            basalt::log::info("basalt serve", "RAM low (%llu MiB free < %llu MiB guard): the request waits up "
+            (void) wavefire::platform::ram_guard_level(&avail, &floor);
+            wavefire::log::info("wavefire serve", "RAM low (%llu MiB free < %llu MiB guard): the request waits up "
                               "to %llu s", (unsigned long long) (avail >> 20), (unsigned long long) (floor >> 20),
-                              (unsigned long long) (basalt::platform::kRamAdmitWaitMs / 1000));
-            basalt::core::progress_at("RAM wait");
+                              (unsigned long long) (wavefire::platform::kRamAdmitWaitMs / 1000));
+            wavefire::core::progress_at("RAM wait");
             const auto w0 = Clock::now();
             auto waited = [&] {
                 return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - w0).count();
             };
             while (!runtime_.stop_req.load() && !runtime_.stdin_lost.load() &&
-                   basalt::platform::ram_admit_waits(basalt::platform::ram_guard_level(), waited())) {
+                   wavefire::platform::ram_admit_waits(wavefire::platform::ram_guard_level(), waited())) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                basalt::core::progress_beat();
+                wavefire::core::progress_beat();
             }
             // a STOP during the wait ends the request here, before anything moves for it: the conversation it
             // would continue goes back to the cache, the live one stays as it is (a batch slot's request ends
@@ -262,26 +262,26 @@ Flow Request::restore() {
             if ((runtime_.stop_req.load() || runtime_.stdin_lost.load()) && !in_slot && runtime_.admit_slot < 0) {
                 if (incoming && incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
                 else if (incoming) (void) runtime_.conversations->put(std::move(*incoming));
-                basalt::log::info("basalt serve", "RAM wait: the request was stopped after %.1f s",
+                wavefire::log::info("wavefire serve", "RAM wait: the request was stopped after %.1f s",
                                   waited() / 1000.0);
-                basalt::log::info("basalt serve", "prompt %lld tokens = 0 reused + 0 of %lld read in 0 ms "
+                wavefire::log::info("wavefire serve", "prompt %lld tokens = 0 reused + 0 of %lld read in 0 ms "
                                   "(0.0 tok/s), 0 generated in 0 ms (0.0 tok/s), drafts accepted 0 of 0, %zu "
                                   "checkpoints (cancelled)", (long long) n, (long long) n, runtime_.checks.size());
                 std::printf("DONE 0 %lld 0.0 0.0 cancel 0 0 0 0 0 0 0 0.0 0 0 0\n", (long long) n);
                 std::fflush(stdout);
                 return Flow::next;
             }
-            const basalt::platform::RamLevel level = basalt::platform::ram_guard_level(&avail, &floor);
-            if (level == basalt::platform::RamLevel::Ok)
-                basalt::log::info("basalt serve", "RAM back after %.1f s (%llu MiB free): the request starts",
+            const wavefire::platform::RamLevel level = wavefire::platform::ram_guard_level(&avail, &floor);
+            if (level == wavefire::platform::RamLevel::Ok)
+                wavefire::log::info("wavefire serve", "RAM back after %.1f s (%llu MiB free): the request starts",
                                   waited() / 1000.0, (unsigned long long) (avail >> 20));
             else if (!runtime_.stop_req.load() && !runtime_.stdin_lost.load()) {
                 runtime_.ram_low_steady = true;
-                basalt::log::warn("basalt serve", "RAM still low after %.1f s (%llu MiB free < %llu MiB guard): "
+                wavefire::log::warn("wavefire serve", "RAM still low after %.1f s (%llu MiB free < %llu MiB guard): "
                                   "the request starts, and the next ones start without waiting while it stays low",
                                   waited() / 1000.0, (unsigned long long) (avail >> 20), (unsigned long long) (floor >> 20));
             }
-            basalt::core::progress_at("request");
+            wavefire::core::progress_at("request");
         }
     }
     if (from_disk) {
@@ -291,25 +291,25 @@ Flow Request::restore() {
         uint64_t need = runtime_.disk.load_bytes(on_disk);
         // the image is held only until its cells are on the card: the RAM guard's floor, as for a park to disk. The same
         // floor admits the read that leaves the K/V in its files, which holds less still.
-        const uint64_t floor = std::max<uint64_t>(runtime_.guard_floor, basalt::platform::ram_reserve());
+        const uint64_t floor = std::max<uint64_t>(runtime_.guard_floor, wavefire::platform::ram_reserve());
         const auto t0 = Clock::now();
-        basalt::core::SavedConversation image;
+        wavefire::core::SavedConversation image;
         std::string de;
         // Short of RAM for the image: give the mapped experts view back and read the RAM again before the request is
         // sent back to a re-read. Windows keeps a mapped view's read pages in the process and does not count them as
         // available, although the OS can reclaim them, and the RAM guard gives that view back only within 1 GiB of its
         // floor, far below what a long conversation's image needs.
-        basalt::core::Admission why;
+        wavefire::core::Admission why;
         bool in_files = disk_kv_in_files(true);
         bool admitted = false;
         if (!in_files) {
             admitted = runtime_.capture_admit(need, floor, &why);
             if (!admitted) {
-                basalt::platform::ram_guard_reclaim_now();
-                basalt::platform::release_free_heap();
+                wavefire::platform::ram_guard_reclaim_now();
+                wavefire::platform::release_free_heap();
                 admitted = runtime_.capture_admit(need, floor, &why);
                 if (admitted)
-                    basalt::log::info("basalt serve", "conversation cache: RAM short for a %lld-token image; the mapped "
+                    wavefire::log::info("wavefire serve", "conversation cache: RAM short for a %lld-token image; the mapped "
                                       "experts view given back, and it fits", (long long) on_disk.tokens);
             }
             in_files = disk_kv_in_files(admitted);
@@ -324,12 +324,12 @@ Flow Request::restore() {
             admitted = admitted && on_disk.tokens == wanted;
         }
         if (!admitted) {
-            basalt::log::warn("basalt serve", "conversation cache: %lld tokens on disk not read: %s", (long long) wanted,
+            wavefire::log::warn("wavefire serve", "conversation cache: %lld tokens on disk not read: %s", (long long) wanted,
                               why ? "the match left the disk tier while RAM was made for it"
-                                  : basalt::core::conversation_refusal(why).c_str());
+                                  : wavefire::core::conversation_refusal(why).c_str());
         } else if (!runtime_.disk.load(on_disk, image, de, in_files ? &incoming_kv : nullptr)) {
             incoming_kv.reset();
-            basalt::log::warn("basalt serve", "conversation cache: reading from disk failed (%s); the file is "
+            wavefire::log::warn("wavefire serve", "conversation cache: reading from disk failed (%s); the file is "
                               "dropped", de.c_str());
         } else {
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -337,12 +337,12 @@ Flow Request::restore() {
                 uint64_t kv_bytes = 0;
                 for (size_t i = 0; i < incoming_kv->layers(); ++i)
                     for (int b = 0; b < 5; ++b) kv_bytes += incoming_kv->bytes(i, b);
-                basalt::log::info("basalt serve", "conversation cache: read %lld tokens from disk in %.1f ms "
+                wavefire::log::info("wavefire serve", "conversation cache: read %lld tokens from disk in %.1f ms "
                                   "(%.2f GB of running state; %.2f GB of K/V go from the files into the session at "
                                   "the restore)", (long long) on_disk.tokens, ms, (double) image.bytes() / 1e9,
                                   (double) kv_bytes / 1e9);
             } else {
-                basalt::log::info("basalt serve", "conversation cache: read %lld tokens from disk in %.1f ms "
+                wavefire::log::info("wavefire serve", "conversation cache: read %lld tokens from disk in %.1f ms "
                                   "(%.2f GB of state)", (long long) on_disk.tokens, ms, (double) image.bytes() / 1e9);
             }
             incoming.emplace(std::move(image));
@@ -375,7 +375,7 @@ Flow Request::restore() {
     if (const Flow flow = make_room(); flow != Flow::proceed) return flow;
     const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
     const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
-        basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
+        wavefire::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
@@ -386,7 +386,7 @@ Flow Request::restore() {
         const auto t0 = Clock::now();
         if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
             // the main session may be half written: read this prompt from the start
-            basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
+            wavefire::log::warn("wavefire batch", "restoring slot %d failed (%s); reading the prompt",
                          slot_source, runtime_.err.c_str());
             runtime_.err.clear();
             runtime_.slot_held = SlotHeld{};
@@ -416,7 +416,7 @@ Flow Request::restore() {
                     slot_ck != nullptr ? slot_ck->imgs : src.imgs,
                     [this](const std::vector<ImgKey>& m, int64_t l) { return runtime_.imgs_below(m, l); },
                     [](const int32_t* a, size_t n_ids, const int32_t* b) {
-                        return basalt::core::conversation_ids_equal(a, n_ids, b);
+                        return wavefire::core::conversation_ids_equal(a, n_ids, b);
                     });
                 if (root < chain.size()) {
                     runtime_.checks.push_back(chain[root]);
@@ -433,7 +433,7 @@ Flow Request::restore() {
             runtime_.live_imgs = slot_ck != nullptr ? slot_ck->imgs : runtime_.bs[(size_t) slot_source].imgs;
             resume = slot_tokens;
             from_live = true;
-            basalt::log::info("basalt batch", "slot %d gave back %lld tokens of this conversation (%s) in "
+            wavefire::log::info("wavefire batch", "slot %d gave back %lld tokens of this conversation (%s) in "
                          "%.1f ms", slot_source, (long long) slot_tokens,
                          slot_ck != nullptr ? "its turn checkpoint" : "all it holds",
                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -479,7 +479,7 @@ Flow Request::restore() {
     if (incoming) {
         drop_incoming();   // its running state and checkpoints are in the session now
         const double restore_ms = std::chrono::duration<double, std::milli>(Clock::now() - restore_t0).count();
-        basalt::log::info("basalt serve", "conversation cache: restored %lld tokens (%s) in %.1f ms; parked=%zu bytes=%zu",
+        wavefire::log::info("wavefire serve", "conversation cache: restored %lld tokens (%s) in %.1f ms; parked=%zu bytes=%zu",
                      (long long) resume, from_live ? "live" : "checkpoint", restore_ms,
                      runtime_.conversations->size(), runtime_.conversations->bytes());
         runtime_.report_conversations((long long) resume, restore_ms);
@@ -508,7 +508,7 @@ Flow Request::restore() {
             // reads its prompt from the start: a cache miss costs a re-read, and treating it as an engine error took
             // the process down with every other conversation on the box.  request_finish.cpp drops a prefix the same
             // way when a stopped prompt's checkpoint will not mount.
-            basalt::log::warn("basalt serve", "conversation cache: no running state to mount at %lld tokens (%s); "
+            wavefire::log::warn("wavefire serve", "conversation cache: no running state to mount at %lld tokens (%s); "
                               "reading the prompt from the start", (long long) resume,
                               c == nullptr ? "no checkpoint at that extent" : runtime_.err.c_str());
             runtime_.err.clear();
@@ -538,10 +538,10 @@ Flow Request::restore() {
         return Flow::error;
     }
     std::printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
-    basalt::core::progress_at("reading the prompt, from token", read_from);
+    wavefire::core::progress_at("reading the prompt, from token", read_from);
     std::fflush(stdout);
 
     return Flow::proceed;
 }
 
-}  // namespace basalt::program::serve
+}  // namespace wavefire::program::serve

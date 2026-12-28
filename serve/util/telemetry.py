@@ -209,7 +209,7 @@ THROTTLE_REASONS = ((0x4, "power cap"), (0x8, "hardware slowdown"), (0x10, "sync
 
 
 # ------------------------------------------------------------------------------------------------ AMD sysfs
-# Caldera runs on AMD where NVML does not exist; the amdgpu driver exposes what the Hardware tab needs
+# Wavefire runs on AMD where NVML does not exist; the amdgpu driver exposes what the Hardware tab needs
 # through sysfs (utilization, VRAM) and hwmon (temps, power, clocks). PCIe throughput and throttle reasons
 # are not exposed there, so they stay None and the dashboard shows them as unavailable.
 

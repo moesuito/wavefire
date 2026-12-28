@@ -3,14 +3,14 @@
 // kernels' BF16 values as fp32 (exact).
 #include "models/museglimmer/drafter.hpp"
 
-#include "basalt/core/device_copy.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
 
 #include <cstring>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 constexpr int kTypeBF16 = 30;
 }  // namespace
@@ -94,10 +94,10 @@ bool MuseGlimmerModel::load_drafter(core::LoadPlan& reads, int file, std::string
             return false;
     }
     w->bytes = weight_bytes_ - before;
-    basalt::log::info("basalt museglimmer", "drafter: DFlash 2, %d layers, blocks of %d, %.2f GiB on the card as the release stores it",
+    wavefire::log::info("wavefire museglimmer", "drafter: DFlash 2, %d layers, blocks of %d, %.2f GiB on the card as the release stores it",
                       d.layers, d.block, (double) w->bytes / (double) (1ull << 30));
     draft_ = std::move(w);
     return true;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

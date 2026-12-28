@@ -1,4 +1,4 @@
-// src/prefill/fp4_dense.cu - see include/basalt/prefill/fp4_dense.hpp.
+// src/prefill/fp4_dense.cu - see include/wavefire/prefill/fp4_dense.hpp.
 // The tile structure follows Infernix's nvfp4_a4_tma_kernel (src/ops/linear/nvfp4/nvfp4_a4_tma.cuh, nvfp4_schedule.cuh,
 // src/ops/common/mbarrier.cuh, mma.cuh): TMA loads into a mbarrier full/empty pipeline, a producer warpgroup beside
 // eight consumer warps (setmaxnreg), the block-scaled m16n8k64 MMA, 128 weight rows x 256 tokens x K 128 per stage,
@@ -11,18 +11,18 @@
 // asked for a few stages before the K loop ends), the consumers write their rounded values into the tile and TMA
 // stores write it out, so no thread waits on a load or a store of its own; the tile's token scales are copied into
 // shared memory at the block's start for the same reason.  FP32 outputs go straight from the accumulators.
-#include "basalt/prefill/fp4_dense.hpp"
+#include "wavefire/prefill/fp4_dense.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/silu.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/silu.cuh"
 
 #include <cmath>
 #include <cstdlib>
 #include <type_traits>
 
-namespace basalt::prefill::fp4_dense {
+namespace wavefire::prefill::fp4_dense {
 namespace {
 
 __device__ __forceinline__ float e2m1_lut(uint8_t nib) {
@@ -89,7 +89,7 @@ __global__ void fp4_quantize_kernel(const T* __restrict__ x, const float* __rest
     if constexpr (UseRms) {
         float ss = 0.0f;
         for (int64_t c = tid; c < cols; c += blockDim.x) {
-            float v = std::is_same_v<T, float> ? (float) xr[c] : basalt::kernels::f32_from_bf16((uint16_t) xr[c]);
+            float v = std::is_same_v<T, float> ? (float) xr[c] : wavefire::kernels::f32_from_bf16((uint16_t) xr[c]);
             ss += v * v;
         }
         ss = warp_sum(ss);
@@ -113,12 +113,12 @@ __global__ void fp4_quantize_kernel(const T* __restrict__ x, const float* __rest
             rmax = rowmax[r];
         } else {
             for (int64_t c = tid; c < cols; c += blockDim.x) {
-                float v = std::is_same_v<T, float> ? (float) xr[c] : basalt::kernels::f32_from_bf16((uint16_t) xr[c]);
+                float v = std::is_same_v<T, float> ? (float) xr[c] : wavefire::kernels::f32_from_bf16((uint16_t) xr[c]);
                 if constexpr (UseRms) {
                     v = v * inv_rms * w[c];
                     if (xn) {
                         if constexpr (std::is_same_v<T, float>) xn[r * cols + c] = v;
-                        else xn[r * cols + c] = basalt::kernels::bf16_from_f32(v);
+                        else xn[r * cols + c] = wavefire::kernels::bf16_from_f32(v);
                     }
                 }
                 rmax = fmaxf(rmax, fabsf(v));
@@ -146,7 +146,7 @@ __global__ void fp4_quantize_kernel(const T* __restrict__ x, const float* __rest
 #pragma unroll
         for (int j = 0; j < 16; ++j) {
             const int64_t c = g * 16 + j;
-            float v = std::is_same_v<T, float> ? (float) xr[c] : basalt::kernels::f32_from_bf16((uint16_t) xr[c]);
+            float v = std::is_same_v<T, float> ? (float) xr[c] : wavefire::kernels::f32_from_bf16((uint16_t) xr[c]);
             if constexpr (UseRms) v = v * inv_rms * w[c];
             vals[j] = v;
             gmax = fmaxf(gmax, fabsf(v));
@@ -365,10 +365,10 @@ __global__ __launch_bounds__(256, 2) void fp4_product_hip_kernel(
                 const int64_t idx = t * ld + r;
                 if constexpr (Mode == 0) reinterpret_cast<float*>(dst)[idx] = v;
                 else if constexpr (Mode == 1) reinterpret_cast<float*>(dst)[idx] += v;
-                else if constexpr (Mode == 2) reinterpret_cast<uint16_t*>(dst)[idx] = basalt::kernels::bf16_from_f32(v);
+                else if constexpr (Mode == 2) reinterpret_cast<uint16_t*>(dst)[idx] = wavefire::kernels::bf16_from_f32(v);
                 else {
                     auto* p = reinterpret_cast<uint16_t*>(dst) + idx;
-                    *p = basalt::kernels::bf16_from_f32(basalt::kernels::f32_from_bf16(*p) + v);
+                    *p = wavefire::kernels::bf16_from_f32(wavefire::kernels::f32_from_bf16(*p) + v);
                 }
             }
         }
@@ -514,7 +514,7 @@ __global__ __launch_bounds__(256, 2) void fp4_swiglu_hip_kernel(
                 const float uv = au[tm][tn][i] * scu;
                 const float h = (gv / (1.0f + __expf(-gv))) * uv;
                 if constexpr (OutF32) static_cast<float*>(dst)[t * ld + r] = h;
-                else static_cast<uint16_t*>(dst)[t * ld + r] = basalt::kernels::bf16_from_f32(h);
+                else static_cast<uint16_t*>(dst)[t * ld + r] = wavefire::kernels::bf16_from_f32(h);
             }
         }
     }
@@ -542,10 +542,10 @@ __global__ void row_amax_bf16_kernel(const uint16_t* __restrict__ x, int64_t row
             m_bits = max(m_bits, max(max(a0 & 0xFFFFu, a0 >> 16), max(a1 & 0xFFFFu, a1 >> 16)));
             m_bits = max(m_bits, max(max(a2 & 0xFFFFu, a2 >> 16), max(a3 & 0xFFFFu, a3 >> 16)));
         }
-        m = basalt::kernels::f32_from_bf16(static_cast<uint16_t>(m_bits));
+        m = wavefire::kernels::f32_from_bf16(static_cast<uint16_t>(m_bits));
     } else {
         for (int64_t c = tid; c < cols; c += blockDim.x)
-            m = fmaxf(m, fabsf(basalt::kernels::f32_from_bf16(xr[c])));
+            m = fmaxf(m, fabsf(wavefire::kernels::f32_from_bf16(xr[c])));
     }
     m = warp_max(m);
     if (lane == 0) sm[warp] = m;
@@ -614,7 +614,7 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
              int64_t tokens, float* dst, int64_t ld, bool add, void* stream) {
     if (tokens <= 0 || rows <= 0) return;
     const auto* wc = static_cast<const uint8_t*>(w);
-    const auto* ws = wc + basalt::kernels::nvfp4p::scale_offset(rows, K);
+    const auto* ws = wc + wavefire::kernels::nvfp4p::scale_offset(rows, K);
     const auto* ac = static_cast<const uint8_t*>(act);
     const auto* as = ac + act_scale_off(tokens, K);
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
@@ -625,9 +625,9 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
             const void* act, const float* gs, int64_t tokens, uint16_t* dst, int64_t ld, void* stream, float* amax) {
     if (tokens <= 0 || rows <= 0) return;
     const auto* wgc = static_cast<const uint8_t*>(w_gate);
-    const auto* wgs = wgc + basalt::kernels::nvfp4p::scale_offset(rows, K);
+    const auto* wgs = wgc + wavefire::kernels::nvfp4p::scale_offset(rows, K);
     const auto* wuc = static_cast<const uint8_t*>(w_up);
-    const auto* wus = wuc + basalt::kernels::nvfp4p::scale_offset(rows, K);
+    const auto* wus = wuc + wavefire::kernels::nvfp4p::scale_offset(rows, K);
     const auto* ac = static_cast<const uint8_t*>(act);
     const auto* as = ac + act_scale_off(tokens, K);
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 63) / 64));
@@ -639,9 +639,9 @@ void swiglu_f32(const void* w_gate, const void* w_up, const float* s_gate, const
                 const void* act, const float* gs, int64_t tokens, float* dst, int64_t ld, void* stream) {
     if (tokens <= 0 || rows <= 0) return;
     const auto* wgc = static_cast<const uint8_t*>(w_gate);
-    const auto* wgs = wgc + basalt::kernels::nvfp4p::scale_offset(rows, K);
+    const auto* wgs = wgc + wavefire::kernels::nvfp4p::scale_offset(rows, K);
     const auto* wuc = static_cast<const uint8_t*>(w_up);
-    const auto* wus = wuc + basalt::kernels::nvfp4p::scale_offset(rows, K);
+    const auto* wus = wuc + wavefire::kernels::nvfp4p::scale_offset(rows, K);
     const auto* ac = static_cast<const uint8_t*>(act);
     const auto* as = ac + act_scale_off(tokens, K);
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 63) / 64));
@@ -660,4 +660,4 @@ void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s
     (void) hipFreeAsync(tmp, (hipStream_t) stream);
 }
 
-}  // namespace basalt::prefill::fp4_dense
+}  // namespace wavefire::prefill::fp4_dense

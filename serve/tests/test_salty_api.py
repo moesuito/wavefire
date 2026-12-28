@@ -238,7 +238,7 @@ class RealDocs(unittest.TestCase):
             "--kv fp8",
             "kv cache fp8",
             "max-running",
-            "what is Basalt",
+            "what is Wavefire",
             "what is",
             "disk_kv_in_files",
             "ple-io",

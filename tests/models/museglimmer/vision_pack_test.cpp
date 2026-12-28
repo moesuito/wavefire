@@ -2,9 +2,9 @@
 // the geometry's video pool (compression 4); a still picture and a two-frame group of the same bytes give the same rows; a
 // group pooled 2 x 2 against the same group run unpooled and pooled on the host as vLLM pools (_pool_video_features: the
 // bf16 ln_post rows averaged in float32, then the 2 x 2 shuffle), within two bf16 steps of the largest input and a row
-// cosine of 0.9999 (tools/museglimmer_video_pool_check.py's bounds). Needs a pack (argument or BASALT_MUSEGLIMMER_PACK)
+// cosine of 0.9999 (tools/museglimmer_video_pool_check.py's bounds). Needs a pack (argument or WAVEFIRE_MUSEGLIMMER_PACK)
 // and a GPU; exits 77 without either. The cases follow PierpaoloPernici's Muse Glimmer vision parity test.
-#include "basalt/platform/file.hpp"
+#include "wavefire/platform/file.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "models/museglimmer/vision/encoder.hpp"
 
@@ -21,10 +21,10 @@
 
 namespace {
 
-using basalt::models::museglimmer::Pack;
-using basalt::models::museglimmer::TensorRef;
-using basalt::models::museglimmer::open_pack;
-using namespace basalt::models::museglimmer::vision;
+using wavefire::models::museglimmer::Pack;
+using wavefire::models::museglimmer::TensorRef;
+using wavefire::models::museglimmer::open_pack;
+using namespace wavefire::models::museglimmer::vision;
 
 int failures = 0;
 
@@ -115,11 +115,11 @@ void group_case(ImageEncoder& enc, const Geometry& g, int w, int h) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string path = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (path.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     Pack pack;
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         return std::fprintf(stderr, "geometry: %s\n", err.c_str()), 1;
     check(g.video_pool == 2, "the pack's video compression ratio is 4 (a 2 x 2 pool)");
     check(g.grid == 32 && g.patch == 14 && g.merge == 2, "a 32 x 32 position table, 14-pixel patches merged 2 x 2");
-    const int fd = basalt::platform::open_fd_utf8(path);
+    const int fd = wavefire::platform::open_fd_utf8(path);
     ImageEncoder enc;
     const TensorFind find = [&](const std::string& n, int& type, uint64_t& off, uint64_t& bytes) {
         const TensorRef* t = pack.find(n);
@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     group_case(enc, g, 224, 112);   // wider than tall
     group_case(enc, g, 112, 336);   // taller than wide
     enc.release();
-    basalt::platform::close_fd(fd);
+    wavefire::platform::close_fd(fd);
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }

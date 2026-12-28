@@ -22,7 +22,7 @@ __device__ __forceinline__ uint32_t nvfp4_frag_s8(const block_nvfp4* b, int iqs,
 
 __device__ __forceinline__ void mma_s8_k16(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
+    wavefire::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
 }
 
 // The stages stream the experts' weights: the work is (group, 16-row tile of its gate and up rows, or of its down
@@ -50,7 +50,7 @@ __device__ __forceinline__ void tile_load(uint8_t* dst, unsigned long long* bar,
     uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);
     for (unsigned i = 0; i < bytes / 4; ++i) d32[i] = s32[i];
     for (unsigned i = (bytes & ~3u); i < bytes; ++i) dst[i] = src[i];
-    basalt::gpu::mbar_arrive(reinterpret_cast<uint64_t*>(bar));
+    wavefire::gpu::mbar_arrive(reinterpret_cast<uint64_t*>(bar));
 }
 __device__ __forceinline__ void tile_prefetch(const uint8_t*, unsigned) {}
 
@@ -161,7 +161,7 @@ __device__ __forceinline__ void mx_cols_load(MxCols<K, CT>& x, const block_q8_1*
 
 __device__ __forceinline__ void mma_f16_k16(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const float (&c)[4]) {
     d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = c[3];
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 // two E4M3 codes (the low 16 bits) as an f16 pair, exactly
 __device__ __forceinline__ uint32_t e4m3x2_half2(uint32_t w) {

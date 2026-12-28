@@ -1,42 +1,42 @@
 
 // src/models/qwen4exp/decode/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
-#include "basalt/core/device_copy.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/models/qwen4exp/decode/kv_arena.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/models/qwen4exp/kernels/gdn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/models/qwen4exp/kernels/rope.hpp"
-#include "basalt/models/qwen4exp/kernels/router_top10.hpp"
-#include "basalt/models/qwen4exp/kernels/s2_gemv_q8.hpp"
-#include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
-#include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/native_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/native_gdn.hpp"
-#include "basalt/models/qwen4exp/kernels/native_gdn_preprocess.hpp"
-#include "basalt/models/qwen4exp/kernels/native_router.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
-#include "basalt/models/qwen4exp/kernels/mrope.hpp"
-#include "basalt/models/qwen4exp/kernels/native_rope.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gdn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/models/qwen4exp/decode/layer.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/models/qwen4exp/decode/kv_arena.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_disk.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_k8v5.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/models/qwen4exp/kernels/rope.hpp"
+#include "wavefire/models/qwen4exp/kernels/router_top10.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_gemv_q8.hpp"
+#include "wavefire/models/qwen4exp/kernels/s_gemv.hpp"
+#include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_gdn.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_gdn_preprocess.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_router.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "wavefire/models/qwen4exp/kernels/mrope.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_rope.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/cvec.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gdn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_select.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -44,8 +44,8 @@
 #include <mutex>
 #include <tuple>
 #include <vector>
-#include "basalt/log.hpp"
-namespace basalt::core {
+#include "wavefire/log.hpp"
+namespace wavefire::core {
 namespace { bool g_shared_early = true; bool g_fused_gr = false; }
 namespace {constexpr int Q8K_BYTES_PER_BLOCK = 292;
 constexpr int Q8K_ELEMS_PER_BLOCK = 256;
@@ -57,7 +57,7 @@ uint64_t q8k_bytes(int64_t n) { return (uint64_t) (n / Q8K_ELEMS_PER_BLOCK) * Q8
 /// `s_gemv_q8k` takes the canonical-form attributes; a `WeightRef` carries them, and a tensor that is NOT
 /// quantized has none.  Returns false and names the tensor rather than building a form out of zeroes - which
 /// would decode every code as `0 + bias` and produce a perfectly finite wrong answer.
-bool sform_of(const WeightRef& r, basalt::kernels::SForm& f, const std::string& name, std::string& err) {    if (!r.quantized()) {        err = name + " is not a quantized tensor, so it has no S-form";        return false;    }    f.code_bits = r.code_bits;    f.code_bias = r.code_bias;    f.group_elems = r.group_elems;    f.codebook = r.codebook_iq4nl ? basalt::kernels::Codebook::Iq4Nl : basalt::kernels::Codebook::Affine;    f.has_offset = r.has_offset;    f.act_kind = r.act_kind;
+bool sform_of(const WeightRef& r, wavefire::kernels::SForm& f, const std::string& name, std::string& err) {    if (!r.quantized()) {        err = name + " is not a quantized tensor, so it has no S-form";        return false;    }    f.code_bits = r.code_bits;    f.code_bias = r.code_bias;    f.group_elems = r.group_elems;    f.codebook = r.codebook_iq4nl ? wavefire::kernels::Codebook::Iq4Nl : wavefire::kernels::Codebook::Affine;    f.has_offset = r.has_offset;    f.act_kind = r.act_kind;
 // carried, not derived - see the note on `SForm::act_kind`
 return true;}
 /// The three canonical planes of a quantized tensor, located INSIDE the loaded region.
@@ -86,7 +86,7 @@ if (r.code_bits != 2 && r.code_bits != 4 && r.code_bits != 8) {        err = nam
 constexpr int TPR = 32;
 
 void project_bf16(const float* x, const uint16_t* weights, float* out, int64_t n_in, int64_t n_out, void* stream) {
-    basalt::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, stream);
+    wavefire::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, stream);
 }
 // The doorbell ring kernel lives in src/kernels/cuda/elementwise.cu; this file is HOST code.
 //
@@ -102,8 +102,8 @@ void project_bf16(const float* x, const uint16_t* weights, float* out, int64_t n
 //
 // `x80` and `xq8k` are the two quantized images of the SAME activation; a caller produces both once and this
 // picks.  Producing only the one it thinks it needs is how the assumption gets baked in.
-bool gemv_quantized(const WeightRef& w, const Planes& p, const basalt::kernels::SForm& f, const uint8_t* x80, const uint8_t* xq8k,                    float* y, int64_t n_in, int64_t n_out, const std::string& name, void* stream,                    std::string& err, const float* x_f32 = nullptr, bool x_q8_1_ready = false) {
-    using namespace basalt::kernels;
+bool gemv_quantized(const WeightRef& w, const Planes& p, const wavefire::kernels::SForm& f, const uint8_t* x80, const uint8_t* xq8k,                    float* y, int64_t n_in, int64_t n_out, const std::string& name, void* stream,                    std::string& err, const float* x_f32 = nullptr, bool x_q8_1_ready = false) {
+    using namespace wavefire::kernels;
     if (w.native_data) {
         if (!x_f32 || !w.native_q8_1 || !stream || n_in != w.ne0 || n_out != w.ne1) {
             err = name + ": native projection requires matching FP32 input and session scratch";
@@ -191,7 +191,7 @@ uint64_t moe_buffers_bytes(const ModelGeometry& g, int64_t k) {    const uint64_
 // weights
 (uint64_t) g.n_embd * 4,
 // shared
-basalt::kernels::shared_expert_scratch_bytes(g.n_ff),
+wavefire::kernels::shared_expert_scratch_bytes(g.n_ff),
 // the shared expert's own scratch
 (uint64_t) (g.n_embd / 32) * 34,
 // x_q8_0
@@ -201,11 +201,11 @@ q8k_bytes(g.n_embd),
 // dense_gate
 (uint64_t) g.n_ff * 4,
 // dense_up
-basalt::kernels::native_q8_1_bytes((int) g.n_embd, 1),
+wavefire::kernels::native_q8_1_bytes((int) g.n_embd, 1),
 // dense_q8_1
 };    uint64_t total = 0;    for (uint64_t v : parts) total += (v + 15) & ~(uint64_t) 15;    return total;}
-uint64_t moe_buffers_init(const ModelGeometry& g, int64_t k, void* base, MoEBuffers& b) {    const uint64_t parts[] = {        (uint64_t) g.n_embd * 2, (uint64_t) g.n_embd * 2, (uint64_t) g.n_expert * 4,        (uint64_t) k * 4, (uint64_t) k * 4, (uint64_t) g.n_embd * 4,        basalt::kernels::shared_expert_scratch_bytes(g.n_ff),        (uint64_t) (g.n_embd / 32) * 34, q8k_bytes(g.n_embd),        (uint64_t) g.n_ff * 4, (uint64_t) g.n_ff * 4, basalt::kernels::native_q8_1_bytes((int) g.n_embd, 1),    };    uint8_t* p = (uint8_t*) base;    void* ptr[12];    uint64_t total = 0;    for (int i = 0; i < 12; ++i) {        ptr[i] = p;        const uint64_t al = (parts[i] + 15) & ~(uint64_t) 15;        p += al;        total += al;    }    b.x_bf16 = (uint16_t*) ptr[0];    b.x_f16 = (uint16_t*) ptr[1];    b.logits = (float*) ptr[2];    b.ids = (int*) ptr[3];    b.weights = (float*) ptr[4];    b.shared = (float*) ptr[5];    b.sh_scratch = (float*) ptr[6];    b.x_q8_0 = (uint8_t*) ptr[7];    b.x_q8k = (uint8_t*) ptr[8];    b.dense_gate = (float*) ptr[9];    b.dense_up = (float*) ptr[10];    b.dense_q8_1 = (uint8_t*) ptr[11];    return total;}
-bool moe_route(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k, const MoEBuffers& b,               const float* x, void* stream, std::string& err, const Doorbell* db) {    if (g.dense()) return true;        using namespace basalt::kernels;    const LayerView v(tables, layer);    const WeightRef* w_router = v.get("ffn_gate_inp.weight");    if (w_router == nullptr) { err = v.name("ffn_gate_inp.weight") + " is missing"; return false; }    if (k < 1 || k > 64) { err = "moe_route: k must be 1..64"; return false; }
+uint64_t moe_buffers_init(const ModelGeometry& g, int64_t k, void* base, MoEBuffers& b) {    const uint64_t parts[] = {        (uint64_t) g.n_embd * 2, (uint64_t) g.n_embd * 2, (uint64_t) g.n_expert * 4,        (uint64_t) k * 4, (uint64_t) k * 4, (uint64_t) g.n_embd * 4,        wavefire::kernels::shared_expert_scratch_bytes(g.n_ff),        (uint64_t) (g.n_embd / 32) * 34, q8k_bytes(g.n_embd),        (uint64_t) g.n_ff * 4, (uint64_t) g.n_ff * 4, wavefire::kernels::native_q8_1_bytes((int) g.n_embd, 1),    };    uint8_t* p = (uint8_t*) base;    void* ptr[12];    uint64_t total = 0;    for (int i = 0; i < 12; ++i) {        ptr[i] = p;        const uint64_t al = (parts[i] + 15) & ~(uint64_t) 15;        p += al;        total += al;    }    b.x_bf16 = (uint16_t*) ptr[0];    b.x_f16 = (uint16_t*) ptr[1];    b.logits = (float*) ptr[2];    b.ids = (int*) ptr[3];    b.weights = (float*) ptr[4];    b.shared = (float*) ptr[5];    b.sh_scratch = (float*) ptr[6];    b.x_q8_0 = (uint8_t*) ptr[7];    b.x_q8k = (uint8_t*) ptr[8];    b.dense_gate = (float*) ptr[9];    b.dense_up = (float*) ptr[10];    b.dense_q8_1 = (uint8_t*) ptr[11];    return total;}
+bool moe_route(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k, const MoEBuffers& b,               const float* x, void* stream, std::string& err, const Doorbell* db) {    if (g.dense()) return true;        using namespace wavefire::kernels;    const LayerView v(tables, layer);    const WeightRef* w_router = v.get("ffn_gate_inp.weight");    if (w_router == nullptr) { err = v.name("ffn_gate_inp.weight") + " is missing"; return false; }    if (k < 1 || k > 64) { err = "moe_route: k must be 1..64"; return false; }
 // ---- the router's activation.  The router's weight is BF16 and that is the one the Python reference singles out.
 // ---- logits = ffn_gate_inp @ x.  The weight is BF16, so this is the BF16 MMVF and not `s_gemv`; using the fp16
 // activation here instead is an error that flips a selection.
@@ -221,13 +221,13 @@ if (native_router_supported(g.n_expert, k) && g.norm_topk) {
 // on them while the GPU keeps working.  Both the copy and the ring are captured into `G[l]` like anything else - a
 // kernel writing mapped pinned memory, which the host sees early in the graph.
 if (db != nullptr) {
-    basalt::kernels::doorbell_publish(x, b.ids, b.weights, g.n_embd, k, db->d_x_f, db->d_ids, db->d_weights, db->d_seq,
+    wavefire::kernels::doorbell_publish(x, b.ids, b.weights, g.n_embd, k, db->d_x_f, db->d_ids, db->d_weights, db->d_seq,
                                       stream);
 }
 return true;}
 bool moe_combine_parts(const ModelGeometry& g, int64_t layer, int64_t k, const MoEBuffers& b, const float* parts,
                        float* out, void* stream, std::string& err) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     if (k < 1 || k > 64) { err = "moe_finish: k must be 1..64"; return false; }
     // ---- the combination: sum of w[i] * parts[i], plus the shared output ADDED PLAIN.
 //
@@ -252,11 +252,11 @@ bool layer_verify_compatible(std::string& why) {
 void layer_set_fused_gr(bool enabled) { g_fused_gr = enabled; }
 void layer_set_shared_early(bool enabled) { g_shared_early = enabled; }
 // ================================ the QSA mixer ================================
-using basalt::kernels::QsaShapes;
+using wavefire::kernels::QsaShapes;
 /// The geometry the QSA kernels want, from the one place that defines it.  `ModelGeometry` carries the widths
 /// the LAYOUT needs; `QsaShapes` adds `n_rot`, `idx_block` and `idx_top_k`, which are kernel contracts.
-QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
-namespace {using basalt::kernels::QsaIndexerBuffers;
+QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = wavefire::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
+namespace {using wavefire::kernels::QsaIndexerBuffers;
 uint64_t align_up16(uint64_t n) { return (n + 15) & ~15ull; }
 /// One cursor over an arena, so every region is 16-byte aligned without a list of hand-added offsets.
 struct Cursor {    uint8_t* p;    uint64_t used = 0;    template <typename T>    T* take(uint64_t count) {        T* r = (T*) (p + used);        used = align_up16(used + count * sizeof(T));        return r;    }    uint8_t* take_bytes(uint64_t n) {        uint8_t* r = p + used;        used = align_up16(used + n);        return r;    }};
@@ -318,21 +318,21 @@ int32_t* identity_page_table(int64_t pages, int64_t mul) {
         t = nullptr;
         return nullptr;
     }
-    basalt::core::device_copy(t, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
+    wavefire::core::device_copy(t, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
     return t;
 }
 uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool k8v5, bool hybrid, bool int8) {
     if (k8v5) {   // K8V5: the rotated Q8_0 K blocks plus the rotated Q5_1 V blocks (kv_k8v5.hpp)
         const uint64_t rows = (uint64_t) pages * s.page_size * s.n_head_kv;
-        return rows * basalt::kernels::kv_k8v5_bytes_per_head((int) s.head_dim) + 64;
+        return rows * wavefire::kernels::kv_k8v5_bytes_per_head((int) s.head_dim) + 64;
     }
     if (hybrid) {   // K8V4: the INT8 K half (codes + scales) plus the Q4_0 V half (kv_q4.hpp's rotation)
         const uint64_t rows = (uint64_t) pages * s.page_size * s.n_head_kv;
-        return rows * (uint64_t) s.head_dim + rows * (uint64_t) (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2 +
-               rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim) + 64;
+        return rows * (uint64_t) s.head_dim + rows * (uint64_t) (s.head_dim / wavefire::kernels::KV_Q8_GROUP) * 2 +
+               rows * wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim) + 64;
     }
-    if (g_kv_q4) return (uint64_t) pages * s.page_size * basalt::kernels::kv_q4_bytes_per_cell(s) + 64;
-    return int8 ? (uint64_t) pages * s.page_size * basalt::kernels::kv_q8_bytes_per_cell(s) + 64
+    if (g_kv_q4) return (uint64_t) pages * s.page_size * wavefire::kernels::kv_q4_bytes_per_cell(s) + 64;
+    return int8 ? (uint64_t) pages * s.page_size * wavefire::kernels::kv_q8_bytes_per_cell(s) + 64
                 : (uint64_t) pages * s.n_head_kv * s.page_size * s.head_dim * 2 * 2;
 }
 }  // namespace
@@ -353,20 +353,20 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
         n += kv_pool_bytes(s, p.slots, g_kv_k8v5 && ring_cells <= 0, g_kv_hybrid && ring_cells <= 0,
                            g_kv_int8 || g_kv_hybrid) + 4 * 16;   // K/V pools (the VRAM slots)
     if (p.mode != 0) n += (uint64_t) p.pages * 4;                              // page_table (whole: the shared identity)
-    if (p.mode == 1) n += basalt::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
+    if (p.mode == 1) n += wavefire::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
     n += (uint64_t) (s.idx_block - 1) * s.idx_dim * 4;                         // tail
     n += (uint64_t) s.idx_dim * 4;                                             // dead
     if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * 4;               // pooled
     n += 16;                                                                   // block_pos
     if (with_rope && !elastic) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;   // cos + sin tables
-    n += basalt::kernels::qsa_step_bytes();                                    // counts
+    n += wavefire::kernels::qsa_step_bytes();                                    // counts
     n += (uint64_t) s.n_head * 4;                                              // pos_dev
     return align_up16(n) + 256;
 }
 
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
                         const QsaState* share_rope, int64_t ring_cells,
-                        basalt::kernels::KvDiskBacking* kv_disk, int kv_disk_layer) {
+                        wavefire::kernels::KvDiskBacking* kv_disk, int kv_disk_layer) {
     const QsaShapes s = qsa_shapes(g);
     const KvPlan p = kv_plan(s, max_cells, ring_cells);
     const int64_t pages = p.pages;
@@ -378,7 +378,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     // core/mtp/load.cpp). Streamed mode is refused outright; program/cli/options.cpp validates it too, this is the backstop.
     if (g_kv_hybrid && ring_cells <= 0) {
         if (p.mode == 1) {
-            basalt::log::error("basalt", "hybrid K8V4 KV does not support --kv-resident streaming");
+            wavefire::log::error("wavefire", "hybrid K8V4 KV does not support --kv-resident streaming");
             return 0;
         }
         st.kv_hybrid = true;
@@ -388,7 +388,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     // K8V5, main layers only (the drafter's state is created with the global off and INT8 on - mtp/load.cpp).
     if (g_kv_k8v5) {
         if (ring_cells > 0) {
-            basalt::log::error("basalt", "K8V5 KV does not support a KV ring");
+            wavefire::log::error("wavefire", "K8V5 KV does not support a KV ring");
             return 0;
         }
         st.kv_k8v5 = true;
@@ -399,16 +399,16 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     st.kv_mode = p.mode;
     st.n_slots = p.slots;
     const uint64_t rows = (uint64_t) p.slots * s.n_head_kv * s.page_size;   // VRAM rows: the slots
-    const uint64_t q4_row = basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim);
-    const uint64_t k80_row = basalt::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
-    const uint64_t q51_row = basalt::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
+    const uint64_t q4_row = wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim);
+    const uint64_t k80_row = wavefire::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
+    const uint64_t q51_row = wavefire::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
     st.kv_arena = nullptr;
     std::vector<uint8_t> rope_cos_host, rope_sin_host;   // the rope table, kept to fill the arena as it grows
     const bool elastic = kv_elastic_state(s, p);
     if (elastic) {
         // the same arrays, each in its own reserved range: per page, the row bytes of each array
         const uint64_t pr = (uint64_t) s.n_head_kv * s.page_size;
-        const uint64_t code = pr * s.head_dim, scale = pr * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2;
+        const uint64_t code = pr * s.head_dim, scale = pr * (s.head_dim / wavefire::kernels::KV_Q8_GROUP) * 2;
         std::vector<uint64_t> page_bytes;
         if (st.kv_hybrid) page_bytes = {code, scale, pr * q4_row};
         else if (st.kv_k8v5) page_bytes = {pr * k80_row, pr * q51_row};
@@ -449,7 +449,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                     }
                     KvArena* ga = new KvArena();
                     if (!ga->open(stride, pages, s.page_size, err, tails)) {
-                        basalt::log::error("basalt", "elastic KV: %s", err.c_str());
+                        wavefire::log::error("wavefire", "elastic KV: %s", err.c_str());
                         delete ga;
                         return 0;
                     }
@@ -473,7 +473,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                     tenant_at[i] = now[gi]++;
                 }
                 if (!fits) {
-                    basalt::log::error("basalt", "elastic KV: a state's pool arrays do not fit the session's shared range");
+                    wavefire::log::error("wavefire", "elastic KV: a state's pool arrays do not fit the session's shared range");
                     return 0;
                 }
                 grp->taken = now;
@@ -485,7 +485,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         const uint64_t row = (uint64_t) s.idx_dim * 4, rope_row = (uint64_t) (s.n_rot / 2) * 4;
         const bool pooled_grouped = grouped && grp->pooled >= 0;
         if (pooled_grouped && grp->pooled_taken >= grp->layers) {
-            basalt::log::error("basalt", "elastic KV: a state's pooled keys do not fit the session's shared range");
+            wavefire::log::error("wavefire", "elastic KV: a state's pooled keys do not fit the session's shared range");
             return 0;
         }
         const int64_t pooled_tenant = pooled_grouped ? grp->pooled_taken++ : -1;
@@ -506,13 +506,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         if (share_rope == nullptr) {
             rope_cos_host.resize((size_t) max_cells * rope_row);
             rope_sin_host.resize((size_t) max_cells * rope_row);
-            basalt::kernels::build_rope_table((int) s.n_rot, basalt::kernels::rope_scaling(), (int) max_cells,
+            wavefire::kernels::build_rope_table((int) s.n_rot, wavefire::kernels::rope_scaling(), (int) max_cells,
                                               (float*) rope_cos_host.data(), (float*) rope_sin_host.data());
         }
         // a state whose arrays are all the group's has no range of its own
         KvArena* a = page_bytes.empty() ? nullptr : new KvArena();
         if (a != nullptr && !a->open(page_bytes, pages, s.page_size, err, tails)) {
-            basalt::log::error("basalt", "elastic KV: %s", err.c_str());
+            wavefire::log::error("wavefire", "elastic KV: %s", err.c_str());
             delete a;
             return 0;
         }
@@ -523,7 +523,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         // mapped on the floor's grid: a deep request's pages go back to a shallower one, or to a streamed slot pool
         if (a != nullptr) a->set_extent_cells(g_kv_elastic);
         if (a != nullptr && !g_kv_lazy && !a->map(std::min(g_kv_elastic, max_cells), err)) {
-            basalt::log::error("basalt", "elastic KV: %s", err.c_str());
+            wavefire::log::error("wavefire", "elastic KV: %s", err.c_str());
             delete a;
             return 0;
         }
@@ -531,7 +531,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             st.kv_group = grp->arena;
             st.page_mul = grp->mul;
             if (!g_kv_lazy && !grp->arena->map(std::min(g_kv_elastic, max_cells), err)) {
-                basalt::log::error("basalt", "elastic KV: %s", err.c_str());
+                wavefire::log::error("wavefire", "elastic KV: %s", err.c_str());
                 delete a;
                 return 0;
             }
@@ -566,7 +566,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         }
     } else if (st.kv_hybrid) {
         st.k_q = c.take<int8_t>(rows * s.head_dim);
-        st.k_scale = c.take<uint16_t>(rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
+        st.k_scale = c.take<uint16_t>(rows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
         st.v_q4 = c.take<uint8_t>(rows * q4_row);
     } else if (st.kv_k8v5) {
         st.k_q80 = c.take<uint8_t>(rows * k80_row);
@@ -577,21 +577,21 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     } else if (st.kv_int8) {   // st, not the global: the drafter's ring is INT8 under --kv k8v4 too
         st.k_q = c.take<int8_t>(rows * s.head_dim);
         st.v_q = c.take<int8_t>(rows * s.head_dim);
-        st.k_scale = c.take<uint16_t>(rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
-        st.v_scale = c.take<uint16_t>(rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
+        st.k_scale = c.take<uint16_t>(rows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
+        st.v_scale = c.take<uint16_t>(rows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
     } else {
         st.k_pool = c.take<uint16_t>(rows * s.head_dim);
         st.v_pool = c.take<uint16_t>(rows * s.head_dim);
     }
     st.page_table = p.mode == 0 ? identity_page_table(pages, st.page_mul) : c.take<int32_t>((uint64_t) pages);
     if (st.page_table == nullptr) {
-        basalt::log::error("basalt", "QSA state: no device memory for the %lld-page table", (long long) pages);
+        wavefire::log::error("wavefire", "QSA state: no device memory for the %lld-page table", (long long) pages);
         qsa_state_release(st);
         return 0;
     }
     st.n_pages = pages;
     st.max_cells = max_cells;
-    st.map = basalt::kernels::KvStreamMap{};
+    st.map = wavefire::kernels::KvStreamMap{};
     st.map.page_table = st.page_table;
     st.map.n_blocks = pages;
     st.map.n_slots = p.slots;
@@ -601,7 +601,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.map.slot_ref = c.take<int32_t>((uint64_t) p.slots);
         st.map.miss_block = c.take<int32_t>((uint64_t) p.slots);
         st.map.miss_slot = c.take<int32_t>((uint64_t) p.slots);
-        st.map.ctl = c.take<int32_t>((uint64_t) basalt::kernels::kKvCtlInts);
+        st.map.ctl = c.take<int32_t>((uint64_t) wavefire::kernels::kKvCtlInts);
     }
     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
@@ -618,10 +618,10 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.cos_tab = c.take<float>((uint64_t) max_cells * (s.n_rot / 2));
         st.sin_tab = c.take<float>((uint64_t) max_cells * (s.n_rot / 2));
     }
-    st.step = c.take<int32_t>((uint64_t) basalt::kernels::kStepCount);
+    st.step = c.take<int32_t>((uint64_t) wavefire::kernels::kStepCount);
     st.pos_dev = c.take<int32_t>((uint64_t) s.n_head);
     // the pinned staging the uploads copy FROM - see the note on `host_step` in the header
-    if (cudaHostAlloc((void**) &st.host_step, basalt::kernels::qsa_step_bytes(),
+    if (cudaHostAlloc((void**) &st.host_step, wavefire::kernels::qsa_step_bytes(),
                       cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
         cudaHostAlloc((void**) &st.host_pos, (size_t) s.n_head * 4, cudaHostAllocMapped | cudaHostAllocPortable) !=
             cudaSuccess) {
@@ -630,14 +630,14 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     }
     // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
     // (or a circular RAM ring when disk-backed INT8 KV is enabled).
-    st.host = basalt::kernels::KvHostPools{};
+    st.host = wavefire::kernels::KvHostPools{};
     st.kv_disk = nullptr;
     st.kv_disk_layer = -1;
     if (p.mode != 0) {
         const bool disk_mode = (p.mode == 1 && kv_disk != nullptr && st.kv_int8 && !st.kv_q4 && !st.kv_hybrid && !st.kv_k8v5);
         const int64_t host_blocks = disk_mode ? kv_disk->ring_blocks() : pages;
         const uint64_t hrows = (uint64_t) host_blocks * s.n_head_kv * s.page_size;
-        const uint64_t bytes = (uint64_t) host_blocks * basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
+        const uint64_t bytes = (uint64_t) host_blocks * wavefire::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
         uint8_t* h = nullptr;
         uint8_t* d = nullptr;
         if (cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
@@ -646,7 +646,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             qsa_state_release(st);
             // the driver may pin only a small amount of host memory in all, which is less than a long context of
             // 8-bit KV needs
-            if (p.mode == 1) basalt::log::error("basalt", "KV streaming: cannot pin %.2f GiB of RAM for a layer's KV copy "
+            if (p.mode == 1) wavefire::log::error("wavefire", "KV streaming: cannot pin %.2f GiB of RAM for a layer's KV copy "
                                  "(%.2f GiB pinned so far) - lower the context, or run without --kv-resident)", (double) bytes / 1073741824.0,
                                  (double) g_kv_host_bytes / 1073741824.0);
             return 0;
@@ -664,18 +664,18 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         } else if (st.kv_int8) {
             st.host.k_q = hc.take<int8_t>(hrows * s.head_dim);
             st.host.v_q = hc.take<int8_t>(hrows * s.head_dim);
-            st.host.k_scale = hc.take<uint16_t>(hrows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
-            st.host.v_scale = hc.take<uint16_t>(hrows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
+            st.host.k_scale = hc.take<uint16_t>(hrows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
+            st.host.v_scale = hc.take<uint16_t>(hrows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
             if (disk_mode) {
                 st.host.ring_blocks = host_blocks;
                 Cursor hh{h};
                 int8_t* h_kq = hh.take<int8_t>(hrows * s.head_dim);
                 int8_t* h_vq = hh.take<int8_t>(hrows * s.head_dim);
-                uint16_t* h_ks = hh.take<uint16_t>(hrows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
-                uint16_t* h_vs = hh.take<uint16_t>(hrows * (s.head_dim / basalt::kernels::KV_Q8_GROUP));
+                uint16_t* h_ks = hh.take<uint16_t>(hrows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
+                uint16_t* h_vs = hh.take<uint16_t>(hrows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP));
                 std::string kerr;
                 if (!kv_disk->register_layer(kv_disk_layer, h_kq, h_vq, h_ks, h_vs, kerr)) {
-                    basalt::log::error("basalt", "kv_disk: register_layer(%d): %s", kv_disk_layer, kerr.c_str());
+                    wavefire::log::error("wavefire", "kv_disk: register_layer(%d): %s", kv_disk_layer, kerr.c_str());
                     qsa_state_release(st);
                     return 0;
                 }
@@ -694,21 +694,21 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     if (share_rope == nullptr) {
         if (!elastic) {   // an elastic state's arena is filled from the table as it maps
             std::vector<float> hc((size_t) max_cells * (s.n_rot / 2)), hs((size_t) max_cells * (s.n_rot / 2));
-            basalt::kernels::build_rope_table((int) s.n_rot, basalt::kernels::rope_scaling(), (int) max_cells,
+            wavefire::kernels::build_rope_table((int) s.n_rot, wavefire::kernels::rope_scaling(), (int) max_cells,
                                               hc.data(), hs.data());
-            basalt::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, cudaMemcpyHostToDevice);
-            basalt::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, cudaMemcpyHostToDevice);
+            wavefire::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, cudaMemcpyHostToDevice);
+            wavefire::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, cudaMemcpyHostToDevice);
         }
         st.owns_rope = true;
         if (s.n_rot == 64)   // the native and prompt-path rope kernels read it (mrope.hpp)
-            basalt::kernels::rope_table_set(st.cos_tab, st.sin_tab, (int) max_cells, basalt::kernels::rope_scaling());
+            wavefire::kernels::rope_table_set(st.cos_tab, st.sin_tab, (int) max_cells, wavefire::kernels::rope_scaling());
     }
     // a whole state's page table is the shared IDENTITY (identity_page_table), the simplest legal mapping; a streamed
     // state starts with nothing resident, a ring at `block % n_slots`.
     if (p.mode == 1) {
-        basalt::kernels::kv_stream_reset(st.map, nullptr);
+        wavefire::kernels::kv_stream_reset(st.map, nullptr);
     } else if (p.mode == 2) {
-        basalt::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
+        wavefire::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
     }
     cudaDeviceSynchronize();
     return c.used;
@@ -730,7 +730,7 @@ void qsa_state_release(QsaState& st) {
         if (g_kv_host_bytes >= st.host_pinned_bytes) g_kv_host_bytes -= st.host_pinned_bytes;
         else g_kv_host_bytes = 0;
         st.host_pinned_bytes = 0;
-        st.host = basalt::kernels::KvHostPools{};
+        st.host = wavefire::kernels::KvHostPools{};
     }
 }
 
@@ -750,19 +750,19 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     };
     if (st.kv_hybrid) {
         clear(st.k_q, s.head_dim);
-        clear(st.k_scale, s.head_dim / basalt::kernels::KV_Q8_GROUP * 2);
-        clear(st.v_q4, basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim));
+        clear(st.k_scale, s.head_dim / wavefire::kernels::KV_Q8_GROUP * 2);
+        clear(st.v_q4, wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim));
     } else if (st.kv_k8v5) {
-        clear(st.k_q80, basalt::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim));
-        clear(st.v_q51, basalt::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim));
+        clear(st.k_q80, wavefire::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim));
+        clear(st.v_q51, wavefire::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim));
     } else if (st.kv_q4) {
-        clear(st.k_q4, basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim));
-        clear(st.v_q4, basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim));
+        clear(st.k_q4, wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim));
+        clear(st.v_q4, wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim));
     } else if (st.kv_int8) {
         clear(st.k_q, s.head_dim);
         clear(st.v_q, s.head_dim);
-        clear(st.k_scale, s.head_dim / basalt::kernels::KV_Q8_GROUP * 2);
-        clear(st.v_scale, s.head_dim / basalt::kernels::KV_Q8_GROUP * 2);
+        clear(st.k_scale, s.head_dim / wavefire::kernels::KV_Q8_GROUP * 2);
+        clear(st.v_scale, s.head_dim / wavefire::kernels::KV_Q8_GROUP * 2);
     } else {
         clear(st.k_pool, s.head_dim * 2);
         clear(st.v_pool, s.head_dim * 2);
@@ -770,7 +770,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     // A streamed state starts over with nothing resident. Its host copy is not cleared (GBs over PCIe per new
     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
     // carries the unwritten cells past the end, which nothing reads.
-    if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
+    if (st.kv_mode == 1) wavefire::kernels::kv_stream_reset(st.map, stream);
     if (st.kv_disk != nullptr) st.kv_disk->rewind_blocks(st.kv_disk_layer, 0);
     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
@@ -805,10 +805,10 @@ uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* b
     st.kv_mode = 0;
     st.n_slots = pages;
     const uint64_t rows = (uint64_t) pages * s.n_head_kv * s.page_size;
-    const uint64_t q4_row = basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim);
-    const uint64_t k80_row = basalt::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
-    const uint64_t q51_row = basalt::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
-    const uint64_t scales = rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP);
+    const uint64_t q4_row = wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim);
+    const uint64_t k80_row = wavefire::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
+    const uint64_t q51_row = wavefire::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
+    const uint64_t scales = rows * (s.head_dim / wavefire::kernels::KV_Q8_GROUP);
     if (st.kv_hybrid) {
         st.k_q = c.take<int8_t>(rows * s.head_dim);
         st.k_scale = c.take<uint16_t>(scales);
@@ -855,7 +855,7 @@ uint64_t qsa_prompt_state_carve(const ModelGeometry& g, int64_t max_cells, void*
 
 void qsa_prompt_state_clear(const QsaState& st, const ModelGeometry& g, void* stream) {
     qsa_state_zero(st, g, stream);
-    basalt::kernels::kv_ring_table(st.page_table, st.n_pages, st.n_slots, stream);   // n_slots == n_pages: the identity
+    wavefire::kernels::kv_ring_table(st.page_table, st.n_pages, st.n_slots, stream);   // n_slots == n_pages: the identity
 }
 
 bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometry& g, int64_t cell0, int64_t cell1,
@@ -874,10 +874,10 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
     if (cell1 == cell0) return true;
     // the pools, page by page: each array holds a page's rows (kv heads x page cells) back to back
     const uint64_t pr = (uint64_t) s.n_head_kv * s.page_size;
-    const uint64_t code = pr * s.head_dim, scale = pr * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2;
-    const uint64_t q4 = pr * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim);
-    const uint64_t k80 = pr * basalt::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
-    const uint64_t q51 = pr * basalt::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
+    const uint64_t code = pr * s.head_dim, scale = pr * (s.head_dim / wavefire::kernels::KV_Q8_GROUP) * 2;
+    const uint64_t q4 = pr * wavefire::kernels::kv_q4_bytes_per_head((int) s.head_dim);
+    const uint64_t k80 = pr * wavefire::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim);
+    const uint64_t q51 = pr * wavefire::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim);
     // a streamed state's cells are its host copy, which has the identity layout of a whole pool; a non-streamed
     // elastic grouped state (QsaKvGroup, page_mul > 1) stores logical page p at offset p * page_mul * page_bytes
     const bool dh = dst.kv_mode == 1, sh = src.kv_mode == 1;
@@ -936,8 +936,8 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
     return ok;
 }
 
-basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
-    basalt::kernels::QsaAttnPools pools;
+wavefire::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
+    wavefire::kernels::QsaAttnPools pools;
     pools.page_table = st.page_table;
     if (st.kv_hybrid) { pools.k_q = st.k_q; pools.k_scale = st.k_scale; pools.v_q4 = st.v_q4; }
     else if (st.kv_k8v5) { pools.k_q80 = st.k_q80; pools.v_q51 = st.v_q51; }
@@ -951,16 +951,16 @@ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* i
                     int64_t cap, void* stream) {
     if (st.kv_mode != 1) return;
     if (st.kv_disk != nullptr) {
-        basalt::kernels::kv_stream_resolve_disk(st.map, qsa_attn_pools(st), st.host,
+        wavefire::kernels::kv_stream_resolve_disk(st.map, qsa_attn_pools(st), st.host,
                                                 st.kv_disk->dev_for_layer(st.kv_disk_layer), st.kv_disk_layer, ids,
                                                 steps, n_q, cap, qsa_shapes(g), stream);
         return;
     }
-    basalt::kernels::kv_stream_resolve(st.map, qsa_attn_pools(st), st.host, qsa_kv_format(st), ids, steps, n_q, cap,
+    wavefire::kernels::kv_stream_resolve(st.map, qsa_attn_pools(st), st.host, qsa_kv_format(st), ids, steps, n_q, cap,
                                        qsa_shapes(g), stream);
 }
 
-uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
+uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = wavefire::kernels::qsa_selection_width(wavefire::kernels::kTopkMaxCells, s);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
 // block_q8_0
 n += (uint64_t) g.n_embd * 2;    n += (uint64_t) g.n_head * 2 * g.head_dim * 4;    n += (uint64_t) g.n_head * g.head_dim * 4;    n += (uint64_t) g.n_head_kv * g.head_dim * 4 * 2;    n += (uint64_t) g.idx_key_dim * 4;    n += (uint64_t) g.idx_q_heads * g.idx_key_dim * 4;    n += (uint64_t) max_cells * 4;    n += (uint64_t) cap * 4;    n += (uint64_t) cap * g.n_head_kv * g.head_dim * 2 * 2;    n += (uint64_t) g.n_head * g.head_dim * 4;
 // attn
@@ -970,10 +970,10 @@ n += (uint64_t) g.n_head * g.head_dim * 4;
 // attn32
 n += (uint64_t) q8k_bytes(g.n_head * g.head_dim);
 // attn_q8k
-n += basalt::kernels::qsa_decode_attn_scratch_floats(cap, s) * 4 + 16;
+n += wavefire::kernels::qsa_decode_attn_scratch_floats(cap, s) * 4 + 16;
 // attn_scratch
 return align_up16(n) + 256;}
-uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) g.idx_key_dim);    b.q_idx = c.take<float>((uint64_t) g.idx_q_heads * g.idx_key_dim);    b.cell_scores = c.take<float>((uint64_t) max_cells);    b.ids = c.take<int32_t>((uint64_t) cap);    b.k_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(basalt::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
+uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = wavefire::kernels::qsa_selection_width(wavefire::kernels::kTopkMaxCells, s);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) g.idx_key_dim);    b.q_idx = c.take<float>((uint64_t) g.idx_q_heads * g.idx_key_dim);    b.cell_scores = c.take<float>((uint64_t) max_cells);    b.ids = c.take<int32_t>((uint64_t) cap);    b.k_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(wavefire::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
 // ================================ PER-STAGE TIMING, DEBUG ONLY ================================
 //
 // Event pairs are recorded per (layer, stage) and read once at the end, so **NOTHING IS SYNCHRONISED DURING THE
@@ -1025,18 +1025,18 @@ void stage_timing_report(int64_t n_layers) {
     }
     double sum = 0;
     for (int s = 0; s < g_st.nslots; ++s) sum += tot[s];
-    basalt::log::raw("\nper-stage GPU time, summed over %lld layers (one token):\n", (long long) n_layers);
+    wavefire::log::raw("\nper-stage GPU time, summed over %lld layers (one token):\n", (long long) n_layers);
     for (int s = 0; s < g_st.nslots; ++s) {
-        basalt::log::raw("  %-22s %8.3f ms/token   %6.3f ms/layer   %5.1f%%\n",
+        wavefire::log::raw("  %-22s %8.3f ms/token   %6.3f ms/layer   %5.1f%%\n",
                      g_st.names[s] ? g_st.names[s] : "(unnamed)", tot[s], tot[s] / (double) n_layers,
                      sum > 0 ? 100.0 * tot[s] / sum : 0.0);
     }
-    basalt::log::raw("  %-22s %8.3f ms/token\n", "sum of stages", sum);
+    wavefire::log::raw("  %-22s %8.3f ms/token\n", "sum of stages", sum);
     // ---- THE PER-LAYER SPLIT, because the attention block is 55% of the token and the engine mixes two
     // entirely different attention implementations: GDN on 36 layers and QSA on the twelve where
     // `full_attention_interval` divides the index.  A single total cannot say which one is expensive, and the
     // two have nothing in common to optimise.
-    basalt::log::raw("\nper-layer, the attention block (ms).  A `*` marks a QSA layer:\n");
+    wavefire::log::raw("\nper-layer, the attention block (ms).  A `*` marks a QSA layer:\n");
     double gdn = 0, qsa = 0;
     int ng = 0, nq = 0;
     for (int64_t l = 0; l < n_layers && l < 64; ++l) {
@@ -1044,11 +1044,11 @@ void stage_timing_report(int64_t n_layers) {
         if (cudaEventElapsedTime(&ms, g_st.a[l][1], g_st.b[l][1]) != cudaSuccess) continue;
         const bool is_qsa = (l % 4) == 3;
         if (is_qsa) { qsa += ms; ++nq; } else { gdn += ms; ++ng; }
-        basalt::log::raw("  %s%2lld %7.3f%s", is_qsa ? "*" : " ", (long long) l, (double) ms,
+        wavefire::log::raw("  %s%2lld %7.3f%s", is_qsa ? "*" : " ", (long long) l, (double) ms,
                      ((l + 1) % 8 == 0) ? "\n" : "");
     }
-    basalt::log::raw("\n  GDN: %d layers, %.3f ms total, %.4f ms/layer\n", ng, gdn, ng ? gdn / ng : 0.0);
-    basalt::log::raw("  QSA: %d layers, %.3f ms total, %.4f ms/layer\n", nq, qsa, nq ? qsa / nq : 0.0);
+    wavefire::log::raw("\n  GDN: %d layers, %.3f ms total, %.4f ms/layer\n", ng, gdn, ng ? gdn / ng : 0.0);
+    wavefire::log::raw("  QSA: %d layers, %.3f ms total, %.4f ms/layer\n", nq, qsa, nq ? qsa / nq : 0.0);
 }
 
 // ================================ THE DOORBELL ================================
@@ -1057,7 +1057,7 @@ namespace {}
 uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.n_embd = g.n_embd;    db.k = k;    uint64_t bytes = 0;
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
-auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostAlloc(%s) failed", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
+auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            wavefire::log::error("wavefire", "doorbell_init: cudaHostAlloc(%s) failed", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            wavefire::log::error("wavefire", "doorbell_init: cudaHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
 void doorbell_free(Doorbell& db) {    if (db.h_x_f) cudaFreeHost(db.h_x_f);    if (db.h_ids) cudaFreeHost(db.h_ids);    if (db.h_weights) cudaFreeHost(db.h_weights);    if (db.h_seq) cudaFreeHost(db.h_seq);    if (db.h_flag) cudaFreeHost(db.h_flag);    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;
@@ -1114,7 +1114,7 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
     const auto* offsets = w->has_offset ? reinterpret_cast<const float*>(codes + w->codes_bytes + w->scales_bytes)
                                        : nullptr;
     const uint64_t group_offset = (uint64_t) token * row_groups;
-    basalt::kernels::embedding_gather(codes + (uint64_t) token * row_codes, scales + group_offset,
+    wavefire::kernels::embedding_gather(codes + (uint64_t) token * row_codes, scales + group_offset,
                                        offsets ? offsets + group_offset : nullptr, w->ne0,
                                        w->code_bits, w->code_bias, w->group_elems, out_dev, stream);
     return true;
@@ -1134,8 +1134,8 @@ bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockB
         err = "lm_head: the output_hc_* weights have the wrong engine forms";
         return false;
     }
-    const basalt::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
-    basalt::kernels::gr_read(bb.R, (const float*) wn->data, (const uint16_t*) wd->data,
+    const wavefire::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
+    wavefire::kernels::gr_read(bb.R, (const float*) wn->data, (const uint16_t*) wd->data,
                             (const uint16_t*) wu->data, nullptr, RMS_EPS, gs, bb.gr,
                             bb.mixed, bb.inject, stream);
     return true;
@@ -1145,7 +1145,7 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
              float* logits, void* stream, std::string& err) {
     const WeightRef* wo = tables.find("output.weight");
     if (!wo) { err = "output.weight is missing"; return false; }
-    basalt::kernels::SForm form;
+    wavefire::kernels::SForm form;
     Planes planes;
     if (!sform_of(*wo, form, "output.weight", err) ||
         !plane_ptrs(*wo, "output.weight", planes, err)) return false;
@@ -1154,12 +1154,12 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
         return false;
     }
     if (!lm_head_mix(tables, g, bb, stream, err)) return false;
-    basalt::kernels::quantize_q8_K(bb.mixed, bb.head_q8k, g.n_embd, stream);
+    wavefire::kernels::quantize_q8_K(bb.mixed, bb.head_q8k, g.n_embd, stream);
     return gemv_quantized(*wo, planes, form, bb.head_q8k, bb.head_q8k, logits,
                           g.n_embd, wo->ne1, "output.weight", stream, err);
 }
 // ================================ ONE WHOLE BLOCK ================================
-uint64_t block_buffers_bytes(const ModelGeometry& g) {    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    uint64_t n = 0;    n += (uint64_t) g.hc * g.n_embd * 4;
+uint64_t block_buffers_bytes(const ModelGeometry& g) {    const wavefire::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    uint64_t n = 0;    n += (uint64_t) g.hc * g.n_embd * 4;
 // R
 n += (uint64_t) g.n_embd * 4;
 // mixed
@@ -1171,12 +1171,12 @@ n += (uint64_t) g.hc * 4 * 2 + 32;
 // inject2, gr_rs
 n += q8k_bytes(g.n_embd);
 // head_q8k
-n += basalt::kernels::gr_workspace_bytes(s);    return align_up16(n) + 256;}
-uint64_t block_buffers_init(const ModelGeometry& g, void* base, BlockBuffers& b) {    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    Cursor c{(uint8_t*) base};    b.R = c.take<float>((uint64_t) g.hc * g.n_embd);    b.mixed = c.take<float>((uint64_t) g.n_embd);    b.block_out = c.take<float>((uint64_t) g.n_embd);    b.inject = c.take<float>((uint64_t) g.hc);    b.inject2 = c.take<float>((uint64_t) g.hc);    b.gr_rs = c.take<float>((uint64_t) g.hc);    b.head_q8k = c.take_bytes(q8k_bytes(g.n_embd));    uint8_t* grw = c.take_bytes(basalt::kernels::gr_workspace_bytes(s));    basalt::kernels::gr_workspace_init(s, grw, b.gr);    return c.used;}
+n += wavefire::kernels::gr_workspace_bytes(s);    return align_up16(n) + 256;}
+uint64_t block_buffers_init(const ModelGeometry& g, void* base, BlockBuffers& b) {    const wavefire::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    Cursor c{(uint8_t*) base};    b.R = c.take<float>((uint64_t) g.hc * g.n_embd);    b.mixed = c.take<float>((uint64_t) g.n_embd);    b.block_out = c.take<float>((uint64_t) g.n_embd);    b.inject = c.take<float>((uint64_t) g.hc);    b.inject2 = c.take<float>((uint64_t) g.hc);    b.gr_rs = c.take<float>((uint64_t) g.hc);    b.head_q8k = c.take_bytes(q8k_bytes(g.n_embd));    uint8_t* grw = c.take_bytes(wavefire::kernels::gr_workspace_bytes(s));    wavefire::kernels::gr_workspace_init(s, grw, b.gr);    return c.used;}
 
 uint64_t ple_run_scratch_bytes() {
     // Internal workspace followed by a disjoint normalized export used for the next history row.
-    return basalt::kernels::ple_block_scratch_bytes() + basalt::kernels::ple_hc_dim() * sizeof(float);
+    return wavefire::kernels::ple_block_scratch_bytes() + wavefire::kernels::ple_hc_dim() * sizeof(float);
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

@@ -1,9 +1,9 @@
-// src/kernels/cuda/window_gemm.cu - see include/basalt/kernels/window_gemm.hpp: the activation packs, the plan and the
+// src/kernels/cuda/window_gemm.cu - see include/wavefire/kernels/window_gemm.hpp: the activation packs, the plan and the
 // dispatch to the kernel instantiations (window_gemm_f8.cu, window_gemm_nvfp4.cu).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "window_gemm_kernels.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -13,9 +13,9 @@
 #include <mutex>
 #include <utility>
 
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels::wgemm {
+namespace wavefire::kernels::wgemm {
 namespace {
 
 using detail::Args;
@@ -24,12 +24,12 @@ using detail::Kernel;
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
 [[noreturn]] void refuse(const char* what, const Call& c) {
-    basalt::log::error("basalt", "window gemm: %s (%lld x %lld)", what, (long long) c.m[0].rows, (long long) c.K);
+    wavefire::log::error("wavefire", "window gemm: %s (%lld x %lld)", what, (long long) c.m[0].rows, (long long) c.K);
     std::exit(1);
 }
 
@@ -465,4 +465,4 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
     check("window gemm");
 }
 
-}  // namespace basalt::kernels::wgemm
+}  // namespace wavefire::kernels::wgemm

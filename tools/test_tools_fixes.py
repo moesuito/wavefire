@@ -306,12 +306,12 @@ class TestCMakeInvariants(unittest.TestCase):
     def test_cmake_ordering_and_windows_settings(self):
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertLess(cmake.index("find_package(Python3 3.12 COMPONENTS Interpreter QUIET)"),
-                        cmake.index("if(BASALT_STDIN_STOP_MODEL AND Python3_Interpreter_FOUND)"))
+                        cmake.index("if(WAVEFIRE_STDIN_STOP_MODEL AND Python3_Interpreter_FOUND)"))
         self.assertIn(".venv/Scripts/python.exe", cmake)
-        self.assertIn('BASALT_BENCH_BUILD_TYPE="$<CONFIG>"', cmake)
-        # Every standalone add_test outside _basalt_labelled_test must carry a cpu/gpu label.
+        self.assertIn('WAVEFIRE_BENCH_BUILD_TYPE="$<CONFIG>"', cmake)
+        # Every standalone add_test outside _wavefire_labelled_test must carry a cpu/gpu label.
         raw_add_tests = re.findall(r"^\s*add_test\((.*)\)$", cmake, re.M)
-        self.assertEqual(len(raw_add_tests), 2)  # _basalt_labelled_test(${ARGN}) and model_layering (labelled cpu)
+        self.assertEqual(len(raw_add_tests), 2)  # _wavefire_labelled_test(${ARGN}) and model_layering (labelled cpu)
         self.assertIn("NAME model_layering", raw_add_tests[1])
 
         vision = (ROOT / "tools" / "vision" / "CMakeLists.txt").read_text(encoding="utf-8")

@@ -4,17 +4,17 @@
 // lengths; and the rows stay close to qsa_decode_attn_batch + native_qsa_gate_apply (FP32; NVFP4's rotated output turned back
 // by the FWHT first).  Then a cold microbench line per window shape.
 //   qsa_verify_attn_parity [iters]
-#include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 #include "nvfp4_oracle.hpp"
 
 #include <hip/hip_fp16.h>
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +25,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 int g_fail = 0;
@@ -48,7 +48,7 @@ uint16_t f16(float x) { return k::f16_from_f32(x); }
 }  // namespace
 
 int main(int argc, char** argv) {
-    namespace q4 = basalt::models::qwen4exp;
+    namespace q4 = wavefire::models::qwen4exp;
     q4::active_shape_index_ref() = q4::kA3bShape;
     k::QsaShapes s;
     s.n_head = q4::kA3b.heads; s.n_head_kv = 2; s.head_dim = 256; s.n_rot = 64; s.idx_n_head = 4;

@@ -19,18 +19,18 @@
 // (j = 0..7) is values (16 c + j, 16 c + j + 8): the two nibbles of NVFP4 code byte j, and the activation row's word j
 // of the group (xh_pos). k16 product m takes pairs 2 m and 2 m + 1 of every thread.
 
-#include "basalt/kernels/expert_rows.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/expert_rows.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/pdl.hpp"
 #include "kernels/cuda/fp4_cvt.cuh"   // e2m1x8_f16x2 / e4m3x4_f16x2, shared with the v3 prompt attention
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cstdint>
 #include <type_traits>
 
-namespace basalt::kernels::xt {
+namespace wavefire::kernels::xt {
 
 constexpr int kNvfp4 = 40, kMxfp8 = 46;
 constexpr int kChunk = 128;          ///< k a pipeline stage carries
@@ -58,9 +58,9 @@ struct Cfg {
 __device__ __forceinline__ uint64_t evict_first_policy() { return 0; }
 __device__ __forceinline__ void cp_async8(void* dst, const void* src, uint64_t pol) {
     (void) pol;
-    basalt::gpu::cp_sync_8(dst, src);
+    wavefire::gpu::cp_sync_8(dst, src);
 }
-__device__ __forceinline__ void cp_async16(void* dst, const void* src) { basalt::gpu::cp_sync_16(dst, src); }
+__device__ __forceinline__ void cp_async16(void* dst, const void* src) { wavefire::gpu::cp_sync_16(dst, src); }
 __device__ __forceinline__ void cp_commit() {}
 template<int N>
 __device__ __forceinline__ void cp_wait() {}
@@ -68,12 +68,12 @@ __device__ __forceinline__ void cp_wait() {}
 template<bool BF>
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     if constexpr (BF)
-        basalt::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+        wavefire::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
     else
-        basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+        wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
-// e2m1x8_f16x2 and e4m3x4_f16x2 live in kernels/cuda/fp4_cvt.cuh (namespace basalt::kernels, visible from xt)
+// e2m1x8_f16x2 and e4m3x4_f16x2 live in kernels/cuda/fp4_cvt.cuh (namespace wavefire::kernels, visible from xt)
 // NVFP4's UE4M3 sub-block scale, whole, in both halves of an f16 pair (bit 7 ignored, 0x7F as 0): the value the other
 // NVFP4 kernels use (ggml halves it and doubles the codes)
 // Branch free: the byte converts in both halves, its magnitude kept (bit 7 is E4M3's sign), and 0x7F's NaN becomes 0 in
@@ -223,7 +223,7 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
         ? (GU ? 8 * w + l_r : 16 * w + 2 * l_r)
         : (GU ? C::ROWS / 2 + 8 * w + (l_r - 8) : 16 * w + 2 * (l_r - 8) + 1);
     const int o_row = TY == kMxfp8 ? (int) (reinterpret_cast<uintptr_t>(rowp[r_row]) & 7) : 0;
-    basalt::gpu::wmma_v8f32 wacc[NP][4];
+    wavefire::gpu::wmma_v8f32 wacc[NP][4];
 #pragma unroll
     for (int np = 0; np < NP; ++np)
 #pragma unroll
@@ -261,10 +261,10 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
                 const uint32_t s2 = ue4m3_f16x2((in.sc >> (8 * s)) & 0xFFu);
                 const uint32_t u0 = in.u[2 * s];
                 const uint32_t u1 = in.u[2 * s + 1];
-                ps[s][0] = hmul2_u(basalt::gpu::e2m1x2_byte_to_f16x2((u0 >> sh0) & 0xFFu), s2);
-                ps[s][1] = hmul2_u(basalt::gpu::e2m1x2_byte_to_f16x2((u0 >> sh2) & 0xFFu), s2);
-                ps[s][2] = hmul2_u(basalt::gpu::e2m1x2_byte_to_f16x2((u1 >> sh0) & 0xFFu), s2);
-                ps[s][3] = hmul2_u(basalt::gpu::e2m1x2_byte_to_f16x2((u1 >> sh2) & 0xFFu), s2);
+                ps[s][0] = hmul2_u(wavefire::gpu::e2m1x2_byte_to_f16x2((u0 >> sh0) & 0xFFu), s2);
+                ps[s][1] = hmul2_u(wavefire::gpu::e2m1x2_byte_to_f16x2((u0 >> sh2) & 0xFFu), s2);
+                ps[s][2] = hmul2_u(wavefire::gpu::e2m1x2_byte_to_f16x2((u1 >> sh0) & 0xFFu), s2);
+                ps[s][3] = hmul2_u(wavefire::gpu::e2m1x2_byte_to_f16x2((u1 >> sh2) & 0xFFu), s2);
             }
         } else {
             using f32x2 = float __attribute__((ext_vector_type(2)));
@@ -337,12 +337,12 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
                             bu[s] = l_h ? b_od : b_ev;
                         }
                         if constexpr (BF) {
-                            basalt::gpu::wmma_v8bf16 va, vb;
+                            wavefire::gpu::wmma_v8bf16 va, vb;
                             __builtin_memcpy(&va, au, 16);
                             __builtin_memcpy(&vb, bu, 16);
                             wacc[np][m] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(va, vb, wacc[np][m]);
                         } else {
-                            basalt::gpu::wmma_v8f16 va, vb;
+                            wavefire::gpu::wmma_v8f16 va, vb;
                             __builtin_memcpy(&va, au, 16);
                             __builtin_memcpy(&vb, bu, 16);
                             wacc[np][m] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, wacc[np][m]);
@@ -356,18 +356,18 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
     auto unpack_pair = [&](auto np_c) {
         constexpr int np_i = decltype(np_c)::value;
         constexpr int nb0 = 2 * np_i;
-        basalt::gpu::wmma_v8f32 sum;
+        wavefire::gpu::wmma_v8f32 sum;
 #pragma unroll
         for (int i = 0; i < 8; ++i)
             sum[i] = __fadd_rn(__fadd_rn(wacc[np_i][0][i], wacc[np_i][1][i]),
                                __fadd_rn(wacc[np_i][2][i], wacc[np_i][3][i]));
         if constexpr (nb0 + 1 < NB) {
-            basalt::gpu::wmma_unpack_f32_m16n16(
+            wavefire::gpu::wmma_unpack_f32_m16n16(
                 sum,
                 acc[nb0][0][0], acc[nb0][0][1], acc[nb0][0][2], acc[nb0][0][3],
                 acc[nb0 + 1][0][0], acc[nb0 + 1][0][1], acc[nb0 + 1][0][2], acc[nb0 + 1][0][3]);
         } else {
-            basalt::gpu::wmma_unpack_f32_m16n8(
+            wavefire::gpu::wmma_unpack_f32_m16n8(
                 sum, acc[nb0][0][0], acc[nb0][0][1], acc[nb0][0][2], acc[nb0][0][3]);
         }
     };
@@ -563,4 +563,4 @@ __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayo
 /// Tiles a call of `pairs` entries over at most `groups` groups can have.
 constexpr int max_tiles(int pairs, int groups, int tt) { return (pairs + tt - 1) / tt + (pairs < groups ? pairs : groups); }
 
-}  // namespace basalt::kernels::xt
+}  // namespace wavefire::kernels::xt

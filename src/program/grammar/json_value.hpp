@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::program::grammar {
+namespace wavefire::program::grammar {
 
 struct JsonValue {
     enum class Type { Null, Bool, Number, String, Array, Object };
@@ -324,4 +324,4 @@ private:
     }
 };
 
-}  // namespace basalt::program::grammar
+}  // namespace wavefire::program::grammar

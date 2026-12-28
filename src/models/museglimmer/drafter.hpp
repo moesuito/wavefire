@@ -14,11 +14,11 @@
 // each row's best candidates picks the drafts, each with its chance. The model checks every draft: drafts change only the speed.
 #pragma once
 
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/logprobs.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/spec/dflash2_block.hpp"
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/logprobs.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/spec/dflash2_block.hpp"
 #include "models/museglimmer/model.hpp"
 
 #include <cuda_runtime.h>
@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 struct DraftLayer {
     Mat q, k, v, o, gate, up, down;                      ///< NVFP4 planes as released
@@ -268,4 +268,4 @@ void lay_draft(DraftScratch& s, const Geometry& g, int64_t R, A&& a) {
     s.tok = i(B), s.bpos = i(B * 3);
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

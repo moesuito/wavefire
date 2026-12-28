@@ -10,12 +10,12 @@
 //   4. A head whose rows end inside a tile (4,113 rows): the rows past the end never win.
 //   5. Cold microbench: the screen against native_mmvq + the greedy sampler, on a flat and on a planted activation.
 //   q80_screen_parity [head rows] [trials]
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/q80_screen.hpp"
-#include "basalt/kernels/sampler.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/q80_screen.hpp"
+#include "wavefire/kernels/sampler.hpp"
 
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cuda_fp16.h>
 
 
@@ -27,7 +27,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 void ck(cudaError_t e, const char* w) {

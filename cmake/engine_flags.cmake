@@ -1,10 +1,10 @@
-# The long flags the `basalt` program can accept, one string literal each, for `basalt --list-flags`: the server asks the
+# The long flags the `wavefire` program can accept, one string literal each, for `wavefire --list-flags`: the server asks the
 # binary for them instead of reading it. The names are the "--flag" literals of the command-line and model sources this
-# build contains (a model left out of BASALT_MODELS adds none), so a new flag is listed by being written once, where it
-# is parsed. Test, parity, bench and tool-main sources are other programs' and are left out, and so is `basalt serve`'s
+# build contains (a model left out of WAVEFIRE_MODELS adds none), so a new flag is listed by being written once, where it
+# is parsed. Test, parity, bench and tool-main sources are other programs' and are left out, and so is `wavefire serve`'s
 # own option parsing (the server's flags, not the engine's).
 set(_flag_dirs src/program/cli src/program/generate src/program/serve src/model)
-foreach(_m IN LISTS BASALT_MODELS)
+foreach(_m IN LISTS WAVEFIRE_MODELS)
   list(APPEND _flag_dirs src/models/${_m})
 endforeach()
 list(REMOVE_DUPLICATES _flag_dirs)

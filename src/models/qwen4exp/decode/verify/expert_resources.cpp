@@ -1,25 +1,25 @@
-#include "basalt/kernels/moe_ffn.hpp"
-#include "basalt/core/device_copy.hpp"
+#include "wavefire/kernels/moe_ffn.hpp"
+#include "wavefire/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/core/diag.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/platform/compiler.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/core/route_report.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/models/qwen4exp/decode/gdn_head_split.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/kernels/cpu/pool.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/core/route_report.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -27,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 using namespace verify_detail;
 
@@ -40,9 +40,9 @@ bool Verifier::link_stamps(std::vector<unsigned long long>& out) {
 }
 
 bool Verifier::dm_init(std::string& err) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const ModelGeometry& g = *g_;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     const char* why = nullptr;
     bool fine = false;   // the planner is off because nothing needs it
     const bool peers = peer_ != nullptr || !xpeers_.empty();
@@ -69,11 +69,11 @@ bool Verifier::dm_init(std::string& err) {
         else if (split && !peers && f.n_ff != 640) why = "an expert format the kernels do not cover";
     }
     if (why != nullptr) {
-        if (fine) basalt::log::info("basalt verify", "the device-planned MoE tail is not needed: %s", why);
-        else if (all_resident_ && lay.native) basalt::log::info("basalt verify", "the device-planned MoE tail is off: %s (every expert is resident)", why);
-        else basalt::log::warn("basalt verify", "the device-planned MoE tail is off: %s", why);
-        if (route_tail_skip_ > 0) basalt::log::info("basalt verify", "route-tail-skip is off: it needs the device-planned MoE tail");
-        if (route_prior_ > 0.0f) basalt::log::info("basalt verify", "route-prior is off: it needs the device-planned MoE tail");
+        if (fine) wavefire::log::info("wavefire verify", "the device-planned MoE tail is not needed: %s", why);
+        else if (all_resident_ && lay.native) wavefire::log::info("wavefire verify", "the device-planned MoE tail is off: %s (every expert is resident)", why);
+        else wavefire::log::warn("wavefire verify", "the device-planned MoE tail is off: %s", why);
+        if (route_tail_skip_ > 0) wavefire::log::info("wavefire verify", "route-tail-skip is off: it needs the device-planned MoE tail");
+        if (route_prior_ > 0.0f) wavefire::log::info("wavefire verify", "route-prior is off: it needs the device-planned MoE tail");
         route_tail_skip_ = 0;
         route_prior_ = 0.0f;
         return true;
@@ -85,7 +85,7 @@ bool Verifier::dm_init(std::string& err) {
     d->rings = le_ - lb_;
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
-    d->xh_stride = basalt::kernels::dec_moe_xh_bytes((int) N) / (size_t) kVerifyDmMaxRows * (size_t) T;
+    d->xh_stride = wavefire::kernels::dec_moe_xh_bytes((int) N) / (size_t) kVerifyDmMaxRows * (size_t) T;
     bool ok = cudaMalloc((void**) &d->res0, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->res1, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->plan, sizeof(DmPlan)) == cudaSuccess &&
@@ -105,11 +105,11 @@ bool Verifier::dm_init(std::string& err) {
     }
     if (ok && hits_.slot_off != nullptr && hits_.n_slots > 0)
         ok = cudaMalloc((void**) &d->slot_off, (size_t) hits_.n_slots * 8) == cudaSuccess &&
-             basalt::core::device_copy(d->slot_off, hits_.slot_off, (size_t) hits_.n_slots * 8, cudaMemcpyHostToDevice) == cudaSuccess;
+             wavefire::core::device_copy(d->slot_off, hits_.slot_off, (size_t) hits_.n_slots * 8, cudaMemcpyHostToDevice) == cudaSuccess;
     if (ok)
         ok = cudaMalloc((void**) &d->ptab0, (size_t) LE * 8) == cudaSuccess &&
              cudaMemset(d->ptab0, 0, (size_t) LE * 8) == cudaSuccess &&
-             basalt::kernels::dec_moe_table_load(cs_);   // dm_sync's table puts on the window's stream
+             wavefire::kernels::dec_moe_table_load(cs_);   // dm_sync's table puts on the window's stream
     if (ok && diagnostics().wait_stats)
         ok = cudaMalloc((void**) &d->wstat, kDmStatWords * 8) == cudaSuccess &&
              cudaMemset(d->wstat, 0, kDmStatWords * 8) == cudaSuccess;
@@ -154,20 +154,20 @@ bool Verifier::dm_init(std::string& err) {
             return false;
         }
         ok = d->pblocks > 0 && cudaStreamCreateWithFlags(&d->ps, cudaStreamNonBlocking) == cudaSuccess &&
-             basalt::kernels::dec_moe_table_load(d->ps) &&
+             wavefire::kernels::dec_moe_table_load(d->ps) &&
              cudaMalloc((void**) &d->ptab, (size_t) LE * 8) == cudaSuccess &&
              cudaMemset(d->ptab, 0, (size_t) LE * 8) == cudaSuccess &&
              cudaMalloc((void**) &d->lay, ls.size() * sizeof(NativeExpertLayout)) == cudaSuccess &&
-             basalt::core::device_copy(d->lay, ls.data(), ls.size() * sizeof(NativeExpertLayout), cudaMemcpyHostToDevice) == cudaSuccess &&
+             wavefire::core::device_copy(d->lay, ls.data(), ls.size() * sizeof(NativeExpertLayout), cudaMemcpyHostToDevice) == cudaSuccess &&
              cudaMalloc(&d->pscr, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == cudaSuccess &&
              cudaMemset(d->pscr, 0, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == cudaSuccess &&
              cudaMalloc((void**) &d->parr, 64) == cudaSuccess;
         d->tag = true;
-        for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
+        for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = wavefire::kernels::dec_moe_tag_word();
         if (!ok) { err = "verify: device-planned MoE peer buffers"; return false; }
         d->shadow1.assign((size_t) LE, INT32_MIN);
         if (!router_ok || !warm_router(rq_h, rs_h, &d->rq, &d->rs))
-            basalt::log::warn("basalt verify", "the peer's L2 warm-up is off (a router the predictor does not cover)");
+            wavefire::log::warn("wavefire verify", "the peer's L2 warm-up is off (a router the predictor does not cover)");
         // further peers: a window, ring and doorbell each; cards that hold several peers split their blocks
         std::vector<int> devs = {d->pdev};
         for (PeerExperts* xpe : xpeers_)
@@ -177,7 +177,7 @@ bool Verifier::dm_init(std::string& err) {
         for (PeerExperts* xpe : xpeers_) {
             if (xpe == nullptr || !xpe->valid()) continue;
             if ((int) d->xp.size() == kDmMaxX) {
-                basalt::log::warn("basalt verify", "the device plan serves %d further peers; the others' experts run on the CPU",
+                wavefire::log::warn("wavefire verify", "the device plan serves %d further peers; the others' experts run on the CPU",
                                   kDmMaxX);
                 break;
             }
@@ -196,11 +196,11 @@ bool Verifier::dm_init(std::string& err) {
                 const OnDevice onx(x.dev);
                 x.pblocks = std::max(1, dec_moe_peer_blocks(d->pq2, d->ptile) / sharing(x.dev));
                 ok = ok && cudaStreamCreateWithFlags(&x.ps, cudaStreamNonBlocking) == cudaSuccess &&
-                     basalt::kernels::dec_moe_table_load(x.ps) &&
+                     wavefire::kernels::dec_moe_table_load(x.ps) &&
                      cudaMalloc((void**) &x.ptab, (size_t) LE * 8) == cudaSuccess &&
                      cudaMemset(x.ptab, 0, (size_t) LE * 8) == cudaSuccess &&
                      cudaMalloc((void**) &x.lay, ls.size() * sizeof(NativeExpertLayout)) == cudaSuccess &&
-                     basalt::core::device_copy(x.lay, ls.data(), ls.size() * sizeof(NativeExpertLayout), cudaMemcpyHostToDevice) == cudaSuccess &&
+                     wavefire::core::device_copy(x.lay, ls.data(), ls.size() * sizeof(NativeExpertLayout), cudaMemcpyHostToDevice) == cudaSuccess &&
                      cudaMalloc(&x.pscr, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == cudaSuccess &&
                      cudaMemset(x.pscr, 0, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == cudaSuccess &&
                      cudaMalloc((void**) &x.parr, 64) == cudaSuccess;
@@ -231,10 +231,10 @@ bool Verifier::dm_init(std::string& err) {
         served += ")";
         if (d->ptile) served += " on the 16-bit tiles";
     }
-    basalt::log::info("basalt verify", "the MoE tail planned on the device%s%s", served.c_str(),
+    wavefire::log::info("wavefire verify", "the MoE tail planned on the device%s%s", served.c_str(),
                  all_resident_ ? ", for the windows with experts out of VRAM" : "");
     if (d->warm != nullptr)
-        basalt::log::info("basalt verify", "the CPU pool warms its likeliest next-layer expert between doorbells");
+        wavefire::log::info("wavefire verify", "the CPU pool warms its likeliest next-layer expert between doorbells");
     return true;
 }
 
@@ -280,11 +280,11 @@ std::vector<std::string> Verifier::route_report() const {
     if (dm_ == nullptr || dm_->route_counts == nullptr) return {};
     const OnDevice on(device_);
     unsigned long long c[8] = {};
-    if (basalt::core::device_copy(c, dm_->route_counts, sizeof c, cudaMemcpyDeviceToHost) != cudaSuccess) {
+    if (wavefire::core::device_copy(c, dm_->route_counts, sizeof c, cudaMemcpyDeviceToHost) != cudaSuccess) {
         cudaGetLastError();
         return {};
     }
-    return ::basalt::core::route_report(c, route_tail_skip_, route_prior_);
+    return ::wavefire::core::route_report(c, route_tail_skip_, route_prior_);
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

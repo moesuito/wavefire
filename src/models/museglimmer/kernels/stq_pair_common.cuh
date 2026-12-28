@@ -3,8 +3,8 @@
 // Codebook constants (PAIR1_ROWS, pair1-w16-v1, digest c089b4eb) match tools/convert/stq.py and exl3_common.cuh.
 #pragma once
 
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -12,7 +12,7 @@
 
 #include <cstdint>
 
-namespace basalt::models::museglimmer::stq_detail {
+namespace wavefire::models::museglimmer::stq_detail {
 
 constexpr int kHad = 128;
 
@@ -64,16 +64,16 @@ __device__ __forceinline__ uint32_t pair_bits_rot3(uint32_t cw, uint32_t mult, u
 }
 
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 // 2x GeForce sm_120 rate FP16-accumulate MMA (used for per-128-K-block partial sums folded into FP32 outer accum).
 __device__ __forceinline__ void mma16816_f16(uint32_t (&d)[2], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f16_f16(d[0], d[1], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f16_f16(d[0], d[1], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
-    basalt::gpu::cp_sync_16(smem_ptr, glob_ptr);
+    wavefire::gpu::cp_sync_16(smem_ptr, glob_ptr);
 }
 
 __device__ __forceinline__ void cp_async_commit() {
@@ -268,7 +268,7 @@ __device__ __forceinline__ void split128_hi_t(float v, float* smax, __half* hi, 
 using RawWord = uint32_t __attribute__((ext_vector_type(4)));   // 16 trellis bytes in registers
 
 __device__ __forceinline__ void wmma_pack_a_pair_lds_gfx12(const uint32_t (&af0)[4], const uint32_t (&af1)[4],
-                                                           basalt::gpu::wmma_v8f16& va0, basalt::gpu::wmma_v8f16& va1,
+                                                           wavefire::gpu::wmma_v8f16& va0, wavefire::gpu::wmma_v8f16& va1,
                                                            uint32_t (*ap)[32][4], int lane) {
     const int g = lane >> 2, s = lane & 3;
     ap[0][g][s] = af0[0];
@@ -287,17 +287,17 @@ __device__ __forceinline__ void wmma_pack_a_pair_lds_gfx12(const uint32_t (&af0)
     __syncwarp();
 }
 
-__device__ __forceinline__ void wmma_accum_gfx12(basalt::gpu::wmma_v8f32& acc,
-                                                 const basalt::gpu::wmma_v8f16& va,
+__device__ __forceinline__ void wmma_accum_gfx12(wavefire::gpu::wmma_v8f32& acc,
+                                                 const wavefire::gpu::wmma_v8f16& va,
                                                  const uint4& b_raw) {
-    basalt::gpu::wmma_v8f16 vb;
+    wavefire::gpu::wmma_v8f16 vb;
     __builtin_memcpy(&vb, &b_raw, 16);
     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
 }
 
 __device__ __forceinline__ void fold_wmma_gfx12(float (&rh0)[8], float (&rh1)[8],
-                                                const basalt::gpu::wmma_v8f32& dh0,
-                                                const basalt::gpu::wmma_v8f32& dh1,
+                                                const wavefire::gpu::wmma_v8f32& dh0,
+                                                const wavefire::gpu::wmma_v8f32& dh1,
                                                 float s) {
 #pragma unroll
     for (int r = 0; r < 8; ++r) {
@@ -311,4 +311,4 @@ __device__ __forceinline__ float load_act(const void* x, bool x_bf16, size_t idx
     return static_cast<const float*>(x)[idx];
 }
 
-}  // namespace basalt::models::museglimmer::stq_detail
+}  // namespace wavefire::models::museglimmer::stq_detail

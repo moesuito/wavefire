@@ -1,21 +1,21 @@
 // src/models/qwen4exp/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
-#include "basalt/models/qwen4exp/decode/session.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
-#include "basalt/models/qwen4exp/kernels/mrope.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/models/qwen4exp/decode/kv_arena.hpp"
+#include "wavefire/models/qwen4exp/decode/session.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_disk.hpp"
+#include "wavefire/models/qwen4exp/kernels/mrope.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/models/qwen4exp/decode/kv_arena.hpp"
 #include <algorithm>
 
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/platform/compiler.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "wavefire/kernels/cpu/pool.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/platform/compiler.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -25,7 +25,7 @@
 #include <cstring>
 #include <vector>
 
-namespace basalt::core {
+namespace wavefire::core {
 namespace {
 
 constexpr uint64_t SESSION_STATE_ALIGN = 256;
@@ -45,7 +45,7 @@ uint64_t gdn_state_floats(const ModelGeometry& g) {
 /// `NG_HIST` rows of `hc_dim` floats: the PLE conv's history, which is the ONLY PLE state that lives in the
 /// session arena.  The table and the weights are model-level and the caller owns them.
 static uint64_t ple_hist_bytes() {
-    return (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::ple_hc_dim() * sizeof(float);
+    return (uint64_t) wavefire::kernels::NG_HIST * wavefire::kernels::ple_hc_dim() * sizeof(float);
 }
 
 uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi) {
@@ -109,14 +109,14 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     // Disk-backed INT8 KV streaming (when --kv-disk is set and slots < total pages): one shared backing store for all
     // QSA layers of the single active conversation.
     if (!qsa_kv_disk_dir().empty() && g.n_qsa_layers() > 0 && qsa_kv_resident() > 0) {
-        const basalt::kernels::QsaShapes shapes = qsa_shapes(g);
+        const wavefire::kernels::QsaShapes shapes = qsa_shapes(g);
         const int64_t pages = (max_cells + shapes.page_size - 1) / shapes.page_size;
         const int64_t slots = (std::max(qsa_kv_resident(), qsa_kv_resident_min()) + shapes.page_size - 1) / shapes.page_size;
         if (slots < pages) {
-            s.kv_disk = new basalt::kernels::KvDiskBacking();
+            s.kv_disk = new wavefire::kernels::KvDiskBacking();
             std::string kerr;
             if (!s.kv_disk->init(qsa_kv_disk_dir(), (int) s.qsa_alloc, pages, shapes, kerr)) {
-                basalt::log::error("basalt", "kv_disk: init failed: %s", kerr.c_str());
+                wavefire::log::error("wavefire", "kv_disk: init failed: %s", kerr.c_str());
                 delete s.kv_disk;
                 s.kv_disk = nullptr;
                 delete[] s.qsa_states;
@@ -236,7 +236,7 @@ void session_release(SessionState& s) {
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) {
         QsaState& q = s.qsa_states[s.qsa_ord0 + j];
         if (q.owns_rope) {
-            basalt::kernels::rope_table_release(q.cos_tab);
+            wavefire::kernels::rope_table_release(q.cos_tab);
             q.owns_rope = false;
         }
         qsa_state_release(q);
@@ -364,7 +364,7 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_carve(g, max_cells, take(per), s.qsa_states[s.qsa_ord0 + j]);
     s.ple_hist = (float*) take(ple_hist_bytes());
     s.ple.hist = s.ple_hist;
-    s.ple.emb_dev = (float*) take((uint64_t) basalt::kernels::ple_n_embd() * 4);
+    s.ple.emb_dev = (float*) take((uint64_t) wavefire::kernels::ple_n_embd() * 4);
     s.ple.scratch = (float*) take(ple_run_scratch_bytes());
     s.ple.token = &s.ple_token;
     s.ple.prev = s.ple_prev;
@@ -426,7 +426,7 @@ bool session_copy_state(SessionState& dst, const SessionState& src, const ModelG
 /// The per-token staging every QSA layer's captured H2D reads FROM.  Must run before each replay: the graphs
 /// captured the SOURCE POINTER, not the value, and that is exactly why the buffers are pinned and fixed.
 void stage_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s) {
-    basalt::kernels::QsaShapes sh = basalt::kernels::qsa_real_shapes();
+    wavefire::kernels::QsaShapes sh = wavefire::kernels::qsa_real_shapes();
     sh.n_head = g.n_head;
     sh.n_head_kv = g.n_head_kv;
     sh.head_dim = g.head_dim;
@@ -713,13 +713,13 @@ void SessionLoopScratch::free() {
     parts_bytes = 0;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core
 
-namespace basalt::core {
+namespace wavefire::core {
 
 void token_graph_free(TokenGraph& tg) {
     if (tg.exec) cudaGraphExecDestroy(tg.exec);
     tg = TokenGraph{};
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

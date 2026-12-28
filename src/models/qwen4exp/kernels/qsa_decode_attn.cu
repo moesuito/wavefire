@@ -1,23 +1,23 @@
-// src/models/qwen4exp/kernels/qsa_decode_attn.cu - see include/basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp.
-#include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/kernels/packed_byte.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "basalt/kernels/q8_1_fm.cuh"
+// src/models/qwen4exp/kernels/qsa_decode_attn.cu - see include/wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp.
+#include "wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/kernels/packed_byte.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_k8v5.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "wavefire/kernels/kv_fp4.cuh"
+#include "wavefire/kernels/q8_1_fm.cuh"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -75,4 +75,4 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

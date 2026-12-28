@@ -1,14 +1,14 @@
 #pragma once
 
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <string>
 
-namespace basalt::core::verify_detail {
+namespace wavefire::core::verify_detail {
 
 constexpr float EPS = 1e-6f;
 using Clock = std::chrono::steady_clock;
@@ -32,8 +32,8 @@ inline bool mapped(size_t bytes, void** h, void** d) {
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
 
-inline basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+inline wavefire::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+    wavefire::kernels::QsaShapes s = wavefire::kernels::qsa_real_shapes();
     s.n_head = g.n_head;
     s.n_head_kv = g.n_head_kv;
     s.head_dim = g.head_dim;
@@ -64,9 +64,9 @@ constexpr int kCommitBlocks = 32;
 // the blocks of a window's GDN commit: few enough that the drafts beside it find SMs free
 constexpr int kCommitSegBlocks = 128;
 // the segment tables reach the device as int32 words (copy_i32_from_mapped): a row's words follow its struct's size
-constexpr int64_t kSegRowWords = (int64_t) (sizeof(basalt::kernels::SegRow) / sizeof(int32_t));
-constexpr int64_t kQsaSegWords = (int64_t) (sizeof(basalt::kernels::QsaSeg) / sizeof(int32_t));
-static_assert(sizeof(basalt::kernels::SegRow) % sizeof(int32_t) == 0 && sizeof(basalt::kernels::QsaSeg) % sizeof(int32_t) == 0,
+constexpr int64_t kSegRowWords = (int64_t) (sizeof(wavefire::kernels::SegRow) / sizeof(int32_t));
+constexpr int64_t kQsaSegWords = (int64_t) (sizeof(wavefire::kernels::QsaSeg) / sizeof(int32_t));
+static_assert(sizeof(wavefire::kernels::SegRow) % sizeof(int32_t) == 0 && sizeof(wavefire::kernels::QsaSeg) % sizeof(int32_t) == 0,
               "a segment table row is whole int32 words");
 extern bool g_commit_async;
 void note_fallback(const char* what, int a, int b);
@@ -76,4 +76,4 @@ inline bool batch_gdn_in_place(int64_t n_embd) { return n_embd == 2048; }
 void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s);
 double card_bandwidth(int dev);
 
-}  // namespace basalt::core::verify_detail
+}  // namespace wavefire::core::verify_detail

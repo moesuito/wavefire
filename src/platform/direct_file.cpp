@@ -1,8 +1,8 @@
 // src/platform/direct_file.cpp - shared helpers and Windows backend for DirectFile.
 #include "direct_file_internal.hpp"
 
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -17,11 +17,11 @@
 #include <vector>
 
 #if defined(_WIN32)
-#include "basalt/platform/win.hpp"
+#include "wavefire/platform/win.hpp"
 #include <winioctl.h>
 #endif
 
-namespace basalt::platform {
+namespace wavefire::platform {
 
 double now_us() {
     using namespace std::chrono;
@@ -256,7 +256,7 @@ bool DirectFile::create_rw_body(const std::string& path, std::string& err, int w
     // FSCTL_SET_SPARSE on an OVERLAPPED handle needs a valid OVERLAPPED with a non-signaled manual-reset event.
     const HANDLE evt = tls_sync_event.get();
     if (evt == nullptr) {
-        basalt::log::warn("basalt platform", "DirectFile: event allocation failed for FSCTL_SET_SPARSE on %s (%s); the file is not sparse",
+        wavefire::log::warn("wavefire platform", "DirectFile: event allocation failed for FSCTL_SET_SPARSE on %s (%s); the file is not sparse",
                           path.c_str(), os_error_text((uint32_t) GetLastError()).c_str());
     } else {
         ResetEvent(evt);
@@ -267,12 +267,12 @@ bool DirectFile::create_rw_body(const std::string& path, std::string& err, int w
         if (!ok) {
             const DWORD e = GetLastError();
             if (e != ERROR_IO_PENDING) {
-                basalt::log::warn("basalt platform", "DirectFile: FSCTL_SET_SPARSE failed on %s (%s); the file is not sparse",
+                wavefire::log::warn("wavefire platform", "DirectFile: FSCTL_SET_SPARSE failed on %s (%s); the file is not sparse",
                                   path.c_str(), os_error_text((uint32_t) e).c_str());
             } else {
                 DWORD done = 0;
                 if (!GetOverlappedResult(impl_->file, &ov, &done, TRUE))
-                    basalt::log::warn("basalt platform", "DirectFile: FSCTL_SET_SPARSE did not complete on %s (%s); the file is not sparse",
+                    wavefire::log::warn("wavefire platform", "DirectFile: FSCTL_SET_SPARSE did not complete on %s (%s); the file is not sparse",
                                       path.c_str(), os_error_text((uint32_t) GetLastError()).c_str());
             }
         }
@@ -521,4 +521,4 @@ void DirectFile::wake() {
 }
 #endif  // defined(_WIN32)
 
-}  // namespace basalt::platform
+}  // namespace wavefire::platform

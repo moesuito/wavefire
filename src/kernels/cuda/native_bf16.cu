@@ -1,14 +1,14 @@
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 // The FP32-activation MMVF implementation below is adapted from llama.cpp
@@ -603,4 +603,4 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_pair launch: ") + cudaGetErrorString(result));
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

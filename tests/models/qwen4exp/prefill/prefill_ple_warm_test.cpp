@@ -5,13 +5,13 @@
 #include <limits>
 #include <thread>
 
-using basalt::prefill::detail::kPleWarmHandleBytes;
-using basalt::prefill::detail::kPleWarmHeadroomBytes;
-using basalt::prefill::detail::kPleWarmWorkspaceBytes;
-using basalt::prefill::detail::ple_warm_fits;
-using basalt::prefill::detail::ple_warm_plan;
-using basalt::prefill::detail::PleWarmGate;
-using basalt::prefill::detail::PleWarmPlan;
+using wavefire::prefill::detail::kPleWarmHandleBytes;
+using wavefire::prefill::detail::kPleWarmHeadroomBytes;
+using wavefire::prefill::detail::kPleWarmWorkspaceBytes;
+using wavefire::prefill::detail::ple_warm_fits;
+using wavefire::prefill::detail::ple_warm_plan;
+using wavefire::prefill::detail::PleWarmGate;
+using wavefire::prefill::detail::PleWarmPlan;
 
 int main() {
     int failures = 0;

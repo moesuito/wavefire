@@ -1,25 +1,25 @@
-// src/kernels/cuda/exl3_kernels.cu - see include/basalt/kernels/exl3_kernels.hpp.
+// src/kernels/cuda/exl3_kernels.cu - see include/wavefire/kernels/exl3_kernels.hpp.
 //
 // The trellis layout, the mul1 codebook and the tile order are ExLlamaV3's (exllamav3_ext/quant, commit
 // bd1f519172406a9560bd5c90e61000691bb69a07; MIT, Copyright (c) 2025 Turboderp, see THIRD_PARTY_LICENSES).  The
 // kernels are Basalt's own.
-#include "basalt/kernels/exl3_kernels.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/kernels/exl3_kernels.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 constexpr int kHad = cpu::kExl3Had;
@@ -488,7 +488,7 @@ struct RowsArgs {
 
 // d += A B on the tensor cores: A 16 x 16 fp16 (four registers of the A fragment), B 16 x 8 fp16, d 16 x 8 fp32.
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 
@@ -541,12 +541,12 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
     const size_t xrow = (row0 + min(tok, nc - 1)) * (size_t) n_in;
     const uint4* __restrict__ xp = (const uint4*) ((is_lo ? x.lo : x.hi) + xrow) + l_h;
     const float* __restrict__ inv = x.inv + (row0 + min(tok, nc - 1)) * (size_t) nb;
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    wavefire::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll 1
     for (int b = b0; b < b1; ++b) {
         const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * tile_stride<K2, N>();
         const float s = __ldg(inv + b);
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        wavefire::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
         if constexpr (N > 0) {
 #pragma unroll 1
             for (int half = 0; half < 2; ++half) {
@@ -564,8 +564,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
                     uint32_t st[8], a[4];
                     lw.states(w[i], st);
                     tile_frag<K2, N>(st, a);
-                    basalt::gpu::wmma_v8f16 va = basalt::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 va = wavefire::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                 }
@@ -584,8 +584,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
                 uint32_t st[8], a[4];
                 lw.states(w[i], st);
                 tile_frag<K2, N>(st, a);
-                basalt::gpu::wmma_v8f16 va = basalt::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
-                basalt::gpu::wmma_v8f16 vb;
+                wavefire::gpu::wmma_v8f16 va = wavefire::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
+                wavefire::gpu::wmma_v8f16 vb;
                 __builtin_memcpy(&vb, &xv[i], 16);
                 acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
             }
@@ -774,11 +774,11 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
     const int w_c0 = w_c ^ (w_r & 4);
     const int w_c1 = w_c0 ^ 4;
     const int r_c = (l_r & 4) ^ (l_h << 2);
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    wavefire::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll 1
     for (int b = b0; b < b1; ++b) {
         const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * (size_t) n;
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        wavefire::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
         if (W <= 32) {
             uint32_t tw0[4], tw1[4];
             if (lane < W) {
@@ -826,9 +826,9 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
                         sa[nxt][w_r][w_c1] = an[2];
                         sa[nxt][w_r + 8][w_c1] = an[3];
                     }
-                    basalt::gpu::wmma_v8f16 va;
+                    wavefire::gpu::wmma_v8f16 va;
                     __builtin_memcpy(&va, &va_u4, 16);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                     if (i < 3) __builtin_amdgcn_wave_barrier();
@@ -872,9 +872,9 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
                         sa[nxt][w_r][w_c1] = an[2];
                         sa[nxt][w_r + 8][w_c1] = an[3];
                     }
-                    basalt::gpu::wmma_v8f16 va;
+                    wavefire::gpu::wmma_v8f16 va;
                     __builtin_memcpy(&va, &va_u4, 16);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                     if (i < 3) __builtin_amdgcn_wave_barrier();
@@ -1551,7 +1551,7 @@ void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
 #define X(K2) case K2: launch_pdl(exl3_rows_kernel<K2, 0, NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
         EXL3_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
     }
 }
 
@@ -1561,7 +1561,7 @@ void launch_pair_rows_w(int n, dim3 grid, cudaStream_t s, const RowsArgs& a) {
 #define X(N) case N: launch_pdl(exl3_rows_kernel<0, N, NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
         STQ_PAIR_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3_expert_grouped: PAIR1 rate %d", n); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3_expert_grouped: PAIR1 rate %d", n); std::exit(1);
     }
 }
 
@@ -1645,7 +1645,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
         break;
             STQ_PAIR_RATES(X)
 #undef X
-            default: basalt::log::error("basalt", "exl3 dequantizer: PAIR1 type %d", type); std::exit(1);
+            default: wavefire::log::error("wavefire", "exl3 dequantizer: PAIR1 type %d", type); std::exit(1);
         }
         check("exl3 dequantizer");
         return;
@@ -1658,7 +1658,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
         break;
         EXL3_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3 dequantizer: type %d", type); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3 dequantizer: type %d", type); std::exit(1);
     }
     check("exl3 dequantizer");
 }
@@ -1715,12 +1715,12 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
                          int64_t grid_groups, float swiglu_limit) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (!exl3_expert_supported(L.gu_type, L.d_type, L.n_embd, L.n_ff)) {
-        basalt::log::error("basalt", "exl3_expert_grouped: types %d / %d at %lld x %lld", L.gu_type, L.d_type,
+        wavefire::log::error("wavefire", "exl3_expert_grouped: types %d / %d at %lld x %lld", L.gu_type, L.d_type,
                            (long long) L.n_embd, (long long) L.n_ff);
         std::exit(1);
     }
     if (cap_entries > 65535 || cap_groups > 65535) {   // grid y
-        basalt::log::error("basalt", "exl3_expert_grouped: %lld entries, %lld groups", (long long) cap_entries,
+        wavefire::log::error("wavefire", "exl3_expert_grouped: %lld entries, %lld groups", (long long) cap_entries,
                            (long long) cap_groups);
         std::exit(1);
     }
@@ -1772,7 +1772,7 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
                             float swiglu_limit) {
     if (cap_entries <= 0 || n_gu_buckets <= 0 || n_d_buckets <= 0) return;
     if (n_embd <= 0 || n_ff <= 0 || n_embd % kHad != 0 || n_ff % kHad != 0 || cap_entries > 65535) {
-        basalt::log::error("basalt", "exl3_expert_grouped_v8: bad geometry %lld x %lld, entries %lld",
+        wavefire::log::error("wavefire", "exl3_expert_grouped_v8: bad geometry %lld x %lld, entries %lld",
                            (long long) n_embd, (long long) n_ff, (long long) cap_entries);
         std::exit(1);
     }
@@ -1834,7 +1834,7 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
 Exl3ExpertDesc exl3_expert_desc_pair1(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) {
     if (!cpu::stq_pair_supported(gu_type) || !cpu::stq_pair_supported(d_type) ||
         !exl3_expert_supported(gu_type, d_type, n_embd, n_ff)) {
-        basalt::log::error("basalt", "exl3_expert_desc_pair1: unsupported types %d / %d at %lld x %lld",
+        wavefire::log::error("wavefire", "exl3_expert_desc_pair1: unsupported types %d / %d at %lld x %lld",
                            gu_type, d_type, (long long) n_embd, (long long) n_ff);
         std::exit(1);
     }
@@ -1866,7 +1866,7 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (n_embd <= 0 || n_ff <= 0 || n_embd % kHad != 0 || n_ff % kHad != 0 || cap_entries > 65535 ||
         !expert_descs || !ent_expert_ids) {
-        basalt::log::error("basalt", "exl3_expert_grouped_v8_dev: bad geometry %lld x %lld, entries %lld",
+        wavefire::log::error("wavefire", "exl3_expert_grouped_v8_dev: bad geometry %lld x %lld, entries %lld",
                            (long long) n_embd, (long long) n_ff, (long long) cap_entries);
         std::exit(1);
     }
@@ -2029,4 +2029,4 @@ void exl3_dequant_down_fp8_multi(const NativeExpertLayout& L, const void* const*
     dequant_matrices<true>(L.d_type, a, n, (cudaStream_t) stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

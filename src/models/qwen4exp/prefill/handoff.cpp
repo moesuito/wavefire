@@ -1,13 +1,13 @@
 #include "run.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
 #include <string>
 #include <future>
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 int Prefill::Run::Chunk::finish() {
@@ -60,4 +60,4 @@ int Prefill::Run::Chunk::finish() {
     return 0;
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

@@ -1,26 +1,26 @@
-// src/models/qwen4exp/kernels/verify_kernels.cu - see include/basalt/models/qwen4exp/kernels/verify_kernels.hpp.
+// src/models/qwen4exp/kernels/verify_kernels.cu - see include/wavefire/models/qwen4exp/kernels/verify_kernels.hpp.
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
-#include "basalt/core/device_copy.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "resident_plan.cuh"
-#include "basalt/kernels/gdn_commit.cuh"
-#include "basalt/kernels/wait_abort.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/doorbell.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/core/draft_cum.hpp"
+#include "wavefire/kernels/gdn_commit.cuh"
+#include "wavefire/kernels/wait_abort.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/doorbell.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/core/draft_cum.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using gdn_dev::CommitPre;
 using gdn_dev::commit_pre_load;
 using gdn_dev::commit_pre_run;
@@ -34,7 +34,7 @@ constexpr int RPG = S / RG;
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __restrict__ hist,
@@ -827,7 +827,7 @@ __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_voca
 
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
-    if (blob_bytes % 16 != 0) { basalt::log::error("basalt", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
+    if (blob_bytes % 16 != 0) { wavefire::log::error("wavefire", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
     fetch_blobs_kernel<<<48 * 8, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
@@ -905,7 +905,7 @@ __global__ void mtp_stage_kernel(MtpStageArgs a) {
 
 void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f_src, int64_t n_f, void* stream) {
     if (n_segs < 0 || n_segs > 6 || n_f % 4 != 0 || ((uintptr_t) f_dst | (uintptr_t) f_src) % 16 != 0) {
-        basalt::log::error("basalt", "mtp_stage: bad arguments");
+        wavefire::log::error("wavefire", "mtp_stage: bad arguments");
         std::exit(1);
     }
     MtpStageArgs a{};
@@ -939,7 +939,7 @@ bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, 
                   float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
                   const float* hist, void* stream) {
     if (n > 0) return false;
-    if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
+    if (n > 16) { wavefire::log::error("wavefire", "mtp_step_end: n out of range"); std::exit(1); }
     StepEndCond hs{};
     for (int k = 0; k < n; ++k) hs.h[k] = h[k];
     mtp_step_end_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
@@ -970,7 +970,7 @@ void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_str
 void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv_w, float* h, int channels,
                        int qk_heads, float eps, int n_tok, void* stream, int t_begin) {
     if (!history || !qkv || !conv_w || !h || channels % S != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
-        basalt::log::error("basalt", "gdn_conv_l2_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_conv_l2_multi: invalid arguments");
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_multi_kernel, dim3((unsigned) (channels / S), (unsigned) n_tok), dim3(S), 0,
@@ -981,7 +981,7 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
 void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, const float* conv_w, float* h, int channels,
                      int qk_heads, float eps, int n_rows, void* stream) {
     if (!rows || !qkv || !conv_w || !h || channels % S != 0 || n_rows < 1) {
-        basalt::log::error("basalt", "gdn_conv_l2_seg: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_conv_l2_seg: invalid arguments");
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_seg_kernel, dim3((unsigned) (channels / S), (unsigned) n_rows), dim3(S), 0,
@@ -993,7 +993,7 @@ void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int
                        const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
                        int n_rows, void* stream, bool silu) {
     if (!rows || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_rows < 1) {
-        basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
     if (silu)
@@ -1045,7 +1045,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
 
 bool gdn_commit_lazy_none(CommitCtl* ctl) {
     const uint32_t none = 0x40000000u;
-    return basalt::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
+    return wavefire::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
 
@@ -1077,7 +1077,7 @@ static void gdn_ab_multi_tile(const float* x, const uint16_t* w_alpha, const uin
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
-        basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
     for (int t0 = 0; t0 < n_tok; t0 += kVerifySegMaxT)
@@ -1090,7 +1090,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
                          const int32_t* n_keep, void* stream, int t_out_begin, bool silu) {
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
         n_tok > kVerifySegMaxT) {
-        basalt::log::error("basalt", "gdn_step_norm_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_step_norm_multi: invalid arguments");
         std::exit(1);
     }
     if (n_keep != nullptr && t_out_begin >= n_tok) {
@@ -1215,4 +1215,4 @@ void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

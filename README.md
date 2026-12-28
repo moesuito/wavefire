@@ -9,7 +9,7 @@
 
 Wavefire runs large language models on a single Radeon RX 9000 card, with a built-in web UI and an OpenAI- and Anthropic-compatible API. Its GPU kernels are written for RDNA 4 and measured on it, one at a time. We support what we test, and little else.
 
-> **Early days.** Things change often, and the programs are still called `basalt` while the rename is under way.
+> **Early days.** Things change often, and the programs are still called `wavefire` while the rename is under way.
 
 ## Models
 
@@ -47,17 +47,17 @@ With Visual Studio 2022 Build Tools, CMake 3.30+, Ninja and Python 3, from an x6
 git clone https://github.com/moesuito/wavefire.git
 cd wavefire
 set PATH=%HIP_PATH%\bin;%PATH%
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASALT_BACKEND=HIP ^
-  -DBASALT_MODELS="museglimmer;qwen4exp" -DBASALT_HIP_ARCHES=gfx1200 ^
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAVEFIRE_BACKEND=HIP ^
+  -DWAVEFIRE_MODELS="museglimmer;qwen4exp" -DWAVEFIRE_HIP_ARCHES=gfx1200 ^
   -DCMAKE_C_COMPILER="%HIP_PATH%/bin/clang.exe" -DCMAKE_CXX_COMPILER="%HIP_PATH%/bin/clang++.exe" ^
   -DCMAKE_HIP_COMPILER="%HIP_PATH%/bin/clang++.exe" -DCMAKE_PREFIX_PATH="%HIP_PATH%"
-cmake --build build --target basalt basalt-bench
+cmake --build build --target wavefire wavefire-bench
 ```
 
 `gfx1200` is the RX 9060 series. Use `gfx1201` for the RX 9070 series. Then start the server and open `http://127.0.0.1:8080`:
 
 ```bat
-bin\basalt.exe serve path\to\model.basalt --kv nvfp4 --max-context 262144 --port 8080
+bin\wavefire.exe serve path\to\model.basalt --kv nvfp4 --max-context 262144 --port 8080
 ```
 
 More in [building](docs/building.md) and [running](docs/running.md).

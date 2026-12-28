@@ -1,12 +1,12 @@
 // src/core/pooled_kv.cpp - a session's per-position caches backed from a model's KV pool (pooled_kv.hpp).
-#include "basalt/core/pooled_kv.hpp"
-#include "basalt/core/device_copy.hpp"
-#include "basalt/core/vmm.hpp"
+#include "wavefire/core/pooled_kv.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/core/vmm.hpp"
 
 #include <algorithm>
 #include <cstdint>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 bool cells_copy(uint8_t* host, uint8_t* dev, size_t at, size_t n, size_t row, int64_t cs, bool to_host) {
     const auto one = [&](uint8_t* h, uint8_t* d, size_t k) {
@@ -202,4 +202,4 @@ uint64_t PooledKv::position_bytes() const {
     return n;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

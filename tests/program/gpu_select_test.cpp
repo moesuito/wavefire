@@ -1,19 +1,19 @@
 // tests/program/gpu_select_test.cpp - the gpu, gpu-mode and gpu-share settings over fake card tables: parsing, every error
 // text, the card choice, the model's modes, the roles.
-#include "basalt/program/gpu_select.hpp"
+#include "wavefire/program/gpu_select.hpp"
 
-#include "basalt/core/cuda_cc.hpp"
-#include "basalt/platform/process.hpp"
+#include "wavefire/core/cuda_cc.hpp"
+#include "wavefire/platform/process.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
-using namespace basalt::program;
+using namespace wavefire::program;
 
 // the capability this build is for: a "Blackwell" card of the tests is one of it
 static const int kOursMinor = 0;
-static const std::string kOurs = basalt::core::cuda_cc_name();
+static const std::string kOurs = wavefire::core::cuda_cc_name();
 
 static int g_fail = 0;
 #define CHECK(c)                                                              \
@@ -224,7 +224,7 @@ int main() {
         CHECK_STR(cards(pick("", v)), "0");
         CHECK(!pick("", v).warning.empty());
     }
-    // A first card Basalt cannot run: unset is an error.
+    // A first card Wavefire cannot run: unset is an error.
     {
         const std::vector<GpuCard> v = {card(0, "RX 6800", 10, 3, 512, 16), card(1, "RX 9070 XT", 12, kOursMinor, 1792, 32)};
         CHECK_STR(pick("", v).error, "gpu 0: GPU 0 (RX 6800) is gfx103; the main card must be " + kOurs);
@@ -246,7 +246,7 @@ int main() {
         std::vector<GpuCard> v{card(0, "RX 9070 XT", 12, 0, 640, 16), card(1, "RX 7900 XTX", 11, 0, 960, 24)};
         v[0].token = "3";
         CHECK(check_fixed_view(v, {0}).empty() && check_fixed_view(v, {0, 1}).empty());
-        basalt::platform::set_env("HIP_VISIBLE_DEVICES", "3,1");
+        wavefire::platform::set_env("HIP_VISIBLE_DEVICES", "3,1");
         CHECK_STR(check_fixed_view(v, {1, 0}), "gpu 1,0: this process runs the first visible cards in order; start it with "
                                                "HIP_VISIBLE_DEVICES=1,3 and gpu 0,1");
         apply_gpus(v, {1});

@@ -1,7 +1,7 @@
-// src/platform/memory.cpp - see include/basalt/platform/memory.hpp.
-#include "basalt/platform/memory.hpp"
-#include "basalt/platform/process.hpp"
-#include "basalt/platform/working_set.hpp"
+// src/platform/memory.cpp - see include/wavefire/platform/memory.hpp.
+#include "wavefire/platform/memory.hpp"
+#include "wavefire/platform/process.hpp"
+#include "wavefire/platform/working_set.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,7 +19,7 @@
 #include <thread>
 #include <vector>
 #if defined(_WIN32)
-#include "basalt/platform/win.hpp"
+#include "wavefire/platform/win.hpp"
 #include <dxgi1_4.h>
 #include <malloc.h>   // _aligned_malloc, _aligned_free, _heapmin
 #else
@@ -33,10 +33,10 @@
 #endif
 #include <cerrno>
 #include <cstring>
-#include "basalt/log.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/system.hpp"
 
-namespace basalt::platform {
+namespace wavefire::platform {
 
 #if defined(_WIN32)
 namespace {
@@ -360,9 +360,9 @@ struct LoadMemorySample {
 bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
                                 const std::string& cgroup_root_arg, LoadMemorySample* sample = nullptr) {
     m = HostMemory{};
-    const std::string meminfo = meminfo_arg.empty() ? basalt::platform::meminfo_path() : meminfo_arg;
-    const std::string self_cgroup = self_cgroup_arg.empty() ? basalt::platform::self_cgroup_path() : self_cgroup_arg;
-    const std::string cgroup_root = cgroup_root_arg.empty() ? basalt::platform::cgroup_root() : cgroup_root_arg;
+    const std::string meminfo = meminfo_arg.empty() ? wavefire::platform::meminfo_path() : meminfo_arg;
+    const std::string self_cgroup = self_cgroup_arg.empty() ? wavefire::platform::self_cgroup_path() : self_cgroup_arg;
+    const std::string cgroup_root = cgroup_root_arg.empty() ? wavefire::platform::cgroup_root() : cgroup_root_arg;
     if (meminfo.empty()) {
         // No memory accounting files and no cgroup hierarchy here: the OS reading is the whole answer, and there is
         // no container limit tighter than it.
@@ -594,15 +594,15 @@ struct MemoryWatchdog {
                 if (avail > 0 && avail < floor_bytes) {
                     const auto group = sample.group.string();
                     const uint64_t reserve = ram_reserve();
-                    basalt::log::info("basalt", "RAM load check: %llu MiB available (%s%s%s), %llu MiB on host, "
+                    wavefire::log::info("wavefire", "RAM load check: %llu MiB available (%s%s%s), %llu MiB on host, "
                                                 "%llu MiB required, %llu MiB reserve",
                                       (unsigned long long) (avail >> 20), sample.source, group.empty() ? "" : " at ",
                                       group.c_str(), (unsigned long long) (sample.host_available >> 20),
                                       (unsigned long long) (floor_bytes >> 20), (unsigned long long) (reserve >> 20));
-                    basalt::log::error("basalt", "%s",
+                    wavefire::log::error("wavefire", "%s",
                                        ram_exhausted_message(avail, g_resident_mode.load(), g_resident_copy.load(),
                                                              reserve).c_str());
-                    std::fflush(basalt::log::stream());
+                    std::fflush(wavefire::log::stream());
                     hard_exit(1);
                 }
                 std::unique_lock<std::mutex> lk(wait_mu);
@@ -756,16 +756,16 @@ void guard_judge(uint64_t avail) {
     g_guard_level = level;
     const unsigned long long mib = (unsigned long long) (avail >> 20);
     if (was == RamLevel::Ok && level != RamLevel::Ok)
-        basalt::log::warn("basalt", "RAM low: %llu MiB free < %llu MiB guard", mib, (unsigned long long) (floor >> 20));
+        wavefire::log::warn("wavefire", "RAM low: %llu MiB free < %llu MiB guard", mib, (unsigned long long) (floor >> 20));
     if (level == RamLevel::Critical && was != RamLevel::Critical && stalls.known)
-        basalt::log::warn("basalt", "RAM critical: %llu MiB free, hard floor %llu MiB, memory stalls some "
+        wavefire::log::warn("wavefire", "RAM critical: %llu MiB free, hard floor %llu MiB, memory stalls some "
                           "%.0f%% full %.0f%%", mib, (unsigned long long) (hard >> 20), stalls.some, stalls.full);
     if (level == RamLevel::Critical && was != RamLevel::Critical && !stalls.known && avail >= hard)
-        basalt::log::warn("basalt", "RAM critical: %llu MiB free, below the %llu MiB guard for %llu s", mib,
+        wavefire::log::warn("wavefire", "RAM critical: %llu MiB free, below the %llu MiB guard for %llu s", mib,
                           (unsigned long long) (floor >> 20), (unsigned long long) (below_ms / 1000));
     if (level == RamLevel::Low && was == RamLevel::Critical)
-        basalt::log::info("basalt", "RAM low, no longer critical: %llu MiB free", mib);
-    if (level == RamLevel::Ok && was != RamLevel::Ok) basalt::log::info("basalt", "RAM back: %llu MiB free", mib);
+        wavefire::log::info("wavefire", "RAM low, no longer critical: %llu MiB free", mib);
+    if (level == RamLevel::Ok && was != RamLevel::Ok) wavefire::log::info("wavefire", "RAM back: %llu MiB free", mib);
     g_judged = level;
 }
 #if defined(_WIN32)
@@ -837,7 +837,7 @@ void start_ram_guard(uint64_t floor_bytes) {
                 }
                 if (have) {
                     if (!logged_reclaim) {
-                        basalt::log::info("basalt", "RAM guard: mapped experts view given back at %llu MiB free",
+                        wavefire::log::info("wavefire", "RAM guard: mapped experts view given back at %llu MiB free",
                                      (unsigned long long) (avail >> 20));
                         logged_reclaim = true;
                     }
@@ -1783,4 +1783,4 @@ void release_noaccess(void* addr) {
 #endif
 }
 
-}  // namespace basalt::platform
+}  // namespace wavefire::platform

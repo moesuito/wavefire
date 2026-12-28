@@ -1,31 +1,31 @@
-// src/kernels/cuda/dense_ops.cu - see include/basalt/kernels/dense_ops.hpp.
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/kv_cells.cuh"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "basalt/kernels/pdl.hpp"
+// src/kernels/cuda/dense_ops.cu - see include/wavefire/kernels/dense_ops.hpp.
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/kv_cells.cuh"
+#include "wavefire/kernels/kv_fp4.cuh"
+#include "wavefire/kernels/pdl.hpp"
 #define GGML_COMMON_DECL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 #include "philox.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <type_traits>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int HD = 256;   // attention head width
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
@@ -152,9 +152,9 @@ __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restri
 #pragma unroll
         for (int j = 0; j < RD_N / 8; ++j) {
             const unsigned wv = *reinterpret_cast<const unsigned*>(wr[j] + k);
-            basalt::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+            wavefire::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                               l0, l1, l2, l3, wv << 16, wv & 0xFFFF0000u);
-            basalt::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+            wavefire::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                               a0, a1, a2, a3, wv << 16, wv & 0xFFFF0000u);
         }
     }
@@ -173,7 +173,7 @@ __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restri
 // Each output runs the kernel above's chain (the same tf32 terms and mma steps in k order), so the results are the same bits.
 constexpr int RT_W = 4, RT_KC = 128, RT_XS = RT_KC + 8, RT_WS = RT_KC + 8;
 __device__ __forceinline__ void rt_cp16(void* dst, const void* src) {
-    basalt::gpu::cp_sync_16(dst, src);
+    wavefire::gpu::cp_sync_16(dst, src);
 }
 __global__ void __launch_bounds__(32 * RT_W) bf16_rows_dot_tiles_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w,
                                                                         float* __restrict__ y, int64_t T, int64_t N, int64_t K) {
@@ -215,9 +215,9 @@ __global__ void __launch_bounds__(32 * RT_W) bf16_rows_dot_tiles_kernel(const fl
                 const unsigned a0 = tf32_of(fa.x), a1 = tf32_of(fb.x), a2 = tf32_of(fa.y), a3 = tf32_of(fb.y);
                 const unsigned l0 = tf32_of(fa.x - __uint_as_float(a0)), l1 = tf32_of(fb.x - __uint_as_float(a1));
                 const unsigned l2 = tf32_of(fa.y - __uint_as_float(a2)), l3 = tf32_of(fb.y - __uint_as_float(a3));
-                basalt::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
+                wavefire::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
                                                   l0, l1, l2, l3, wv << 16, wv & 0xFFFF0000u);
-                basalt::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
+                wavefire::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
                                                   a0, a1, a2, a3, wv << 16, wv & 0xFFFF0000u);
             }
         }
@@ -399,9 +399,9 @@ __global__ void __launch_bounds__(128)
 #pragma unroll
             for (int j = 0; j < GP_NF; ++j) {
                 const uint4 wv = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    ua.x, ub.x, ua.y, ub.y, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    ua.z, ub.z, ua.w, ub.w, wv.z, wv.w);
             }
         } else {
@@ -426,13 +426,13 @@ __global__ void __launch_bounds__(128)
 #pragma unroll
             for (int j = 0; j < GP_NF; ++j) {
                 const uint4 wv = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    lo0a, lo1a, lo2a, lo3a, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    hi0a, hi1a, hi2a, hi3a, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    lo0b, lo1b, lo2b, lo3b, wv.z, wv.w);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    hi0b, hi1b, hi2b, hi3b, wv.z, wv.w);
             }
         }
@@ -910,7 +910,7 @@ void swiglu_clamped(const float* g, const float* u, float limit, float* h, int64
 
 void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64_t N, int64_t K, void* stream, bool tiles) {
     if (T <= 0) return;
-    if (K % 8 != 0) { basalt::log::error("basalt", "bf16_rows_dot: K %lld", (long long) K); std::exit(1); }
+    if (K % 8 != 0) { wavefire::log::error("wavefire", "bf16_rows_dot: K %lld", (long long) K); std::exit(1); }
     if (tiles && N <= 64 && K >= 1024 && K % RT_KC == 0) {   // few outputs over a long K: a warp per 8 outputs, x staged once
         bf16_rows_dot_tiles_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + 8 * RT_W - 1) / (8 * RT_W))), 32 * RT_W, 0,
                                      (cudaStream_t) stream>>>(x, w, y, T, N, K);
@@ -924,7 +924,7 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
 
 void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N, int64_t K, void* stream) {
     if (T <= 0) return;
-    if (K % FD_K != 0) { basalt::log::error("basalt", "f32_rows_dot: K %lld", (long long) K); std::exit(1); }
+    if (K % FD_K != 0) { wavefire::log::error("wavefire", "f32_rows_dot: K %lld", (long long) K); std::exit(1); }
     if (K % 32 == 0 && (((uintptr_t) x | (uintptr_t) w) & 15) == 0) {
         if (T < 1024) {
             f32_rows_dot_cpasync_kernel<16, 32, 32, 3, 8, 8, 6>
@@ -947,7 +947,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
-        basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
+        wavefire::log::error("wavefire", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, 1);
@@ -959,7 +959,7 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
-        basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
+        wavefire::log::error("wavefire", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, 1);
@@ -1000,7 +1000,7 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
                      int64_t cap, const int32_t* cell0_dev, KvInt8 q8, KvFar far_kv) {
     if (T <= 0) return;
     if (rope.rot <= 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare: a rotary width of %d in %d-wide heads", rope.rot, hd);
+        wavefire::log::error("wavefire", "attn_qk_prepare: a rotary width of %d in %d-wide heads", rope.rot, hd);
         std::exit(1);
     }
     const dim3 grid((unsigned) T, (unsigned) (n_head + n_kv));
@@ -1022,7 +1022,7 @@ void attn_qk_prepare_segs(const float* q_full, const float* k, const float* v, c
                           const PrepSegs& segs, void* stream, int hd, bool gated, int64_t cap) {
     if (segs.n < 1 || segs.n > kWindowSegsMax || segs.row0[segs.n] <= 0 || rope.rot <= 0 || rope.rot > hd || rope.rot % 2 ||
         (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare_segs: invalid arguments");
+        wavefire::log::error("wavefire", "attn_qk_prepare_segs: invalid arguments");
         std::exit(1);
     }
     const dim3 grid((unsigned) segs.row0[segs.n], (unsigned) (n_head + n_kv));
@@ -1045,7 +1045,7 @@ void attn_qk_prepare_bf16(const uint16_t* q_full, const uint16_t* k, const uint1
                           int hd, bool gated, int64_t cap) {
     if (T <= 0) return;
     if (rope.rot <= 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare_bf16: a rotary width of %d in %d-wide heads", rope.rot, hd);
+        wavefire::log::error("wavefire", "attn_qk_prepare_bf16: a rotary width of %d in %d-wide heads", rope.rot, hd);
         std::exit(1);
     }
     const dim3 grid((unsigned) T, (unsigned) (n_head + n_kv));
@@ -1094,7 +1094,7 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
                     void* stream, const float* u_scale, const float* c_scale, float* pairs, const SelectorRows& sel) {
     if (n <= 0) return;
     if (top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_path: %d candidates of rank %d", top, rank);
+        wavefire::log::error("wavefire", "candidate_path: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
     const cudaStream_t st = (cudaStream_t) stream;
@@ -1118,7 +1118,7 @@ void candidate_path_slots(const float* lp_rows, int stride, int top, const float
                           const SelectorRows& sel, const CandidateDraw* draws) {
     if (n <= 0 || nslots <= 0) return;
     if (top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_path_slots: %d candidates of rank %d", top, rank);
+        wavefire::log::error("wavefire", "candidate_path_slots: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
     candidate_path_kernel<<<nslots, rank, 0, (cudaStream_t) stream>>>(
@@ -1285,7 +1285,7 @@ void candidate_tree(const float* lp_rows, int stride, int top, const float* h, c
                     int rank, const int32_t* anchor, int max_depth, int n_nodes, DraftTree* out, void* stream,
                     const float* u_scale, const float* c_scale) {
     if (n_nodes <= 0 || n_nodes > 32 || top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_tree: invalid n_nodes=%d top=%d rank=%d", n_nodes, top, rank);
+        wavefire::log::error("wavefire", "candidate_tree: invalid n_nodes=%d top=%d rank=%d", n_nodes, top, rank);
         std::exit(1);
     }
     candidate_tree_kernel<<<1, rank, (size_t) rank * sizeof(float), (cudaStream_t) stream>>>(
@@ -1300,4 +1300,4 @@ void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, in
     check("attn_gate");
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

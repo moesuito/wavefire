@@ -1,8 +1,8 @@
 // tests/kernels/flash_next_i8_parity.cpp - HIP int8-row MMVQ and fused SwiGLU-down parity for Flash-Next shapes
 // (K=640 partial-512 step and K=2560, 1..8 columns), plus negative control on the larger tiled path.
-#include "basalt/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
 
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +24,7 @@ double h2f(uint16_t h) {
 }
 
 std::vector<uint8_t> make_i8row_weights(int n_in, int n_out, std::mt19937& rng) {
-    const std::size_t bytes = basalt::kernels::native_mmvq_weight_bytes(kNativeI8Row, n_in, n_out);
+    const std::size_t bytes = wavefire::kernels::native_mmvq_weight_bytes(kNativeI8Row, n_in, n_out);
     std::vector<uint8_t> w(bytes);
     for (std::size_t i = 0; i < (std::size_t) n_out * n_in; ++i) w[i] = (uint8_t) (rng() & 0xff);
     std::normal_distribution<float> sd(0.01f, 0.002f);
@@ -86,8 +86,8 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
     for (auto& v : up) v = nd(rng);
     for (auto& v : x) v = nd(rng);
 
-    const std::size_t qbytes = basalt::kernels::native_q8_1_bytes(n_in, kMaxC);
-    const std::size_t qcol = basalt::kernels::native_q8_1_bytes(n_in, 1);
+    const std::size_t qbytes = wavefire::kernels::native_q8_1_bytes(n_in, kMaxC);
+    const std::size_t qcol = wavefire::kernels::native_q8_1_bytes(n_in, 1);
     void *dw = nullptr, *xq = nullptr;
     float *dx = nullptr, *dg = nullptr, *du = nullptr, *y = nullptr, *y_unfused = nullptr;
     if (cudaMalloc(&dw, w.size()) != cudaSuccess || cudaMalloc(&xq, qbytes) != cudaSuccess ||
@@ -102,7 +102,7 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
     cudaMemcpy(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice);
     cudaDeviceSynchronize();
 
-    basalt::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
+    wavefire::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
     cudaStreamSynchronize(s);
     std::vector<uint8_t> xh(qbytes);
     cudaMemcpy(xh.data(), xq, qbytes, cudaMemcpyDeviceToHost);
@@ -113,7 +113,7 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
         std::vector<float> got((std::size_t) ncols * n_out);
 
         cudaMemsetAsync(y, 0xff, got.size() * 4, s);
-        basalt::kernels::native_i8row_mmvq(dw, xq, y, n_in, n_out, ncols, s);
+        wavefire::kernels::native_i8row_mmvq(dw, xq, y, n_in, n_out, ncols, s);
         cudaStreamSynchronize(s);
         cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
         char lbl[64];
@@ -125,14 +125,14 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
         cudaGetDevice(&dev);
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
         if (n_in % 256 == 0 || ncols <= (major == 12 ? 8 : 3)) {
-            basalt::kernels::Q80Segments seg{};
+            wavefire::kernels::Q80Segments seg{};
             seg.n = 1;
             seg.row0[0] = 0;
             seg.n_out[0] = n_out;
             seg.x[0] = xq;
             seg.y[0] = y;
             cudaMemsetAsync(y, 0xff, got.size() * 4, s);
-            basalt::kernels::native_i8row_mmvq_segments(dw, n_out, seg, n_in, ncols, s);
+            wavefire::kernels::native_i8row_mmvq_segments(dw, n_out, seg, n_in, ncols, s);
             cudaStreamSynchronize(s);
             cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
             std::snprintf(lbl, sizeof(lbl), "q8p_seg    K=%d N=%d C=%d", n_in, n_out, ncols);
@@ -140,12 +140,12 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
         }
 
         // Fused SwiGLU-down vs unfused native_swiglu_quantize_q8_1 + native_i8row_mmvq
-        if (basalt::kernels::native_i8row_swiglu_down_supported(n_in, ncols, dw)) {
+        if (wavefire::kernels::native_i8row_swiglu_down_supported(n_in, ncols, dw)) {
             cudaMemsetAsync(y, 0xff, got.size() * 4, s);
             cudaMemsetAsync(y_unfused, 0xaa, got.size() * 4, s);
-            basalt::kernels::native_i8row_swiglu_down(dg, du, dw, y, n_in, n_out, ncols, s);
-            basalt::kernels::native_swiglu_quantize_q8_1(dg, du, xq, n_in, ncols, s);
-            basalt::kernels::native_i8row_mmvq(dw, xq, y_unfused, n_in, n_out, ncols, s);
+            wavefire::kernels::native_i8row_swiglu_down(dg, du, dw, y, n_in, n_out, ncols, s);
+            wavefire::kernels::native_swiglu_quantize_q8_1(dg, du, xq, n_in, ncols, s);
+            wavefire::kernels::native_i8row_mmvq(dw, xq, y_unfused, n_in, n_out, ncols, s);
             cudaStreamSynchronize(s);
             std::vector<float> unf(got.size());
             cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
@@ -159,7 +159,7 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
             ok = ok && sw_ok;
 
             // Restore xq for remaining iterations
-            basalt::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
+            wavefire::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
             cudaStreamSynchronize(s);
         }
     }
@@ -168,7 +168,7 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
     if (n_in == 640) {
         bool threw = false;
         try {
-            basalt::kernels::native_i8row_mmvq(dw, xq, y, n_in, n_out, 9, s);
+            wavefire::kernels::native_i8row_mmvq(dw, xq, y, n_in, n_out, 9, s);
         } catch (const std::invalid_argument&) {
             threw = true;
         }

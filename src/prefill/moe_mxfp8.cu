@@ -1,15 +1,15 @@
-// src/prefill/moe_mxfp8.cu - see include/basalt/prefill/moe_mxfp8.hpp.
-#include "basalt/prefill/moe_mxfp8.hpp"
+// src/prefill/moe_mxfp8.cu - see include/wavefire/prefill/moe_mxfp8.hpp.
+#include "wavefire/prefill/moe_mxfp8.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/log.hpp"
 
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 
-namespace basalt::prefill::mxfp8 {
+namespace wavefire::prefill::mxfp8 {
 namespace {
 
 __host__ __device__ __forceinline__ size_t scale_off(int64_t rows, int64_t cols) {
@@ -65,7 +65,7 @@ __global__ void quantize_mxfp8_kernel(const void* __restrict__ x, int64_t rows, 
     const int64_t nb = cols / 32;
     if (r >= rows || b >= nb) return;
     const int64_t idx = r * ld + b * 32 + lane;
-    const float v = IsF16 ? basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[idx])
+    const float v = IsF16 ? wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[idx])
                           : reinterpret_cast<const float*>(x)[idx];
     float amax = fabsf(v);
 #pragma unroll
@@ -324,12 +324,12 @@ __global__ __launch_bounds__(128, 4) void moe_mxfp8_run_wmma_kernel(Product p) {
             const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
             if (oc0 < out_cols) {
                 const float v0 = eval_mxfp8_swiglu(acc_g0[i], acc_u0[i], p.gelu, p.gate_softcap, p.up_softcap);
-                if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc0] = basalt::kernels::f16_from_f32(v0);
+                if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc0] = wavefire::kernels::f16_from_f32(v0);
                 else p.dst[dr * p.ld_dst + oc0] = v0;
             }
             if (oc1 < out_cols) {
                 const float v1 = eval_mxfp8_swiglu(acc_g1[i], acc_u1[i], p.gelu, p.gate_softcap, p.up_softcap);
-                if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc1] = basalt::kernels::f16_from_f32(v1);
+                if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc1] = wavefire::kernels::f16_from_f32(v1);
                 else p.dst[dr * p.ld_dst + oc1] = v1;
             }
         }
@@ -380,7 +380,7 @@ __global__ __launch_bounds__(128, 4) void moe_mxfp8_run_wmma_kernel(Product p) {
                     const int64_t oc = n0 + wn * 32 + ni * 16 + l_row;
                     if (oc < out_cols) {
                         const float v = acc[mi][ni][i];
-                        if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = basalt::kernels::f16_from_f32(v);
+                        if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = wavefire::kernels::f16_from_f32(v);
                         else p.dst[dr * p.ld_dst + oc] = v;
                     }
                 }
@@ -602,7 +602,7 @@ __global__ __launch_bounds__(256, 2) void moe_mxfp8_run_wmma_gfx12_kernel(Produc
                     const int32_t row = row_base + lr;
                     const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
                     const float v = eval_mxfp8_swiglu(acc[mi][0][i], acc[mi][1][i], p.gelu, p.gate_softcap, p.up_softcap);
-                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = basalt::kernels::f16_from_f32(v);
+                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = wavefire::kernels::f16_from_f32(v);
                     else p.dst[dr * p.ld_dst + oc] = v;
                 }
             }
@@ -620,12 +620,12 @@ __global__ __launch_bounds__(256, 2) void moe_mxfp8_run_wmma_gfx12_kernel(Produc
                 const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
                 if (oc0 < out_cols) {
                     const float v0 = acc[mi][0][i];
-                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc0] = basalt::kernels::f16_from_f32(v0);
+                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc0] = wavefire::kernels::f16_from_f32(v0);
                     else p.dst[dr * p.ld_dst + oc0] = v0;
                 }
                 if (oc1 < out_cols) {
                     const float v1 = acc[mi][1][i];
-                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc1] = basalt::kernels::f16_from_f32(v1);
+                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc1] = wavefire::kernels::f16_from_f32(v1);
                     else p.dst[dr * p.ld_dst + oc1] = v1;
                 }
             }
@@ -839,7 +839,7 @@ __global__ __launch_bounds__(256, 2) void moe_mxfp8_run_wmma_gfx12_128_kernel(Pr
                     const int32_t row = row_base + lr;
                     const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
                     const float v = eval_mxfp8_swiglu(acc[mi][np * 2 + 0][i], acc[mi][np * 2 + 1][i], p.gelu, p.gate_softcap, p.up_softcap);
-                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = basalt::kernels::f16_from_f32(v);
+                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = wavefire::kernels::f16_from_f32(v);
                     else p.dst[dr * p.ld_dst + oc] = v;
                 }
             }
@@ -858,7 +858,7 @@ __global__ __launch_bounds__(256, 2) void moe_mxfp8_run_wmma_gfx12_128_kernel(Pr
                     const int32_t row = row_base + lr;
                     const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
                     const float v = acc[mi][nj][i];
-                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = basalt::kernels::f16_from_f32(v);
+                    if (p.dst_f16) p.dst_f16[dr * p.ld_dst + oc] = wavefire::kernels::f16_from_f32(v);
                     else p.dst[dr * p.ld_dst + oc] = v;
                 }
             }
@@ -937,4 +937,4 @@ void run(const Product& p, void* stream) {
     }
 }
 
-}  // namespace basalt::prefill::mxfp8
+}  // namespace wavefire::prefill::mxfp8

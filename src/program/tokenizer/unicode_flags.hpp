@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace basalt::program::tokenizer {
+namespace wavefire::program::tokenizer {
 
 enum CptFlag : uint16_t {
     kNumber = 0x0002,       // \p{N}
@@ -97,4 +97,4 @@ inline uint32_t ascii_lower(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32
 /// (undefined = 1), so "flags == 0" means out of range.
 const uint16_t* cpt_flag_table();
 
-}  // namespace basalt::program::tokenizer
+}  // namespace wavefire::program::tokenizer

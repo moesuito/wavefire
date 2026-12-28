@@ -22,9 +22,9 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-#include "basalt/models/qwen4exp/kernels/native_rope.hpp"
-#include "basalt/models/qwen4exp/kernels/mrope.hpp"
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_rope.hpp"
+#include "wavefire/models/qwen4exp/kernels/mrope.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -32,7 +32,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 bool overlaps(const void* a, size_t an, const void* b, size_t bn) {
     auto x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);

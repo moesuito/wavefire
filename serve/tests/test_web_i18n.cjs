@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const webDir = path.join(__dirname, "../web");
 
-// Each locale is its own dictionary file (i18n-<code>.js) in the BASALT_LOCALES shape.
+// Each locale is its own dictionary file (i18n-<code>.js) in the WAVEFIRE_LOCALES shape.
 const codes = fs.readdirSync(webDir)
   .map(f => /^i18n-([a-z]+)\.js$/.exec(f))
   .filter(Boolean)
@@ -18,7 +18,7 @@ const locales = {};
 for (const code of codes) {
   const ctx = { window: {} };
   vm.runInNewContext(fs.readFileSync(path.join(webDir, `i18n-${code}.js`), "utf8"), ctx);
-  Object.assign(locales, ctx.window.BASALT_LOCALES);
+  Object.assign(locales, ctx.window.WAVEFIRE_LOCALES);
 }
 const en = locales.en;
 assert.ok(Object.keys(en.strings).length > 200, `en dictionary too small: ${Object.keys(en.strings).length} keys`);

@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 class MainCardBlas {
 public:
@@ -28,4 +28,4 @@ private:
     void* lt_ = nullptr;   // cublasLtHandle_t on this card
 };
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -2,14 +2,14 @@
 // "Unknown", and the quant rules read the experts' and the dense weights' formats. CPU only.
 //   model_registry_test            the built-in cases
 //   model_registry_test PACK...    prints "<file>: <model> <quant>" for each pack (tools/test_model_registry.py compares with the real packs)
-#include "basalt/core/model_file.hpp"
-#include "basalt/models/builtin.hpp"
-#include "basalt/program/model_registry.hpp"
+#include "wavefire/core/model_file.hpp"
+#include "wavefire/models/builtin.hpp"
+#include "wavefire/program/model_registry.hpp"
 
 #include <cstdio>
 #include <string>
 
-using namespace basalt::program;
+using namespace wavefire::program;
 
 namespace {
 int failures = 0;
@@ -19,10 +19,10 @@ void check(bool ok, const std::string& what, const std::string& got = "") {
     failures |= !ok;
 }
 
-basalt::core::Json parse(const std::string& text) {
-    basalt::core::Json j;
+wavefire::core::Json parse(const std::string& text) {
+    wavefire::core::Json j;
     std::string err;
-    if (!basalt::core::parse_json(text.data(), text.size(), j, err)) std::printf("bad json in the test: %s\n", err.c_str());
+    if (!wavefire::core::parse_json(text.data(), text.size(), j, err)) std::printf("bad json in the test: %s\n", err.c_str());
     return j;
 }
 
@@ -46,9 +46,9 @@ const std::string kNvfp4Layout = "# experts v6: layer gu_type d_type offset blob
 
 int main(int argc, char** argv) {
     if (argc > 1) {
-        basalt::models::register_model_table();
+        wavefire::models::register_model_table();
         for (int i = 1; i < argc; ++i) {
-            basalt::core::ModelFile f;
+            wavefire::core::ModelFile f;
             std::string err;
             if (!f.open(argv[i], err) || !f.load_meta(err)) {
                 std::printf("%s: %s\n", argv[i], err.c_str());
@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
         {"Qwen4-35B-A3B", "qwen4exp", "qwen4exp", 40, 2048, 256, ""},      {"Qwen3.8-Flash-Next", "qwen4exp", "qwen4exp", 48, 2560, 512, ""},
         {"Muse-Glimmer-1.5-30B", "museglimmer", "museglimmer", 52, 6656, -1, ""},
     };
-    basalt::models::register_model_table();
+    wavefire::models::register_model_table();
     size_t n = 0;
     const ModelShape* table = model_shapes(n);
     check(n == sizeof(shapes) / sizeof(shapes[0]), "one test shape per table entry", std::to_string(n));

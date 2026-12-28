@@ -1,5 +1,5 @@
 // src/kernels/cuda/window_gemm.cuh - the decode window products' kernel for NVFP4, BF16 and Q8 matrices (see
-// include/basalt/kernels/window_gemm.hpp; FP8 runs window_gemm_sliced.cuh).  No kernel is instantiated here.
+// include/wavefire/kernels/window_gemm.hpp; FP8 runs window_gemm_sliced.cuh).  No kernel is instantiated here.
 //
 // A work item is RS rows of each of NM matrices (NM 2: a SwiGLU pair, gate rows in the first warps, up rows in the
 // others) over one slice of K; a warp owns 16 MW rows.  The grid is at most one wave of blocks, each taking items
@@ -16,14 +16,14 @@
 // see THIRD_PARTY_LICENSES): weights staged before the PDL wait, dependents started once the weights are read.
 #pragma once
 
-#include "basalt/kernels/narrow_bf16.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/window_gemm.hpp"
+#include "wavefire/kernels/narrow_bf16.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
-namespace basalt::kernels::wgemm::detail {
+namespace wavefire::kernels::wgemm::detail {
 
 struct Args {
     const uint8_t* w[kMaxMatrices];
@@ -70,16 +70,16 @@ template <int F, int P> __device__ __forceinline__ int swz(int r) {
 }
 
 template <int N> __device__ __forceinline__ void cp_async(void* smem, const void* gmem) {
-    if constexpr (N == 16) basalt::gpu::cp_sync_16(smem, gmem);
-    else if constexpr (N == 8) basalt::gpu::cp_sync_8(smem, gmem);
-    else basalt::gpu::cp_sync_4(smem, gmem);
+    if constexpr (N == 16) wavefire::gpu::cp_sync_16(smem, gmem);
+    else if constexpr (N == 8) wavefire::gpu::cp_sync_8(smem, gmem);
+    else wavefire::gpu::cp_sync_4(smem, gmem);
 }
 __device__ __forceinline__ void cp_commit() {}
 template <int N> __device__ __forceinline__ void cp_wait() {}
 
 __device__ __forceinline__ void mma(float (&d)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                     unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
 }
 
 __device__ __forceinline__ int wgemm_wmma_m_row(int i, int lane) {
@@ -327,7 +327,7 @@ __global__ __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW), 1) vo
         const int64_t row0 = (int64_t) (tile - a.tile0[mi]) * RS;
         const int n = chunks_of(item);
         const int64_t k0 = (int64_t) slice * a.cps * CH;
-        basalt::gpu::wmma_v8f32 acc[MW][N16];
+        wavefire::gpu::wmma_v8f32 acc[MW][N16];
 #pragma unroll
         for (int mt = 0; mt < MW; ++mt)
 #pragma unroll
@@ -348,7 +348,7 @@ __global__ __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW), 1) vo
                 auto run_ks16 = [&](int ks16) {
                     const int64_t kk = sub_k + ks16 * 16;
                     // Load activation operands va[n16] (M = col, K = kk..kk+15) directly in native WMMA layout
-                    basalt::gpu::wmma_v8bf16 va[N16];
+                    wavefire::gpu::wmma_v8bf16 va[N16];
 #pragma unroll
                     for (int n16 = 0; n16 < N16; ++n16) {
                         uint4 v0 = live16[n16] ? ld_nc16(xcol16[n16] + kk + lh * 8) : make_uint4(0, 0, 0, 0);
@@ -377,7 +377,7 @@ __global__ __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW), 1) vo
                             const float sc_f = wgemm_e4m3_to_f32(ss[(rl & 31) * C::kScalePiece + (rl >> 5) * 4 + ks16]);
                             wgemm_nvfp4_8_to_bf16x4(w, sc_f, wu);
                         }
-                        basalt::gpu::wmma_v8bf16 vb;
+                        wavefire::gpu::wmma_v8bf16 vb;
                         __builtin_memcpy(&vb, wu, 16);
 #pragma unroll
                         for (int n16 = 0; n16 < N16; ++n16) {
@@ -523,4 +523,4 @@ struct Kernel {
     int threads = 0, smem = 0, rs = 0, ch = 0, nm = 1;
 };
 
-}  // namespace basalt::kernels::wgemm::detail
+}  // namespace wavefire::kernels::wgemm::detail

@@ -8,10 +8,10 @@
 #include <random>
 
 namespace {
-using basalt::models::qwen4exp::serve::Swap;
-using basalt::models::qwen4exp::serve::SwapRankInput;
-using basalt::models::qwen4exp::serve::SwapRanker;
-using basalt::models::qwen4exp::serve::SwapRankSnapshot;
+using wavefire::models::qwen4exp::serve::Swap;
+using wavefire::models::qwen4exp::serve::SwapRankInput;
+using wavefire::models::qwen4exp::serve::SwapRanker;
+using wavefire::models::qwen4exp::serve::SwapRankSnapshot;
 
 constexpr int kLayers = 40, kExperts = 256;   // Qwen4-35B-A3B
 

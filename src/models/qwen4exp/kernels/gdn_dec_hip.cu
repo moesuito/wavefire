@@ -1,13 +1,13 @@
 // src/models/qwen4exp/kernels/gdn_dec_hip.cu - single-CTA-per-value-head fused GDN decode recurrence for HIP.
-#include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/q8_1_fm.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/q8_1_fm.cuh"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 
 namespace {
 
@@ -324,4 +324,4 @@ void dec_gdn_rec_hip(const DecRecArgs& a, int n_tok, void* stream) {
 }
 
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

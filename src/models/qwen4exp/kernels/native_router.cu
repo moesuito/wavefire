@@ -20,10 +20,10 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-#include "basalt/models/qwen4exp/kernels/native_router.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_router.hpp"
+#include "wavefire/kernels/pdl.hpp"
 #include "resident_plan.cuh"
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
@@ -32,7 +32,7 @@
 #include <cuda_fp16.h>
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll

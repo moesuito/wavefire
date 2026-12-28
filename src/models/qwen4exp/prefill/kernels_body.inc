@@ -49,7 +49,7 @@ __device__ float block_sum(float v, float* sh) {
 }
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "prefill %s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "prefill %s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
 
@@ -333,7 +333,7 @@ __global__ void gr_silu_q_kernel(const float* __restrict__ lo, int8_t* __restric
         v[i] = F8 ? y : __uint_as_float((uint32_t) bf(y) << 16);
         amax = fmaxf(amax, fabsf(v[i]));
     }
-    amax = basalt::prefill::i8::warp_amax(amax);
+    amax = wavefire::prefill::i8::warp_amax(amax);
     if constexpr (F8) {
         const float scale = amax > 0.0f ? amax / 448.0f : 0.0f, inv = scale > 0.0f ? 1.0f / scale : 0.0f;
 #pragma unroll
@@ -341,10 +341,10 @@ __global__ void gr_silu_q_kernel(const float* __restrict__ lo, int8_t* __restric
             lq[t * LR + i * 32 + lane] = (int8_t) __nv_cvt_float_to_fp8(v[i] * inv, __NV_SATFINITE, __NV_E4M3);
         if (lane == 0) ls[t] = scale;
     } else {
-        const float inv = basalt::prefill::i8::row_inv(amax);
+        const float inv = wavefire::prefill::i8::row_inv(amax);
 #pragma unroll
-        for (int i = 0; i < PER; ++i) lq[t * LR + i * 32 + lane] = basalt::prefill::i8::code(v[i], inv);
-        if (lane == 0) ls[t] = basalt::prefill::i8::row_scale(amax);
+        for (int i = 0; i < PER; ++i) lq[t * LR + i * 32 + lane] = wavefire::prefill::i8::code(v[i], inv);
+        if (lane == 0) ls[t] = wavefire::prefill::i8::row_scale(amax);
     }
 }
 // The hc read of one half for a token, all HC streams at once (a 256-thread group per stream, 8 adjacent values per
@@ -487,7 +487,7 @@ __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict_
         if (lane == 0) inj[t * HC + wg] = d;
     }
     if (xq == nullptr) return;
-    amax = basalt::prefill::i8::warp_amax(sh_m[lane]);
+    amax = wavefire::prefill::i8::warp_amax(sh_m[lane]);
     if constexpr (F8) {
         const float scale = amax > 0.0f ? amax / 448.0f : 0.0f, inv = scale > 0.0f ? 1.0f / scale : 0.0f;
 #pragma unroll
@@ -508,16 +508,16 @@ __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict_
         if (threadIdx.x == 0) xs[t] = scale;
         return;
     }
-    const float inv = basalt::prefill::i8::row_inv(amax);
+    const float inv = wavefire::prefill::i8::row_inv(amax);
 #pragma unroll
     for (int p = 0; p < HR_P; ++p) {
         const int i = gt + p * 256;
         if (i >= HR_V) continue;
         int8_t* q = xq + t * D + (int64_t) c * N + i * 8;
-        basalt::prefill::i8::codes4(q, v[p][0], v[p][1], v[p][2], v[p][3], inv);
-        basalt::prefill::i8::codes4(q + 4, v[p][4], v[p][5], v[p][6], v[p][7], inv);
+        wavefire::prefill::i8::codes4(q, v[p][0], v[p][1], v[p][2], v[p][3], inv);
+        wavefire::prefill::i8::codes4(q + 4, v[p][4], v[p][5], v[p][6], v[p][7], inv);
     }
-    if (threadIdx.x == 0) xs[t] = basalt::prefill::i8::row_scale(amax);
+    if (threadIdx.x == 0) xs[t] = wavefire::prefill::i8::row_scale(amax);
 }
 __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restrict__ lo16, uint16_t* __restrict__ lo16_lo,
                                int64_t n) {
@@ -867,17 +867,17 @@ template <bool TAB>
 __global__ void rope_kernel(float* __restrict__ x, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
                             float theta_scale, float freq_scale, float corr_low, float corr_high,
                             float ext_factor, float mscale, const int32_t* __restrict__ mtab,
-                            basalt::kernels::RopeTab rt) {
+                            wavefire::kernels::RopeTab rt) {
     const int64_t row = blockIdx.x;             // t * heads + h
     const int pair = threadIdx.x;               // 0..31
     const int64_t t = row / heads, h = row % heads;
     float* p = x + t * ld + h * dim;
     float c, s;
-    if (!(TAB && basalt::kernels::rope_tab_cs(rt, basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
+    if (!(TAB && wavefire::kernels::rope_tab_cs(rt, wavefire::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
                                               s))) {
         const float theta_extrap =
-            (float) basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
-        basalt::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
+            (float) wavefire::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
+        wavefire::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
                                            pair, c, s);
     }
     const float a = p[pair], b = p[pair + 32];
@@ -897,7 +897,7 @@ template <bool TAB, class ST, class DT>
 __global__ void norm_rope_kernel(const ST* src, int64_t s_ld, int64_t s_hs, DT* dst, int64_t d_ld,
                                  int64_t d_hs, const float* __restrict__ w, int64_t heads, float eps, int64_t pos0,
                                  float theta_scale, float freq_scale, float corr_low, float corr_high, float ext_factor,
-                                 float mscale, const int32_t* __restrict__ mtab, basalt::kernels::RopeTab rt, int cols,
+                                 float mscale, const int32_t* __restrict__ mtab, wavefire::kernels::RopeTab rt, int cols,
                                  unsigned rows) {
     // Each warp keeps one head in registers (4 heads/block, zero shared memory).
     // Reduce each group of 32 columns, then combine the eight partials in the same XOR order.
@@ -926,11 +926,11 @@ __global__ void norm_rope_kernel(const ST* src, int64_t s_ld, int64_t s_hs, DT* 
     }
     const int pair = c;
     float cs, sn;
-    if (!(TAB && basalt::kernels::rope_tab_cs(rt, basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, cs,
+    if (!(TAB && wavefire::kernels::rope_tab_cs(rt, wavefire::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, cs,
                                               sn))) {
         const float theta_extrap =
-            (float) basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
-        basalt::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
+            (float) wavefire::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
+        wavefire::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
                                            pair, cs, sn);
     }
     st_el(o + c, v[0] * cs - v[1] * sn);
@@ -952,7 +952,7 @@ template <class KT>
 __global__ void kv_append_kernel(const KT* __restrict__ K, const KT* __restrict__ V, int64_t pos0,
                                  const int32_t* __restrict__ table, int64_t page_size, uint16_t* k_pool,
                                  uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-                                 basalt::kernels::KvHostPools host, basalt::kernels::KvHostPools stage) {
+                                 wavefire::kernels::KvHostPools host, wavefire::kernels::KvHostPools stage) {
     const int64_t t = blockIdx.x;
     const int kvh = blockIdx.y, g = blockIdx.z >> 1;
     const bool is_v = (blockIdx.z & 1) != 0;
@@ -963,14 +963,14 @@ __global__ void kv_append_kernel(const KT* __restrict__ K, const KT* __restrict_
     const int64_t row = (page * 2 + kvh) * page_size + pos % page_size;
     const int64_t row_id = ((pos / page_size) * 2 + kvh) * page_size + pos % page_size;
     if (k_pool != nullptr) {
-        const uint16_t h = hf(basalt::kernels::q8_1_finite(x));   // past fp16's max it would store inf
+        const uint16_t h = hf(wavefire::kernels::q8_1_finite(x));   // past fp16's max it would store inf
         if (page >= 0) (is_v ? v_pool : k_pool)[row * 256 + d] = h;
         if (host.k_pool != nullptr) (is_v ? host.v_pool : host.k_pool)[row_id * 256 + d] = h;
         if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * 256 + d] = h;
         return;
     }
     // as kv_q8's append: the value held to the finite half range, so no stored scale or dequantized value is inf
-    const float xq = basalt::kernels::q8_1_finite(x);
+    const float xq = wavefire::kernels::q8_1_finite(x);
     float a = fabsf(xq);
     for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
     __shared__ float wm[2];
@@ -978,7 +978,7 @@ __global__ void kv_append_kernel(const KT* __restrict__ K, const KT* __restrict_
     __syncthreads();
     const float amax = fmaxf(wm[0], wm[1]);
     // the shared finite-scale quantization, as kv_q8's append
-    const basalt::kernels::q8_group gs = basalt::kernels::q8_group_quant(amax);
+    const wavefire::kernels::q8_group gs = wavefire::kernels::q8_group_quant(amax);
     int q = 0;
     if (gs.sf > 0.0f) { q = __float2int_rn(xq / gs.sf); q = q < -gs.qcap ? -gs.qcap : (q > gs.qcap ? gs.qcap : q); }
     if (page >= 0) {
@@ -1016,21 +1016,21 @@ __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict
 template <class KT>
 void kv_append_t(const KT* K, const KT* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
+               void* stream, const wavefire::kernels::KvHostPools* host, const wavefire::kernels::KvHostPools* stage) {
     if (T <= 0) return;
     kv_append_kernel<KT><<<dim3((unsigned) T, 2, 8), 64, 0, (cudaStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
-        host ? *host : basalt::kernels::KvHostPools{}, stage ? *stage : basalt::kernels::KvHostPools{});
+        host ? *host : wavefire::kernels::KvHostPools{}, stage ? *stage : wavefire::kernels::KvHostPools{});
     check("kv_append");
 }
 void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
+               void* stream, const wavefire::kernels::KvHostPools* host, const wavefire::kernels::KvHostPools* stage) {
     kv_append_t(K, V, T, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale, stream, host, stage);
 }
 void kv_append(const uint16_t* K, const uint16_t* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
+               void* stream, const wavefire::kernels::KvHostPools* host, const wavefire::kernels::KvHostPools* stage) {
     kv_append_t(K, V, T, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale, stream, host, stage);
 }
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
@@ -1177,7 +1177,7 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
     // the warp kernels for 512 or 256 experts and 10 or 8 picks; any other count takes the generic top-k kernel
     const bool warp = k == 10 ? route_k<10>(logits, ids, weights, T, n_expert, stream, norm)
                     : k == 8 ? route_k<8>(logits, ids, weights, T, n_expert, stream, norm) : false;
-    if (!warp) basalt::kernels::router_top10(logits, (int) T, (int) n_expert, (int) k, ids, weights, stream, norm);
+    if (!warp) wavefire::kernels::router_top10(logits, (int) T, (int) n_expert, (int) k, ids, weights, stream, norm);
     check("route");
 }
 __global__ void route_count_kernel(const int32_t* __restrict__ ids, int64_t n, uint32_t* __restrict__ hist, int n_expert) {
@@ -1284,7 +1284,7 @@ void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, cons
     switch (k) {
         case 10: moe_combine16_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
         case 8: moe_combine16_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
-        default: basalt::log::error("basalt", "moe_combine16: %lld picks", (long long) k); std::exit(1);
+        default: wavefire::log::error("wavefire", "moe_combine16: %lld picks", (long long) k); std::exit(1);
     }
     check("moe_combine16");
 }
@@ -1294,60 +1294,60 @@ void rms_rows(float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, 
     check("rms_rows");
 }
 void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
-          const basalt::kernels::RopeScaling& scaling, void* stream) {
+          const wavefire::kernels::RopeScaling& scaling, void* stream) {
     // The engine validates the resolved config at startup with the same rule (src/models/qwen4exp/load/model.cpp), so this only
     // fires for a caller that bypassed it; the prompt path has no error return here, so it stops the process.
-    if (const char* why = basalt::kernels::rope_scaling_invalid(scaling)) {
-        basalt::log::error("basalt", "prefill rope: invalid rope scaling: %s", why);
+    if (const char* why = wavefire::kernels::rope_scaling_invalid(scaling)) {
+        wavefire::log::error("wavefire", "prefill rope: invalid rope scaling: %s", why);
         std::exit(1);
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
-    const basalt::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
-    const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
+    const wavefire::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
+    const wavefire::kernels::RopeTab rt = wavefire::kernels::rope_table_for(scaling);
     if (rt.cos != nullptr)
         rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
-            basalt::kernels::mrope_table(), rt);
+            wavefire::kernels::mrope_table(), rt);
     else
         rope_kernel<false><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
-            basalt::kernels::mrope_table(), rt);
+            wavefire::kernels::mrope_table(), rt);
     check("rope");
 }
 template <class ST, class DT>
 void norm_rope_t(const ST* src, int64_t s_ld, int64_t s_hs, DT* dst, int64_t d_ld, int64_t d_hs, const float* w,
-               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const basalt::kernels::RopeScaling& scaling,
+               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const wavefire::kernels::RopeScaling& scaling,
                void* stream) {
     if (T <= 0) return;
-    if (const char* why = basalt::kernels::rope_scaling_invalid(scaling)) {
-        basalt::log::error("basalt", "prefill rope: invalid rope scaling: %s", why);
+    if (const char* why = wavefire::kernels::rope_scaling_invalid(scaling)) {
+        wavefire::log::error("wavefire", "prefill rope: invalid rope scaling: %s", why);
         std::exit(1);
     }
     if (dim < 64 || dim > 256 || dim % 32 != 0) {
-        basalt::log::error("basalt", "norm_rope: head width %lld", (long long) dim);
+        wavefire::log::error("wavefire", "norm_rope: head width %lld", (long long) dim);
         std::exit(1);
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
-    const basalt::kernels::RopeKernelArgs k = scaling.kernel_args(64);
-    const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
+    const wavefire::kernels::RopeKernelArgs k = scaling.kernel_args(64);
+    const wavefire::kernels::RopeTab rt = wavefire::kernels::rope_table_for(scaling);
     const unsigned rows = (unsigned) (T * heads);
     if (rt.cos != nullptr)
         norm_rope_kernel<true, ST, DT><<<1 + (rows - 1) / 4, 128, 0, (cudaStream_t) stream>>>(
             src, s_ld, s_hs, dst, d_ld, d_hs, w, heads, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
-            k.ext_factor, k.attn_factor, basalt::kernels::mrope_table(), rt, (int) dim, rows);
+            k.ext_factor, k.attn_factor, wavefire::kernels::mrope_table(), rt, (int) dim, rows);
     else
         norm_rope_kernel<false, ST, DT><<<1 + (rows - 1) / 4, 128, 0, (cudaStream_t) stream>>>(
             src, s_ld, s_hs, dst, d_ld, d_hs, w, heads, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
-            k.ext_factor, k.attn_factor, basalt::kernels::mrope_table(), rt, (int) dim, rows);
+            k.ext_factor, k.attn_factor, wavefire::kernels::mrope_table(), rt, (int) dim, rows);
     check("norm_rope");
 }
 void norm_rope(const float* src, int64_t s_ld, int64_t s_hs, float* dst, int64_t d_ld, int64_t d_hs, const float* w,
-               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const basalt::kernels::RopeScaling& scaling,
+               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const wavefire::kernels::RopeScaling& scaling,
                void* stream) {
     norm_rope_t(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream);
 }
 void norm_rope(const uint16_t* src, int64_t s_ld, int64_t s_hs, uint16_t* dst, int64_t d_ld, int64_t d_hs, const float* w,
-               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const basalt::kernels::RopeScaling& scaling,
+               int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const wavefire::kernels::RopeScaling& scaling,
                void* stream) {
     norm_rope_t(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream);
 }

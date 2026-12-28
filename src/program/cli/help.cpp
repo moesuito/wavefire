@@ -1,21 +1,21 @@
 #include "help.hpp"
 
-#include "basalt/log.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/program/options.hpp"
 
-namespace basalt::program::cli {
+namespace wavefire::program::cli {
 
 void usage() {
-    basalt::log::raw("basalt serve --config FILE [--python PY] [server args...]\n"
-                 "basalt serve MODEL.caldera [--python PY] [server args...]\n"
+    wavefire::log::raw("wavefire serve --config FILE [--python PY] [server args...]\n"
+                 "wavefire serve MODEL.caldera [--python PY] [server args...]\n"
                  "    runs the Python server (serve/) over this binary: the server reads its options and the engine flags\n"
                  "    from the config file and the command line (the model is the config's or MODEL.caldera / MODEL.basalt, which stands\n"
                  "    for --model); --python defaults to .venv/bin/python in the source tree, else python3 (on Windows\n"
                  "    .venv/Scripts/python.exe, else python); the other arguments go to the server.  It runs in the source\n"
                  "    tree; --model and --config paths are made absolute.\n"
-                 "basalt --version\n"
+                 "wavefire --version\n"
                  "    prints the engine version\n"
-                 "basalt generate --model FILE.caldera --tokens \"1,2,3\" [options]\n"
+                 "wavefire generate --model FILE.caldera --tokens \"1,2,3\" [options]\n"
                  "\n"
                  "  --model FILE         the .caldera (or .basalt) model file (required): the dense weights, experts, source tensors\n"
                  "                       (embedding, PLE table, native projections, head), draft layer and 8-bit\n"
@@ -91,7 +91,7 @@ void usage() {
                  "  --vision             --serve takes images and videos, encoded in this process (it reads the model\n"
                  "                       file's vision/mmproj in place): ENC and ENCV requests borrow expert-cache slots\n"
                  "                       for the encoder and give them back refilled\n"
-                 "  --vision-external    --serve takes images whose embeddings come from basalt-vision --model FILE\n"
+                 "  --vision-external    --serve takes images whose embeddings come from wavefire-vision --model FILE\n"
                  "                       (GENI requests)\n"
                  "  --no-prompt-skip     a model that stops far prompt rows short runs them through every layer: slower\n"
                  "                       reads, the same math from the last prompt token on, another batch shape's rounding\n"
@@ -197,7 +197,7 @@ void usage() {
                  "                       all: no per-slot limit; at most 1000 lines an hour (serve path)\n"
                  "  --trace-ring SECONDS flight recorder: the last SECONDS (at most 60) of trace events,\n"
                  "                       dumped to a file on request (serve path)\n"
-                 "  --trace-dir DIR      where the trace dumps go (default: basalt-traces, serve path)\n"
+                 "  --trace-dir DIR      where the trace dumps go (default: wavefire-traces, serve path)\n"
                  "  --trace-gap-ms MS    a decode gap of MS ms or more dumps the flight recorder too, at\n"
                  "                       most once a minute (serve path)\n"
                  "  --decode-timing      decode windows, host phases and adaptive swap bytes (serve path)\n"
@@ -272,7 +272,7 @@ void usage() {
                  "  --resident-budget-gib N  the resident mode with at most N GiB of experts in RAM (hottest first;\n"
                  "                       auto when not set: what fits);\n"
                  "                       a budget that would leave less than the RAM floor free is refused, naming\n"
-                 "                       the largest safe value.\n", (long long) basalt::program::kDefaultContext);
+                 "                       the largest safe value.\n", (long long) wavefire::program::kDefaultContext);
 }
 
-}  // namespace basalt::program::cli
+}  // namespace wavefire::program::cli

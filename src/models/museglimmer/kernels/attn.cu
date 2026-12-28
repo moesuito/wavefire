@@ -1,15 +1,15 @@
 // src/models/museglimmer/kernels/attn.cu - the attention's preparation, the rotary tables and the decode attention's merge
-// with the output gate (basalt/models/museglimmer/kernels.hpp; the chunks in attn_mma.cu).
+// with the output gate (wavefire/models/museglimmer/kernels.hpp; the chunks in attn_mma.cu).
 //
 // A warp holds one head row of 128: lane L the dims [4L, 4L + 4), so dim i and its rotary partner i + 64 sit in lanes L and
 // L + 16. A rotation's cos and sin come from the rotary tables (RopeTab).
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include "attn_split.cuh"
 #include "kv_fp4.cuh"
 #include "stq_pair_common.cuh"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -19,10 +19,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 constexpr int D = kHeadDim / 32;   // dims a lane holds
 
@@ -310,4 +310,4 @@ void attn_decode(const Attn& a, int rows, void* stream) {
     check("attn_merge");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

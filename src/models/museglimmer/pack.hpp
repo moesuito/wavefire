@@ -2,15 +2,15 @@
 // and the tensor table (tools/convert/checkpoint_museglimmer.py writes it).
 #pragma once
 
-#include "basalt/core/model_file.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/core/model_file.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 /// The DFlash 2 drafter's shape (meta.gguf_kv museglimmer.dflash.*, checkpoint_museglimmer_drafter.py); layers 0: the pack
 /// has none.
@@ -94,4 +94,4 @@ inline uint64_t stq_pair_blob_bytes(int64_t rows, int64_t K, int n) {
 /// engine does not run.
 bool open_pack(const std::string& path, Pack& p, std::string& err);
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

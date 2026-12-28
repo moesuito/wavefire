@@ -1,20 +1,20 @@
-// src/kernels/cuda/gqa_attn.cu - see include/basalt/kernels/gqa_attn.hpp.
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/kv_cells.cuh"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "basalt/kernels/pdl.hpp"
+// src/kernels/cuda/gqa_attn.cu - see include/wavefire/kernels/gqa_attn.hpp.
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/kv_cells.cuh"
+#include "wavefire/kernels/kv_fp4.cuh"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <type_traits>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int GMAX = kGqaMaxGroup;    // query heads per KV head
@@ -26,7 +26,7 @@ constexpr float kNeg = -1e30f;
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -198,16 +198,16 @@ __device__ __forceinline__ void ldsm_x4_t(unsigned& r0, unsigned& r1, unsigned& 
 }
 __device__ __forceinline__ void mma16816(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
 __device__ __forceinline__ void mma161616(float (&c0)[4], float (&c1)[4], unsigned a0, unsigned a1, unsigned a2,
                                           unsigned a3, unsigned b0_0, unsigned b1_0, unsigned b0_1, unsigned b1_1) {
-    basalt::gpu::mma_m16n16k16_f32_f16(c0[0], c0[1], c0[2], c0[3], c1[0], c1[1], c1[2], c1[3], a0, a1, a2, a3,
+    wavefire::gpu::mma_m16n16k16_f32_f16(c0[0], c0[1], c0[2], c0[3], c1[0], c1[1], c1[2], c1[3], a0, a1, a2, a3,
                                         b0_0, b1_0, b0_1, b1_1);
 }
 __device__ __forceinline__ void mma16816_h(unsigned (&c)[2], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                            unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f16_f16(c[0], c[1], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f16_f16(c[0], c[1], a0, a1, a2, a3, b0, b1);
 }
 __device__ __forceinline__ void ldsm_x2_t(unsigned& r0, unsigned& r1, const void* p) {
     const int lane = static_cast<int>(__lane_id());
@@ -840,10 +840,10 @@ __device__ __forceinline__ unsigned pack_h2(float lo, float hi) {
     return *reinterpret_cast<const unsigned*>(&h);
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
-    basalt::gpu::cp_sync_masked_16(dst, src, ok ? 16 : 0);
+    wavefire::gpu::cp_sync_masked_16(dst, src, ok ? 16 : 0);
 }
 __device__ __forceinline__ void cp8(void* dst, const void* src, bool ok) {
-    basalt::gpu::cp_sync_masked_8(dst, src, ok ? 8 : 0);
+    wavefire::gpu::cp_sync_masked_8(dst, src, ok ? 8 : 0);
 }
 __device__ __forceinline__ float h2f(uint16_t u) { return __half2float(__ushort_as_half(u)); }
 __device__ __forceinline__ float ex2(float x) { return exp2f(x); }
@@ -1024,7 +1024,7 @@ __global__ void __launch_bounds__(PNW * 32) prompt_f16_kernel(const float* __res
 
 // ---------------------------------------------------------------- prompt, int8 cache
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.  The structure follows
-// Infernix's fast int8 prompt kernel (src/ops/softmax_attention/dense/causal_cache/int8/fast_tiled_mma.cuh); Basalt's
+// Infernix's fast int8 prompt kernel (src/ops/softmax_attention/dense/causal_cache/int8/fast_tiled_mma.cuh); Wavefire's
 // cache is unrotated and unpaged, so the queries are rounded to int8 per 64 dims directly and a key tile is gathered
 // cell by cell.
 //
@@ -1523,7 +1523,7 @@ int opt_in_device() {
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
-        basalt::log::error("basalt", "gqa_prompt_attn: device %d out of range", dev);
+        wavefire::log::error("wavefire", "gqa_prompt_attn: device %d out of range", dev);
         std::exit(1);
     }
     return dev;
@@ -1537,7 +1537,7 @@ void launch_prompt_i8(const IO* q, int n_head, int n_kv, int pos0, int T, IO* ou
     if (!raised[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(prompt_i8_kernel<W, Split, IO>, cudaFuncAttributeMaxDynamicSharedMemorySize, i8_smem<W>()) !=
             cudaSuccess) {
-            basalt::log::error("basalt", "gqa_prompt_attn: shared-memory opt-in failed");
+            wavefire::log::error("wavefire", "gqa_prompt_attn: shared-memory opt-in failed");
             std::exit(1);
         }
         raised[dev].store(true, std::memory_order_release);
@@ -1559,7 +1559,7 @@ void launch_prompt_k8v5(const IO* q, KvInt8 q8, int n_head, int n_kv, int64_t po
     if (!raised[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(prompt_k8v5_kernel<IO>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                  (int) sizeof(PromptSmem16)) != cudaSuccess) {
-            basalt::log::error("basalt", "gqa_prompt_attn: shared-memory opt-in failed");
+            wavefire::log::error("wavefire", "gqa_prompt_attn: shared-memory opt-in failed");
             std::exit(1);
         }
         raised[dev].store(true, std::memory_order_release);
@@ -1709,7 +1709,7 @@ void gqa_decode_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
                      const int32_t* pos_dev, KvInt8 q8, const float* gate_q, uint16_t* gated16, KvFar far_kv,
                      const uint32_t* tree_mask) {
     if (T < 1 || T > kGqaMaxWindow || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX || pos0 + T > max_cells) {
-        basalt::log::error("basalt", "gqa_decode_attn: invalid arguments");
+        wavefire::log::error("wavefire", "gqa_decode_attn: invalid arguments");
         std::exit(1);
     }
     Range r;
@@ -1725,7 +1725,7 @@ void gqa_decode_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
 void gqa_decode_attn_segs(const float* q, int n_head, int n_kv, const GqaSeg* segs, int n_seg, float* scratch,
                           int64_t max_cells, float* out, void* stream, const float* gate_q, uint16_t* gated16) {
     if (n_seg < 1 || n_seg > kMaxSegs || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX) {
-        basalt::log::error("basalt", "gqa_decode_attn_segs: invalid arguments");
+        wavefire::log::error("wavefire", "gqa_decode_attn_segs: invalid arguments");
         std::exit(1);
     }
     DecSegs d;
@@ -1733,7 +1733,7 @@ void gqa_decode_attn_segs(const float* q, int n_head, int n_kv, const GqaSeg* se
     for (int k = 0; k < n_seg; ++k) {
         const GqaSeg& g = segs[k];
         if (g.T < 1 || g.pos0 + g.T > max_cells || d.row0[k] + g.T > kGqaMaxWindow) {
-            basalt::log::error("basalt", "gqa_decode_attn_segs: invalid segment");
+            wavefire::log::error("wavefire", "gqa_decode_attn_segs: invalid segment");
             std::exit(1);
         }
         d.row0[k + 1] = d.row0[k] + g.T;
@@ -1770,7 +1770,7 @@ void gqa_decode_attn_segs_dev(const float* q, int n_head, int n_kv, int rows, in
                               float* out, void* stream, const float* gate_q, uint16_t* gated16, int ntl) {
     if (rows < 1 || rows > kGqaMaxWindow || total_tiles < 1 || !meta || !kv || kv_stride < 1 || n_kv < 1 ||
         n_head % n_kv || n_head / n_kv > GMAX || max_cells < 1 || (ntl != 1 && ntl != 2)) {
-        basalt::log::error("basalt", "gqa_decode_attn_segs_dev: invalid arguments");
+        wavefire::log::error("wavefire", "gqa_decode_attn_segs_dev: invalid arguments");
         std::exit(1);
     }
     const int n_chunks = (int) ((max_cells + CHUNK - 1) / CHUNK);
@@ -1785,7 +1785,7 @@ void gqa_decode_attn_segs_dev(const float* q, int n_head, int n_kv, int rows, in
                         : i8       ? ensure_decode_dyn_smem<256, true, false, DevDecSegs>(smem2)
                                    : ensure_decode_dyn_smem<256, false, false, DevDecSegs>(smem2);
         if (!ok) {
-            basalt::log::error("basalt", "gqa_decode_attn_segs_dev: NTL=2 dynamic shared-memory opt-in failed");
+            wavefire::log::error("wavefire", "gqa_decode_attn_segs_dev: NTL=2 dynamic shared-memory opt-in failed");
             std::exit(1);
         }
     }
@@ -1814,7 +1814,7 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
     if (T < 1 || T > kGqaMaxWindow || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX || window <= 0 ||
         (head_dim != 128 && head_dim != 256) || pos0 < 0 || cap <= 0 || hi < pos0 + T || min_pos < 0 || min_pos > pos0 ||
         q8.fp4) {
-        basalt::log::error("basalt", "gqa_window_attn: invalid arguments");
+        wavefire::log::error("wavefire", "gqa_window_attn: invalid arguments");
         std::exit(1);
     }
     Range r;
@@ -1830,7 +1830,7 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
     const int used = (int) ((hi + CHUNK - 1) / CHUNK) - r.base;
     const int n_chunks = (int) ((scratch_cells + CHUNK - 1) / CHUNK) + 1;
     if (used > n_chunks) {
-        basalt::log::error("basalt", "gqa_window_attn: the window passes its scratch");
+        wavefire::log::error("wavefire", "gqa_window_attn: the window passes its scratch");
         std::exit(1);
     }
     if (head_dim == 128) launch_window<128>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, q8);
@@ -1841,7 +1841,7 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
                           float* scratch, int64_t scratch_cells, float* out, void* stream, bool wide, uint16_t* out16) {
     if (n_seg < 1 || n_seg > kMaxSegs || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX ||
         (head_dim != 128 && head_dim != 256)) {
-        basalt::log::error("basalt", "gqa_window_attn_segs: invalid arguments");
+        wavefire::log::error("wavefire", "gqa_window_attn_segs: invalid arguments");
         std::exit(1);
     }
     const int n_chunks = (int) ((scratch_cells + CHUNK - 1) / CHUNK) + 1;
@@ -1851,7 +1851,7 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
         const GqaWindowSeg& g = segs[k];
         if (g.T < 1 || g.window <= 0 || g.pos0 < 0 || g.cap <= 0 || g.hi < g.pos0 + g.T || g.min_pos < 0 ||
             g.min_pos > g.pos0 || g.q8.fp4 || (g.q8.k != nullptr) != (segs[0].q8.k != nullptr)) {
-            basalt::log::error("basalt", "gqa_window_attn_segs: invalid segment");
+            wavefire::log::error("wavefire", "gqa_window_attn_segs: invalid segment");
             std::exit(1);
         }
         d.row0[k + 1] = d.row0[k] + g.T;
@@ -1872,7 +1872,7 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
         r.base = (int) (lo / CHUNK);
         const int used = g.pos_dev ? n_chunks : (int) ((g.hi + CHUNK - 1) / CHUNK) - r.base;
         if (used > n_chunks) {
-            basalt::log::error("basalt", "gqa_window_attn_segs: the window passes its scratch");
+            wavefire::log::error("wavefire", "gqa_window_attn_segs: the window passes its scratch");
             std::exit(1);
         }
     }
@@ -1899,7 +1899,7 @@ void gqa_prompt_attn_bf16(const uint16_t* q, int n_head, int n_kv, int64_t pos0,
                           KvInt8 q8, float* split_scratch, size_t split_floats, KvFar far_kv) {
     if (T <= 0) return;
     if (!q8.k || q8.fp4 || n_kv < 1 || n_head % n_kv || pos0 + T > INT32_MAX) {
-        basalt::log::error("basalt", "gqa_prompt_attn_bf16: an int8 cache and a supported head layout");
+        wavefire::log::error("wavefire", "gqa_prompt_attn_bf16: an int8 cache and a supported head layout");
         std::exit(1);
     }
     const cudaStream_t st = (cudaStream_t) stream;
@@ -1921,7 +1921,7 @@ void gqa_prompt_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
                      KvFar far_kv) {
     if (T <= 0) return;
     if (n_kv < 1 || n_head % n_kv || (!q8.k && PROWS % (n_head / n_kv)) || pos0 + T > INT32_MAX || q8.fp4) {
-        basalt::log::error("basalt", "gqa_prompt_attn: unsupported head layout or cell count (an NVFP4 cache: kv4_to_int8 first)");
+        wavefire::log::error("wavefire", "gqa_prompt_attn: unsupported head layout or cell count (an NVFP4 cache: kv4_to_int8 first)");
         std::exit(1);
     }
     const cudaStream_t st = (cudaStream_t) stream;
@@ -1938,7 +1938,7 @@ void gqa_prompt_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
         if (!raised[dev].load(std::memory_order_acquire)) {
             if (cudaFuncSetAttribute(prompt_f16_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(PromptSmem16)) !=
                 cudaSuccess) {
-                basalt::log::error("basalt", "gqa_prompt_attn: shared-memory opt-in failed");
+                wavefire::log::error("wavefire", "gqa_prompt_attn: shared-memory opt-in failed");
                 std::exit(1);
             }
             raised[dev].store(true, std::memory_order_release);
@@ -1958,4 +1958,4 @@ void kv8_rotate_rows(uint16_t* x, int64_t rows, void* stream) {
     rotate_rows(reinterpret_cast<__nv_bfloat16*>(x), rows, (cudaStream_t) stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

@@ -1,4 +1,4 @@
-// src/models/qwen4exp/prefill/moe_fused_iq.cu - see include/basalt/models/qwen4exp/prefill/moe_fused_iq.hpp (the native prompt experts on
+// src/models/qwen4exp/prefill/moe_fused_iq.cu - see include/wavefire/models/qwen4exp/prefill/moe_fused_iq.hpp (the native prompt experts on
 // the fused int8 kernels of moe_fused.cu).
 //
 // The arithmetic.  An activation block of 32 values is x = d_x * a, a = round(x / d_x) in -127..127, stored in natural
@@ -34,30 +34,30 @@
 //   - hands out items through an atomic counter (items differ in size: their routed rows), and prefetches the next
 //     item's first weights into L2 while the current one runs.
 // Same math as above, rounded in another order: the products agree to the last bits, H's int8 codes almost always.
-#include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused_iq.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
-#include "basalt/ggml/ggml.h"
+#include "wavefire/ggml/ggml.h"
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::prefill::fused {
+namespace wavefire::prefill::fused {
 namespace {
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fused experts (native): %s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "prefill fused experts (native): %s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -136,15 +136,15 @@ __device__ __forceinline__ void pf_l2(const void*) {}
 template <int N> __device__ __forceinline__ void cp_wait() {}
 __device__ __forceinline__ void mma32(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = MAGIC;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ void mma16(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
     d[0] = d[1] = d[2] = d[3] = MAGIC;
-    basalt::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
+    wavefire::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
 }
 __device__ __forceinline__ float dotf(int d) { return __int_as_float(d) - MAGICF; }
 __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
 }
 
 // ---- the load stage: a 32-value sub-block's bytes into registers, then int8 and scales
@@ -961,7 +961,7 @@ template <int WT, bool GU> bool setup_v2(int& occ) {
             cudaSuccess || o < 1)
         return false;
     occ = std::min(occ, o);
-    basalt::log::info("basalt", "prompt experts, v2 %s kernel (type %d): %d registers, %zu bytes local, %d bytes shared",
+    wavefire::log::info("wavefire", "prompt experts, v2 %s kernel (type %d): %d registers, %zu bytes local, %d bytes shared",
                  GU ? "gate/up" : "down", WT, fa.numRegs, (size_t) fa.localSizeBytes, V2<WT, GU>::SMEM);
     return true;
 }
@@ -1014,7 +1014,7 @@ int v2_occ() {
             d.v2 = 1;
             d.v2_occ = occ;
         } else {
-            basalt::log::warn("basalt", "the v2 fused prompt kernels do not run on this device; the native kernels stay");
+            wavefire::log::warn("wavefire", "the v2 fused prompt kernels do not run on this device; the native kernels stay");
         }
         cudaGetLastError();
     }
@@ -1100,7 +1100,7 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
     }
     const bool mix = g.up_type != g.gu_type;
     if (!d.ok || !(mix ? d.mix_ok && mix_covered(g.gu_type, g.up_type) : gu_covered(g.gu_type)) || !d_covered(g.d_type)) {
-        basalt::log::error("basalt", "prefill fused experts (native): types %d / %d / %d are not covered here", g.gu_type,
+        wavefire::log::error("wavefire", "prefill fused experts (native): types %d / %d / %d are not covered here", g.gu_type,
                            g.up_type, g.d_type);
         std::exit(1);
     }
@@ -1121,7 +1121,7 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
         ck(cudaMemsetAsync(ctr, 0, 2 * sizeof(int), s), "v2 counters");
         static std::atomic<bool> said{false};
         if (!said.exchange(true))
-            basalt::log::info("basalt", "prompt experts on the v2 native kernels");
+            wavefire::log::info("wavefire", "prompt experts on the v2 native kernels");
     }
     if (v2_gu) {
         const unsigned gr = (unsigned) std::min<int64_t>(tiles * V2<T_IQ3_XXS, true>::NFB, (int64_t) d.sms * occ2);
@@ -1156,4 +1156,4 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
     ck(cudaGetLastError(), "experts_native");
 }
 
-}  // namespace basalt::prefill::fused
+}  // namespace wavefire::prefill::fused

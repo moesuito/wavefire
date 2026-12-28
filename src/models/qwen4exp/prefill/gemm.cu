@@ -1,17 +1,17 @@
 #include <vector>
-// src/models/qwen4exp/prefill/gemm.cu - see include/basalt/models/qwen4exp/prefill/gemm.hpp.
-#include "basalt/models/qwen4exp/prefill/gemm.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/kernels/dequant_bf16.hpp"
-#include "basalt/prefill/i8_gemm.hpp"
-#include "basalt/prefill/q8_gemm.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
+// src/models/qwen4exp/prefill/gemm.cu - see include/wavefire/models/qwen4exp/prefill/gemm.hpp.
+#include "wavefire/models/qwen4exp/prefill/gemm.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/kernels/dequant_bf16.hpp"
+#include "wavefire/prefill/i8_gemm.hpp"
+#include "wavefire/prefill/q8_gemm.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
 
-#define BASALT_GPU_INCLUDE_BLAS
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#define WAVEFIRE_GPU_INCLUDE_BLAS
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <algorithm>
 #include <atomic>
@@ -26,26 +26,26 @@
 #include <memory>
 #include <mutex>
 #include <tuple>
-#include "basalt/core/diag.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/log.hpp"
 #include "ple_warm.hpp"
 
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 namespace {
 
 void ck(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS) {
-        basalt::log::error("basalt", "prefill gemm: %s: cuBLAS status %d", what, (int) s);
+        wavefire::log::error("wavefire", "prefill gemm: %s: cuBLAS status %d", what, (int) s);
         std::exit(1);
     }
 }
 
 // A setup call whose failure the engine survives (the handle keeps its defaults), but says so.
 void note(cublasStatus_t s, const char* what) {
-    if (s != CUBLAS_STATUS_SUCCESS) basalt::log::warn("basalt", "prefill gemm: %s: cuBLAS status %d (continuing)", what, (int) s);
+    if (s != CUBLAS_STATUS_SUCCESS) wavefire::log::warn("wavefire", "prefill gemm: %s: cuBLAS status %d (continuing)", what, (int) s);
 }
 
 
@@ -187,7 +187,7 @@ void thin_launch(bool f16, const uint16_t* X, ThinSegs& sg, int64_t T, int64_t K
     else thin_kernel<false><<<grid, 128, TH_SMEM, s>>>(X, sg, (int) T, (int) K, beta);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill gemm: thin product: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "prefill gemm: thin product: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -757,7 +757,7 @@ void hip_lt_gemm(cublasLtHandle_t lt, cudaDataType_t dt, int64_t N, int64_t T, i
                 ck(cublasLtMatmulAlgoGetHeuristic(lt, plan.op, plan.a, plan.b, plan.c, plan.c, pref, 1, &res, &got), what);
                 cublasLtMatmulPreferenceDestroy(pref);
                 if (got == 0 || res.state != CUBLAS_STATUS_SUCCESS) {
-                    basalt::log::error("basalt", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
+                    wavefire::log::error("wavefire", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
                                        what, (long long) N, (long long) T, (long long) K);
                     std::exit(1);
                 }
@@ -780,7 +780,7 @@ void hip_lt_gemm(cublasLtHandle_t lt, cudaDataType_t dt, int64_t N, int64_t T, i
         ck(cublasLtMatmulAlgoGetHeuristic(lt, plan.op, plan.a, plan.b, plan.c, plan.c, pref, 1, &res, &got), what);
         cublasLtMatmulPreferenceDestroy(pref);
         if (got == 0 || res.state != CUBLAS_STATUS_SUCCESS) {
-            basalt::log::error("basalt", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
+            wavefire::log::error("wavefire", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
                                what, (long long) N, (long long) T, (long long) K);
             std::exit(1);
         }
@@ -917,7 +917,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
 void Gemm::i8_multi(const uint16_t* X, int x_type, int64_t T, int64_t K, const I8Out* outs, int n, prefill::i8::Epilogue epi) {
     if (T <= 0 || n <= 0) return;
     if (prefill::i8::plane_bytes(T, K) > i8_act_bytes_) {
-        basalt::log::error("basalt", "prefill i8: %lld x %lld activations past the bound plane", (long long) T, (long long) K);
+        wavefire::log::error("wavefire", "prefill i8: %lld x %lld activations past the bound plane", (long long) T, (long long) K);
         std::exit(1);
     }
     if (X != nullptr)
@@ -941,22 +941,22 @@ void Gemm::i8(const uint16_t* X, int x_type, const void* codes, const void* scal
 }
 
 void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
-    basalt::kernels::Hc8View v;
-    if (basalt::kernels::hc8_view(W, v) && v.owned) {
+    wavefire::kernels::Hc8View v;
+    if (wavefire::kernels::hc8_view(W, v) && v.owned) {
         if (v.rows != N || v.cols != K) {
-            basalt::log::error("basalt", "prefill gemm: an 8-bit copy is %d x %d, the product wants %lld x %lld", v.rows,
+            wavefire::log::error("wavefire", "prefill gemm: an 8-bit copy is %d x %d, the product wants %lld x %lld", v.rows,
                          v.cols, (long long) N, (long long) K);
             std::exit(1);
         }
         if (ldy <= 0) ldy = N;
         const int64_t rows = std::min<int64_t>(N, scratch_elems_ / K);
         if (rows <= 0 || scratch_ == nullptr) {
-            basalt::log::error("basalt", "prefill gemm: no scratch for an 8-bit matrix (K=%lld)", (long long) K);
+            wavefire::log::error("wavefire", "prefill gemm: no scratch for an 8-bit matrix (K=%lld)", (long long) K);
             std::exit(1);
         }
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = std::min<int64_t>(rows, N - r0);
-            basalt::kernels::hc8_dequant_bf16(v, r0, n, scratch_, stream_);
+            wavefire::kernels::hc8_dequant_bf16(v, r0, n, scratch_, stream_);
             bf16(X, scratch_, Y + r0, T, n, K, ldy);
         }
         return;
@@ -967,8 +967,8 @@ void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int
 void Gemm::bf16_multi(const uint16_t* X, const BF16Seg* segs, int n, int64_t T, int64_t K) {
     bool one_launch = n >= 1 && n <= 3;
     for (int i = 0; one_launch && i < n; ++i) {
-        basalt::kernels::Hc8View v;
-        one_launch = !(basalt::kernels::hc8_view(segs[i].W, v) && v.owned) && thin_fits(X, segs[i].W, segs[i].N, K, 0.0f);
+        wavefire::kernels::Hc8View v;
+        one_launch = !(wavefire::kernels::hc8_view(segs[i].W, v) && v.owned) && thin_fits(X, segs[i].W, segs[i].N, K, 0.0f);
     }
     if (!one_launch) {
         for (int i = 0; i < n; ++i) bf16_w(X, segs[i].W, segs[i].Y, T, segs[i].N, K, segs[i].ldy);
@@ -983,16 +983,16 @@ void Gemm::bf16_multi(const uint16_t* X, const BF16Seg* segs, int n, int64_t T, 
     thin_launch(false, X, sg, T, K, 0.0f, (cudaStream_t) stream_);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill gemm: thin products: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "prefill gemm: thin products: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
 const uint16_t* Gemm::bf16_rows(const uint16_t* W, int64_t N, int64_t K) {
-    basalt::kernels::Hc8View v;
-    if (!basalt::kernels::hc8_view(W, v) || !v.owned) return W;
+    wavefire::kernels::Hc8View v;
+    if (!wavefire::kernels::hc8_view(W, v) || !v.owned) return W;
     if (v.rows != N || v.cols != K || scratch_ == nullptr || N * K > scratch_elems_) return nullptr;
-    basalt::kernels::hc8_dequant_bf16(v, 0, N, scratch_, stream_);
+    wavefire::kernels::hc8_dequant_bf16(v, 0, N, scratch_, stream_);
     return scratch_;
 }
 
@@ -1816,21 +1816,21 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     if (N * K > scratch_elems_) {
         // Too large for the scratch at once: in row slices.
         const int64_t rows = scratch_elems_ / K;
-        if (rows <= 0) { basalt::log::error("basalt", "prefill gemm: scratch too small for K=%lld", (long long) K); std::exit(1); }
+        if (rows <= 0) { wavefire::log::error("wavefire", "prefill gemm: scratch too small for K=%lld", (long long) K); std::exit(1); }
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = (N - r0 < rows) ? N - r0 : rows;
-            basalt::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
+            wavefire::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
             f16(X, scratch_, Y + r0, T, n, K, ldy, beta);
         }
         return;
     }
-    basalt::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, scratch_, stream_);
+    wavefire::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, scratch_, stream_);
     f16(X, scratch_, Y, T, N, K, ldy, beta);
 }
 
 void Gemm::q8_act(const uint16_t* X, int64_t T, int64_t K) {
     if (prefill::q8::act_bytes(T, K) > i8_act_bytes_) {
-        basalt::log::error("basalt", "prefill q8: %lld x %lld activations past the bound plane", (long long) T, (long long) K);
+        wavefire::log::error("wavefire", "prefill q8: %lld x %lld activations past the bound plane", (long long) T, (long long) K);
         std::exit(1);
     }
     prefill::q8::quantize_h(X, false, T, K, K, i8_act_, stream_);
@@ -1846,7 +1846,7 @@ int64_t Gemm::q8_rows(int64_t N, int64_t K) const {
     int64_t n = (N / 128) * 128;
     while (n > 0 && !fits(n)) n -= 128;
     if (n <= 0) {
-        basalt::log::error("basalt", "prefill q8: no scratch for the planes of 128 rows of %lld", (long long) K);
+        wavefire::log::error("wavefire", "prefill q8: no scratch for the planes of 128 rows of %lld", (long long) K);
         std::exit(1);
     }
     return n;
@@ -1941,12 +1941,12 @@ void Gemm::native_bf16(const uint16_t* X, int ggml_type, const void* W_blocks, u
     // chunk against them, as many at a time as the FP32 buffer holds
     const int64_t rows = std::min<int64_t>(N, scratch_elems_ / K);
     if (rows <= 0 || scratch_ == nullptr || nat_ == nullptr || nat_elems_ < rows) {
-        basalt::log::error("basalt", "prefill gemm: no buffer for a native product of %lld x %lld", (long long) N, (long long) K);
+        wavefire::log::error("wavefire", "prefill gemm: no buffer for a native product of %lld x %lld", (long long) N, (long long) K);
         std::exit(1);
     }
     for (int64_t r0 = 0; r0 < N; r0 += rows) {
         const int64_t n = std::min<int64_t>(rows, N - r0);
-        basalt::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
+        wavefire::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
         const int64_t tb = nat_elems_ / n;
         for (int64_t t0 = 0; t0 < T; t0 += tb) {
             const int64_t m = std::min<int64_t>(tb, T - t0);
@@ -1965,4 +1965,4 @@ void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* out, int64_
     if (rows > 0) swiglu_pair_f16_kernel<<<blocks_of(rows * width), 256, 0, (cudaStream_t) stream>>>(g, u, out, rows * width);
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

@@ -1,22 +1,22 @@
 // src/models/qwen4exp/decode/dflash2.cpp - see the header.
-#include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "wavefire/models/qwen4exp/decode/dflash2.hpp"
 
-#include "basalt/core/diag.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/logprobs.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/head_topk.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/window_segs.hpp"
-#include "basalt/log.hpp"
-#include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/logprobs.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/head_topk.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/window_segs.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/models/qwen4exp/decode/dflash2_checks.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -25,8 +25,8 @@
 #include <optional>
 #include <vector>
 
-namespace basalt::core {
-namespace wg = basalt::kernels::wgemm;
+namespace wavefire::core {
+namespace wg = wavefire::kernels::wgemm;
 
 namespace {
 
@@ -224,7 +224,7 @@ bool Dflash2Drafter::shortlist_selector(const uint16_t* pred, const uint16_t* su
     pred_ = dp;
     succ_ = ds;
     col_of_ = dc;
-    basalt::log::info("basalt dflash2", "selector rows of %zu listed tokens on the device, the whole codebooks in %.1f MiB of "
+    wavefire::log::info("wavefire dflash2", "selector rows of %zu listed tokens on the device, the whole codebooks in %.1f MiB of "
                       "pinned host memory", n, (double) ((size_t) sel_rows_ * rank * 4) / 1048576.0);
     return true;
 }
@@ -285,7 +285,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     if (shortlist) {
         if (!dflash2_read_list(vocab_, sel_rows_, c_.top_k, listed, err)) return false;
         if (!map_selector_codebooks(pred_data, succ_data, table_bytes)) {
-            basalt::log::warn("basalt dflash2", "selector codebooks could not be mapped; using device tables");
+            wavefire::log::warn("wavefire dflash2", "selector codebooks could not be mapped; using device tables");
             shortlist = false;
         }
     }
@@ -514,7 +514,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     if (!ok) { err = "dflash2: out of device memory for its workspace"; return false; }
     for (int k = 0; k < 2; ++k) {
         const uint64_t bytes = lane_bytes(c_, N, zs[k]) + (lane_[k].ws.partial_floats + lane_[k].ws.tickets_n) * 4;
-        basalt::log::info("basalt dflash2", "lane %d: %d tap rows, %.1f MiB on the device", k, lane_[k].rows,
+        wavefire::log::info("wavefire dflash2", "lane %d: %d tap rows, %.1f MiB on the device", k, lane_[k].rows,
                           (double) bytes / 1048576.0);
     }
     // the block's input rows: the anchor (set per draft), then the mask token
@@ -522,7 +522,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     cudaMemcpy(tok_, tk.data(), (size_t) RB * 4, cudaMemcpyHostToDevice);
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
     kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture
-    df_batch_graph_on_ = basalt::core::exp_flag("df_batch_graph", 1) != 0;
+    df_batch_graph_on_ = wavefire::core::exp_flag("df_batch_graph", 1) != 0;
     return true;
 }
 
@@ -660,7 +660,7 @@ bool Dflash2Drafter::rings_for(int sess, std::string& err) {
         rs[l].v = (uint16_t*) (base + (2 * l + 1) * one);
     }
     if (sess > 0)
-        basalt::log::info("basalt dflash2", "session %d's ring set: %.1f MiB on the device", sess, (double) bytes / 1048576.0);
+        wavefire::log::info("wavefire dflash2", "session %d's ring set: %.1f MiB on the device", sess, (double) bytes / 1048576.0);
     return true;
 }
 
@@ -930,7 +930,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                 launched_graph = true;
             } else {
                 const cudaError_t le = cudaGetLastError();
-                basalt::log::warn("basalt dflash2", "solo draft graph launch failed (%s); falling back to eager",
+                wavefire::log::warn("wavefire dflash2", "solo draft graph launch failed (%s); falling back to eager",
                                   cudaGetErrorString(le));
                 cudaGraphExecDestroy(bg->exec);
                 bg->exec = nullptr;
@@ -940,8 +940,8 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
         } else if (bg != nullptr && !bg->tried) {
             bg->tried = true;
             size_t vfree = 0, vtot = 0;
-            const int64_t min_mb = (int64_t) basalt::core::exp_flag("df_graph_min_mb", 450);
-            const bool vram_ok = basalt::core::gpu_mem_info(&vfree, &vtot) == cudaSuccess &&
+            const int64_t min_mb = (int64_t) wavefire::core::exp_flag("df_graph_min_mb", 450);
+            const bool vram_ok = wavefire::core::gpu_mem_info(&vfree, &vtot) == cudaSuccess &&
                                  (min_mb <= 0 || vfree >= (size_t) min_mb * 1048576ull);
             if (!vram_ok) {
                 (void) cudaGetLastError();
@@ -963,7 +963,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                         cudaGraphUpload(exec, s) == cudaSuccess &&
                         cudaStreamSynchronize(s) == cudaSuccess) {
                         bg->exec = exec;
-                        basalt::log::info("basalt dflash2", "captured solo draft graph (sess=%d, %zu nodes, %ld PDL)",
+                        wavefire::log::info("wavefire dflash2", "captured solo draft graph (sess=%d, %zu nodes, %ld PDL)",
                                           sess, nnodes, pdl_n);
                         if (cudaGraphLaunch(exec, s) == cudaSuccess) launched_graph = true;
                     } else {
@@ -1183,7 +1183,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 launched_graph = true;
             } else {
                 const cudaError_t le = cudaGetLastError();
-                basalt::log::warn("basalt dflash2", "batch draft graph launch failed (%s); falling back to eager",
+                wavefire::log::warn("wavefire dflash2", "batch draft graph launch failed (%s); falling back to eager",
                                   cudaGetErrorString(le));
                 cudaGraphExecDestroy(bg->exec);
                 bg->exec = nullptr;
@@ -1193,8 +1193,8 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
         } else if (bg != nullptr && !bg->tried) {
             bg->tried = true;
             size_t vfree = 0, vtot = 0;
-            const int64_t min_mb = (int64_t) basalt::core::exp_flag("df_graph_min_mb", 450);
-            const bool vram_ok = basalt::core::gpu_mem_info(&vfree, &vtot) == cudaSuccess &&
+            const int64_t min_mb = (int64_t) wavefire::core::exp_flag("df_graph_min_mb", 450);
+            const bool vram_ok = wavefire::core::gpu_mem_info(&vfree, &vtot) == cudaSuccess &&
                                  (min_mb <= 0 || vfree >= (size_t) min_mb * 1048576ull);
             if (!vram_ok) {
                 (void) cudaGetLastError();
@@ -1216,7 +1216,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                         cudaGraphUpload(exec, s) == cudaSuccess &&
                         cudaStreamSynchronize(s) == cudaSuccess) {
                         bg->exec = exec;
-                        basalt::log::info("basalt dflash2", "captured batch draft graph (count=%d, %zu nodes, %ld PDL)",
+                        wavefire::log::info("wavefire dflash2", "captured batch draft graph (count=%d, %zu nodes, %ld PDL)",
                                           count, nnodes, pdl_n);
                         if (cudaGraphLaunch(exec, s) == cudaSuccess) launched_graph = true;
                     } else {
@@ -1279,4 +1279,4 @@ int Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
     return n;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

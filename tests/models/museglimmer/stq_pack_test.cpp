@@ -1,7 +1,7 @@
 // tests/models/museglimmer/stq_pack_test.cpp - CPU-only loader checks for dense STQ_PAIR1 packs:
 // open_pack accepts the stq section + stq.layout + meta.stq, validates type ids 192..212, rate_n,
 // geometry and blob bytes, and rejects malformed STQ entries. Needs a pack (argument or
-// BASALT_MUSEGLIMMER_STQ_PACK); exits 77 without one.
+// WAVEFIRE_MUSEGLIMMER_STQ_PACK); exits 77 without one.
 #include "models/museglimmer/pack.hpp"
 
 #include <cstdio>
@@ -9,8 +9,8 @@
 #include <cstring>
 #include <string>
 
-using namespace basalt;
-namespace mg = basalt::models::museglimmer;
+using namespace wavefire;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 int g_failures = 0;
@@ -23,10 +23,10 @@ void check(bool ok, const char* what) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_STQ_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_STQ_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     if (pack.empty()) {
-        std::printf("skip: no STQ pack (argument or BASALT_MUSEGLIMMER_STQ_PACK)\n");
+        std::printf("skip: no STQ pack (argument or WAVEFIRE_MUSEGLIMMER_STQ_PACK)\n");
         return 77;
     }
     mg::Pack p;

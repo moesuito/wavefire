@@ -5,12 +5,12 @@
 // authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #pragma once
 
-#include "basalt/ggml/ggml.h"
-#include "basalt/log.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <algorithm>
 #include <cassert>
@@ -23,7 +23,7 @@
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
 
 #define WARP_SIZE 32
@@ -33,7 +33,7 @@
 #define GGML_UNUSED(x) (void) (x)
 #define GGML_UNUSED_VARS(...) do { (void) sizeof((__VA_ARGS__, 0)); } while (0)
 #define GGML_PAD(x, n) (((x) + (n) - 1) & ~((n) - 1))
-#define GGML_ABORT(...) do { basalt::log::error("basalt", __VA_ARGS__); std::abort(); } while (0)
+#define GGML_ABORT(...) do { wavefire::log::error("wavefire", __VA_ARGS__); std::abort(); } while (0)
 #define GGML_ASSERT(x) if (!(x)) GGML_ABORT("GGML_ASSERT(%s) failed", #x)
 
 [[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg);
@@ -56,7 +56,7 @@ static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
     return 32;
 }
 
-#include "basalt/kernels/dp4a.hpp"
+#include "wavefire/kernels/dp4a.hpp"
 static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
     return DP4A(a, b, c);
 }

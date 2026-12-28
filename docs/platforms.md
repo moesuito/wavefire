@@ -18,15 +18,15 @@ other card.
 `Dockerfile` builds the engine, the server and the server's venv into one Linux image on a ROCm base. It is untested. Building it needs no GPU.
 
 ```sh
-docker build -t basalt .
+docker build -t wavefire .
 docker run --rm --device=/dev/kfd --device=/dev/dri \
-    -v "$PWD/appdata/basalt:/data" -v "$PWD/models:/models" -p 8080:8080 basalt
+    -v "$PWD/appdata/wavefire:/data" -v "$PWD/models:/models" -p 8080:8080 wavefire
 ```
 
-`/data` holds `basalt_config.json` (v2; `tools/migrations/config_v1_to_v2.py` converts an older file) and takes the server's
-folder per model under `~/.cache/basalt`, where `HOME` points: its engine log and, when the conversation disk tier is on, that
+`/data` holds `wavefire_config.json` (v2; `tools/migrations/config_v1_to_v2.py` converts an older file) and takes the server's
+folder per model under `~/.cache/wavefire`, where `HOME` points: its engine log and, when the conversation disk tier is on, that
 tier. The packs go on `/models` and the config names them by their mount path (`/models/<pack>.basalt`). The entrypoint is
-`basalt serve --config /data/basalt_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
+`wavefire serve --config /data/wavefire_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
 
 ## Platform code
 
@@ -37,7 +37,7 @@ OS code lives only behind the platform layer: [platform code](architecture/platf
 Video input loads FFmpeg's shared libraries at run time (libavformat, libavcodec, libavutil and libswscale of release 6, 7, 8 or 9;
 the release archives do not include them). Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
 on 24.04), found by the system loader. Windows: a shared FFmpeg build (`avformat-62.dll` for 8, `avformat-63.dll` for 9, and the rest, from gyan.dev or BtbN) beside
-`basalt.exe` or in a `PATH` directory; the current directory is never searched. Without them video is off and the server says why.
+`wavefire.exe` or in a `PATH` directory; the current directory is never searched. Without them video is off and the server says why.
 Frames decode on the CPU.
 
 ## Windows limitations
@@ -50,7 +50,7 @@ Frames decode on the CPU.
   free; when that is near zero, a larger page file lets it load.
 - Large pages need "Lock pages in memory" (Administrators). Without it the engine uses 4 KiB pages and says so at start.
 - No shared arena files and no cgroup limits. `--ple-io direct` reads through the file cache.
-- `basalt serve` runs the Python server as a child.
+- `wavefire serve` runs the Python server as a child.
 - A display-attached GPU can hit the driver's timeout (TDR). Raise `TdrDelay` under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers`.
 - A card that drives the desktop has VRAM that moves between starts, so greedy output can differ run to run. Pin `expert-cache` and raise
   `vram-reserve-mib` for reproducible output.
@@ -64,5 +64,5 @@ The commands are in the [README](../README.md). To build the tests too, add `-DB
 ctest --test-dir build -L cpu -j 8 --output-on-failure
 ```
 
-The executables land in `bin/` whatever the generator is. `-DBASALT_MODELS` is required: `all`, or the ids of the models you want
+The executables land in `bin/` whatever the generator is. `-DWAVEFIRE_MODELS` is required: `all`, or the ids of the models you want
 ([building](building.md#building-only-some-models)). If tests fail to create fixtures, point `TEMP` and `TMP` into the build tree.

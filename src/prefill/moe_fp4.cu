@@ -1,20 +1,20 @@
-// src/prefill/moe_fp4.cu - see include/basalt/prefill/moe_fp4.hpp.
+// src/prefill/moe_fp4.cu - see include/wavefire/prefill/moe_fp4.hpp.
 // The block-scaled MMA wrapper and the tile structure (64-token tiles x 128 weight rows, eight warps, activation
 // fragments through ldmatrix, scale registers per 64-wide K step) follow Infernix's grouped NVFP4 GEMM
 // (src/ops/offloaded_sparse_moe/cuda/wide_expert.cuh, src/ops/common/mma.cuh).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
-#include "basalt/prefill/moe_fp4.hpp"
+#include "wavefire/prefill/moe_fp4.hpp"
 
-#include "basalt/log.hpp"
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
-namespace basalt::prefill::fp4 {
+namespace wavefire::prefill::fp4 {
 namespace {
 
 __device__ __forceinline__ float e2m1_lut(uint8_t nib) {
@@ -134,8 +134,8 @@ __global__ void quantize_tokens_kernel(const void* __restrict__ x, int64_t token
     for (int64_t c = tid; c < cols; c += blockDim.x) {
         float v = 0.0f;
         if constexpr (InKind == 0) v = reinterpret_cast<const float*>(x)[r * ld + c];
-        else if constexpr (InKind == 1) v = basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
-        else v = basalt::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else if constexpr (InKind == 1) v = wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+        else v = wavefire::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
         rmax = fmaxf(rmax, fabsf(v));
     }
     rmax = warp_max(rmax);
@@ -162,8 +162,8 @@ __global__ void quantize_tokens_kernel(const void* __restrict__ x, int64_t token
             const int64_t c = g * 16 + j;
             float v = 0.0f;
             if constexpr (InKind == 0) v = reinterpret_cast<const float*>(x)[r * ld + c];
-            else if constexpr (InKind == 1) v = basalt::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
-            else v = basalt::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+            else if constexpr (InKind == 1) v = wavefire::kernels::f32_from_f16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
+            else v = wavefire::kernels::f32_from_bf16(reinterpret_cast<const uint16_t*>(x)[r * ld + c]);
             vals[j] = v;
             gmax = fmaxf(gmax, fabsf(v));
         }
@@ -580,13 +580,13 @@ __global__ __launch_bounds__(256, 3) void batch_gate_up_wmma_128_gfx12_kernel(Ba
                     const float g = acc_g[mi][0][i] * gs_g;
                     const float u = acc_u[mi][0][i] * gs_u;
                     const float h0 = (g / (1.0f + __expf(-g))) * u * sd;
-                    b.h_bf16[(int64_t) row * b.ff + o0] = basalt::kernels::bf16_from_f32(h0);
+                    b.h_bf16[(int64_t) row * b.ff + o0] = wavefire::kernels::bf16_from_f32(h0);
                 }
                 if (o1 < b.ff) {
                     const float g = acc_g[mi][1][i] * gs_g;
                     const float u = acc_u[mi][1][i] * gs_u;
                     const float h1 = (g / (1.0f + __expf(-g))) * u * sd;
-                    b.h_bf16[(int64_t) row * b.ff + o1] = basalt::kernels::bf16_from_f32(h1);
+                    b.h_bf16[(int64_t) row * b.ff + o1] = wavefire::kernels::bf16_from_f32(h1);
                 }
             }
         }
@@ -844,7 +844,7 @@ __global__ __launch_bounds__(256, 3) void batch_down_wmma_128_gfx12_kernel(Batch
                 const int64_t o = n0 + wn * 64 + nj * 16 + d_col;
                 if (o < b.n_embd) {
                     const float v = acc[mi][nj][i] * gscale;
-                    if (b.dm16) b.dm16[(int64_t) row * b.n_embd + o] = basalt::kernels::bf16_from_f32(v);
+                    if (b.dm16) b.dm16[(int64_t) row * b.n_embd + o] = wavefire::kernels::bf16_from_f32(v);
                     else b.dm[(int64_t) row * b.n_embd + o] = v;
                 }
             }
@@ -885,8 +885,8 @@ __global__ __launch_bounds__(128) void quantize_tiled_batch_bf16_kernel(
             const uint32_t words[8] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
 #pragma unroll
             for (int k = 0; k < 8; ++k) {
-                vals[2 * k + 0] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-                vals[2 * k + 1] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+                vals[2 * k + 0] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+                vals[2 * k + 1] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
                 gmax = fmaxf(gmax, fmaxf(fabsf(vals[2 * k + 0]), fabsf(vals[2 * k + 1])));
             }
         }
@@ -920,8 +920,8 @@ __global__ __launch_bounds__(128) void quantize_tiled_batch_bf16_kernel(
         const uint32_t words[8] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
 #pragma unroll
         for (int k = 0; k < 8; ++k) {
-            const float v0 = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-            const float v1 = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+            const float v0 = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+            const float v1 = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
             rmax = fmaxf(rmax, fmaxf(fabsf(v0), fabsf(v1)));
         }
     }
@@ -938,8 +938,8 @@ __global__ __launch_bounds__(128) void quantize_tiled_batch_bf16_kernel(
         const uint32_t words[8] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
 #pragma unroll
         for (int k = 0; k < 8; ++k) {
-            vals[2 * k + 0] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-            vals[2 * k + 1] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+            vals[2 * k + 0] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+            vals[2 * k + 1] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
             gmax = fmaxf(gmax, fmaxf(fabsf(vals[2 * k + 0]), fabsf(vals[2 * k + 1])));
         }
         const uint8_t sb0 = f32_to_ue4m3(gmax * inv_6g);
@@ -1039,11 +1039,11 @@ __global__ __launch_bounds__(128) void quantize_tiled_compact_kernel(
 #pragma unroll
                     for (int k = 0; k < 8; ++k) {
                         if constexpr (InKind == 1) {
-                            vals[2 * k + 0] = basalt::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
-                            vals[2 * k + 1] = basalt::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
+                            vals[2 * k + 0] = wavefire::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
+                            vals[2 * k + 1] = wavefire::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
                         } else {
-                            vals[2 * k + 0] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-                            vals[2 * k + 1] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+                            vals[2 * k + 0] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+                            vals[2 * k + 1] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
                         }
                         gmax = fmaxf(gmax, fmaxf(fabsf(vals[2 * k + 0]), fabsf(vals[2 * k + 1])));
                     }
@@ -1123,11 +1123,11 @@ __global__ __launch_bounds__(128) void quantize_tiled_compact_kernel(
                 for (int k = 0; k < 8; ++k) {
                     float v0, v1;
                     if constexpr (InKind == 1) {
-                        v0 = basalt::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
-                        v1 = basalt::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
+                        v0 = wavefire::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
+                        v1 = wavefire::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
                     } else {
-                        v0 = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-                        v1 = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+                        v0 = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+                        v1 = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
                     }
                     rmax = fmaxf(rmax, fmaxf(fabsf(v0), fabsf(v1)));
                 }
@@ -1166,11 +1166,11 @@ __global__ __launch_bounds__(128) void quantize_tiled_compact_kernel(
 #pragma unroll
                 for (int k = 0; k < 8; ++k) {
                     if constexpr (InKind == 1) {
-                        vals[2 * k + 0] = basalt::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
-                        vals[2 * k + 1] = basalt::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
+                        vals[2 * k + 0] = wavefire::kernels::f32_from_f16((uint16_t)(words[k] & 0xFFFFu));
+                        vals[2 * k + 1] = wavefire::kernels::f32_from_f16((uint16_t)(words[k] >> 16));
                     } else {
-                        vals[2 * k + 0] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
-                        vals[2 * k + 1] = basalt::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
+                        vals[2 * k + 0] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] & 0xFFFFu));
+                        vals[2 * k + 1] = wavefire::kernels::f32_from_bf16((uint16_t)(words[k] >> 16));
                     }
                     gmax = fmaxf(gmax, fmaxf(fabsf(vals[2 * k + 0]), fabsf(vals[2 * k + 1])));
                 }
@@ -1609,7 +1609,7 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_wide_kernel(Product p
                 const int64_t o = n0 + wn * 32 + nj * 16 + l_row;
                 if (o < out_cols) {
                     const float v = eval_act(acc_g[nj][i] * gscale, acc_u[nj][i] * gscale, p.gelu, p.gate_softcap, p.up_softcap, p.swiglu_limit, (const float*) tail);
-                    if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = basalt::kernels::f16_from_f32(v);
+                    if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = wavefire::kernels::f16_from_f32(v);
                     else p.dst[dst_row * p.ld_dst + o] = v;
                 }
             }
@@ -1658,7 +1658,7 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_wide_kernel(Product p
                     const int64_t o = n0 + wn * 32 + nj * 16 + l_row;
                     if (o < out_cols) {
                         const float v = acc[mi][nj][i] * gscale;
-                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = basalt::kernels::f16_from_f32(v);
+                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = wavefire::kernels::f16_from_f32(v);
                         else p.dst[dst_row * p.ld_dst + o] = v;
                     }
                 }
@@ -1884,13 +1884,13 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_128_gfx12_kernel(Prod
                     if (o0 < out_cols) {
                         const float h = eval_act(acc_g[mi][0][i] * gscale, acc_u[mi][0][i] * gscale,
                                                  p.gelu, p.gate_softcap, p.up_softcap, p.swiglu_limit, tail);
-                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o0] = basalt::kernels::f16_from_f32(h);
+                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o0] = wavefire::kernels::f16_from_f32(h);
                         else p.dst[dst_row * p.ld_dst + o0] = h;
                     }
                     if (o1 < out_cols) {
                         const float h = eval_act(acc_g[mi][1][i] * gscale, acc_u[mi][1][i] * gscale,
                                                  p.gelu, p.gate_softcap, p.up_softcap, p.swiglu_limit, tail);
-                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o1] = basalt::kernels::f16_from_f32(h);
+                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o1] = wavefire::kernels::f16_from_f32(h);
                         else p.dst[dst_row * p.ld_dst + o1] = h;
                     }
                 }
@@ -1938,7 +1938,7 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_128_gfx12_kernel(Prod
                         if (o < out_cols) {
                             const float v = acc[mi][nj][i] * gscale;
                             const int64_t dst_row = p.dst_ids ? p.dst_ids[row] : row;
-                            if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = basalt::kernels::f16_from_f32(v);
+                            if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = wavefire::kernels::f16_from_f32(v);
                             else p.dst[dst_row * p.ld_dst + o] = v;
                         }
                     }
@@ -1978,7 +1978,7 @@ void run(const Product& p, void* stream) {
             return;
         }
     }
-    basalt::log::error("basalt", "prefill fp4: no kernel for this product (%lld columns, %d experts; it needs columns in whole "
+    wavefire::log::error("wavefire", "prefill fp4: no kernel for this product (%lld columns, %d experts; it needs columns in whole "
                        "64s, the tile or block table and the row count)", (long long) p.w_cols, p.n);
     std::exit(1);
 }
@@ -2067,7 +2067,7 @@ void run_batch(const Batch& b, void* stream) {
     if (b.n <= 0 || b.total_rows <= 0) return;
     const unsigned max_tiles = (unsigned)((b.total_rows + kTileTokens - 1) / kTileTokens + b.n);
     if (b.blk_off == nullptr) {
-        basalt::log::error("basalt", "prefill fp4: an expert batch without its block table");
+        wavefire::log::error("wavefire", "prefill fp4: an expert batch without its block table");
         std::exit(1);
     }
     const unsigned max_blks = (unsigned)((b.total_rows + 2 * kTileTokens - 1) / (2 * kTileTokens) + b.n);
@@ -2081,4 +2081,4 @@ void run_batch(const Batch& b, void* stream) {
 }
 void warm() {}
 
-}  // namespace basalt::prefill::fp4
+}  // namespace wavefire::prefill::fp4

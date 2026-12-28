@@ -6,7 +6,7 @@
 #include <thread>
 #include <utility>
 
-namespace basalt::program::serve {
+namespace wavefire::program::serve {
 
 /// Owns at most one background suffix-drafter sync thread for the duration of a single prompt read.
 /// Joins cleanly on finish(), repeated start(), and destruction; any spawn or callback failure leaves
@@ -71,4 +71,4 @@ private:
     std::atomic<bool> ok_{false};
 };
 
-}  // namespace basalt::program::serve
+}  // namespace wavefire::program::serve

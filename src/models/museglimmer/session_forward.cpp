@@ -2,10 +2,10 @@
 // layers' body and the draw.
 #include "models/museglimmer/session_internal.hpp"
 
-#include "basalt/core/device_take.hpp"
-#include "basalt/kernels/elementwise.hpp"
+#include "wavefire/core/device_take.hpp"
+#include "wavefire/kernels/elementwise.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
 
@@ -245,4 +245,4 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
     return pick_h_;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

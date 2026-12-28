@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace basalt::models::museglimmer::vision {
+namespace wavefire::models::museglimmer::vision {
 
 /// rows[r] (fp32 [n][1176]: frame, channel, row, column) for the patches r of a gw-wide grid in raster order, from the
 /// frames `a` and `b` (interleaved u8, gw * 14 pixels wide; b may be a: a picture fills both slots): (v - 127.5) / 127.5.
@@ -63,4 +63,4 @@ void launch_gelu_bf16(const float* x, uint16_t* y, int64_t count, cudaStream_t s
 /// Each of `rows` rows of `cols` scaled by rsqrt(mean(x^2) + eps), in place.
 void launch_rms(float* x, int rows, int cols, float eps, cudaStream_t s);
 
-}  // namespace basalt::models::museglimmer::vision
+}  // namespace wavefire::models::museglimmer::vision

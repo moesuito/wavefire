@@ -3,11 +3,11 @@
 // Weight-stationary T = 9..64 kernels live in stq_dense_ws.cu so every TU stays compact and compiles quickly.
 // All T in 1..64 execute the exact same per-warp K-block partition (NWARP = 4), the exact same mma.m16n8k16
 // accumulation order, and the exact same warp reduction order, guaranteeing bit-identical rows across T and position.
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "stq_dense_internal.cuh"
 #include "stq_prompt_internal.cuh"
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -18,10 +18,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 using namespace stq_detail;
 
 void check_cuda(const char* what) {
@@ -174,8 +174,8 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
         RawWord p0 = half_word(2 * b0, q0), p1 = half_word(2 * b0, q1);
 #pragma unroll 1
         for (int b = b0; b < b1; ++b) {
-            basalt::gpu::wmma_v8f32 dh0 = {0, 0, 0, 0, 0, 0, 0, 0};
-            basalt::gpu::wmma_v8f32 dh1 = {0, 0, 0, 0, 0, 0, 0, 0};
+            wavefire::gpu::wmma_v8f32 dh0 = {0, 0, 0, 0, 0, 0, 0, 0};
+            wavefire::gpu::wmma_v8f32 dh1 = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll 1
             for (int half = 0; half < 2; ++half) {
                 store_half(p0, p1);
@@ -197,7 +197,7 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
                     for (int j = 0; j < LW::NW; ++j) w1[j] = t1[lw.idx[j]];
                     Policy::frag(lw, w0, pp, af0);
                     Policy::frag(lw, w1, pp, af1);
-                    basalt::gpu::wmma_v8f16 va0, va1;
+                    wavefire::gpu::wmma_v8f16 va0, va1;
                     wmma_pack_a_pair_lds_gfx12(af0, af1, va0, va1, apack[warp], lane);
                     wmma_accum_gfx12(dh0, va0, h[i]);
                     wmma_accum_gfx12(dh1, va1, h[i]);
@@ -493,4 +493,4 @@ void stq_dense_gemm_prepped(const StqDenseMat& m, float* y, int64_t ld_y, int T,
     check_cuda("stq_dense_out_prepped");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

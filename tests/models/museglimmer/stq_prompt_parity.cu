@@ -6,9 +6,9 @@
 //     and across 2048 vs (500 + 1548) chunk splits
 //   - fused stripped gate+up+SwiGLU+down prompt MLP parity and M-invariance
 //   - optional --bench microbenchmark (M = 64, 512, 2048, TFLOP/s)
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 
 #include <cuda_runtime.h>
 
@@ -21,8 +21,8 @@
 #include <string>
 #include <vector>
 
-namespace mg = basalt::models::museglimmer;
-namespace cpu = basalt::kernels::cpu;
+namespace mg = wavefire::models::museglimmer;
+namespace cpu = wavefire::kernels::cpu;
 
 namespace {
 
@@ -63,9 +63,9 @@ struct HostStqMat {
         suh.resize((size_t) K);
         svh.resize((size_t) rows);
         for (int64_t i = 0; i < K; ++i)
-            suh[(size_t) i] = basalt::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
+            suh[(size_t) i] = wavefire::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
         for (int64_t i = 0; i < rows; ++i)
-            svh[(size_t) i] = basalt::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
+            svh[(size_t) i] = wavefire::kernels::f16_from_f32((rng() & 1 ? 1.f : -1.f) * sd(rng));
     }
 
     void upload() {

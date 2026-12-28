@@ -1,17 +1,17 @@
-// src/models/qwen4exp/kernels/i8p_head.cu - see include/basalt/models/qwen4exp/kernels/i8p_head.hpp.
+// src/models/qwen4exp/kernels/i8p_head.cu - see include/wavefire/models/qwen4exp/kernels/i8p_head.hpp.
 //
 // A warp takes a row at a time, lane L its blocks L and L + 32 (the planes' bytes of a row read in coalesced runs), the
 // next row loaded while this one is computed.  The window's activations sit in shared memory per block half, so the
 // lanes' 16-byte reads are contiguous.
-#include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/kernels/i8p.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/prefill/i8_gemm.hpp"
+#include "wavefire/models/qwen4exp/kernels/i8p_head.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/kernels/i8p.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/prefill/i8_gemm.hpp"
 #include "smem_opt_in.cuh"
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -20,7 +20,7 @@
 #include <cstdlib>
 #include <mutex>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int WARP = 32, WPB = 8, NT = WARP * WPB;
@@ -206,7 +206,7 @@ int resident_grid() {
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -217,10 +217,10 @@ struct Act {
 };
 Act act_of(const void* x_key, int n_in, int ncols) {
     const void* p = w8a8_act(x_key, n_in, ncols);
-    return Act{static_cast<const int8_t*>(p), basalt::prefill::i8::plane_scales(const_cast<void*>(p), ncols, n_in)};
+    return Act{static_cast<const int8_t*>(p), wavefire::prefill::i8::plane_scales(const_cast<void*>(p), ncols, n_in)};
 }
 const float* row_scales(const void* planes, int n_out) {
-    return basalt::prefill::i8::plane_scales(const_cast<void*>(planes), n_out, i8p::kIn);
+    return wavefire::prefill::i8::plane_scales(const_cast<void*>(planes), n_out, i8p::kIn);
 }
 
 // the exact pass over n_rows rows (ids, or every row); with k (the verify head) always one resident wave
@@ -363,7 +363,7 @@ __global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __
 
 void need(bool ok, const char* who, int n_in, int n_out, int ncols) {
     if (!ok) {
-        basalt::log::error("basalt", "%s: unsupported shape (n_in %d, n_out %d, ncols %d)", who, n_in, n_out, ncols);
+        wavefire::log::error("wavefire", "%s: unsupported shape (n_in %d, n_out %d, ncols %d)", who, n_in, n_out, ncols);
         std::exit(1);
     }
 }
@@ -389,9 +389,9 @@ void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int nc
         launch_pdl(i8p_wide_gfx12_kernel, dim3((unsigned) ((n_out + kWideRows - 1) / kWideRows), (unsigned) ((ncols + kWideCols - 1) / kWideCols)),
                    dim3(NT), 0, (cudaStream_t) stream, (const uint8_t*) planes, row_scales(planes, n_out), x.codes, x.scales, y, n_out, ncols);
     else {   // a wider window on the int8 tensor cores: prefill/i8_gemm's product, its stages decoded from the planes
-        const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
-        basalt::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,
-                                            basalt::prefill::i8::Epilogue::Store, stream);
+        const wavefire::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
+        wavefire::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,
+                                            wavefire::prefill::i8::Epilogue::Store, stream);
     }
     check("i8p_head");
 }
@@ -418,4 +418,4 @@ void i8p_vhead(const void* planes, int n_in, int n_out, const void* x_key, int n
     check("i8p_vhead");
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

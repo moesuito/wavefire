@@ -1,19 +1,19 @@
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
 #include <cstring>
 #include "experts.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/models/qwen4exp/prefill/gemm.hpp"
-#include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
-#include "basalt/prefill/moe_mxfp8.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/models/qwen4exp/prefill/gemm.hpp"
+#include "wavefire/prefill/moe_mmq.hpp"
+#include "wavefire/prefill/moe_fp4.hpp"
+#include "wavefire/prefill/moe_mxfp8.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <cstring>
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::prepare_products() {
@@ -55,8 +55,8 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
             for (int32_t e = 0; e < m.g->n_expert; ++e) {
                 const int gt = lay.gu_type(l, e);
                 const int dt = lay.d_type(l, e);
-                if ((!basalt::kernels::cpu::exl3_supported(gt) && !basalt::kernels::cpu::stq_pair_supported(gt)) ||
-                    (!basalt::kernels::cpu::exl3_supported(dt) && !basalt::kernels::cpu::stq_pair_supported(dt))) {
+                if ((!wavefire::kernels::cpu::exl3_supported(gt) && !wavefire::kernels::cpu::stq_pair_supported(gt)) ||
+                    (!wavefire::kernels::cpu::exl3_supported(dt) && !wavefire::kernels::cpu::stq_pair_supported(dt))) {
                     all_fp8 = false;
                     break;
                 }
@@ -173,4 +173,4 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
 
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

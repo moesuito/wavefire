@@ -1,19 +1,19 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/kernels/gdn_window.hpp"
-#include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/kernels/gdn_window.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int n = T;
     const GdnGate gate_act = g.gdn_gate_silu ? GdnGate::Silu : GdnGate::Sigmoid;
     float* xm = v_.mixed_;
@@ -216,4 +216,4 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

@@ -1,10 +1,10 @@
 // src/vision/vision_kernels.cu - see vision_kernels.cuh.
 #include "vision_kernels.cuh"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <cstdint>
 
-namespace basalt::vision {
+namespace wavefire::vision {
 
 namespace {
 
@@ -117,7 +117,7 @@ __global__ void qkv_epilogue_k(const float* g, const float* bias, const float* r
 }
 
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
 #pragma unroll
             for (int dt = 0; dt < NT; ++dt) {
                 uint32_t b0, b1;
-                basalt::gpu::ldmatrix_x2_trans(b0, b1, &sV[(kt * 16 + (lane & 15)) * DS + dt * 8]);
+                wavefire::gpu::ldmatrix_x2_trans(b0, b1, &sV[(kt * 16 + (lane & 15)) * DS + dt * 8]);
                 mma16816(o[dt], a, b0, b1);
             }
         }
@@ -292,4 +292,4 @@ void launch_bias_copy(const float* g, const float* bias, float* y, int n, int co
     bias_copy_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
 }
 
-}  // namespace basalt::vision
+}  // namespace wavefire::vision

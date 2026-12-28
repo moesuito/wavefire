@@ -2,12 +2,12 @@
 // check it without linking the model.
 #pragma once
 
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/model/adapter.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/model/adapter.hpp"
 
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 inline constexpr const char* kArch = "museglimmer";
 
@@ -36,4 +36,4 @@ inline model::ModelDesc describe_meta(const GgufFile& g) {
     return d;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -1,7 +1,7 @@
-#include "basalt/models/qwen4exp/shared_names.hpp"
+#include "wavefire/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
 
-namespace basalt::models::qwen4exp::generate {
+namespace wavefire::models::qwen4exp::generate {
 
 int sources(Context& context) {
     auto& o = *context.o;
@@ -22,7 +22,7 @@ int sources(Context& context) {
     // fills and the PCIe share of the misses.  When `cudaHostRegister` fails the arena falls back to 4 KB anonymous
     // pages, reported by `note()`.  A stale CUDA error left set by a failed `cudaHostRegister` would be read later by
     // `gr_read`'s launch check: see the note in `pinned.cu`.
-    basalt::core::FileExpertSource src;
+    wavefire::core::FileExpertSource src;
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
         // otherwise, after the whole expert arena has loaded) - before the arena starts loading
         int dev = 0;
@@ -30,16 +30,16 @@ int sources(Context& context) {
         const bool named = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
         if (!named) cudaGetLastError();
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
-        basalt::log::info("basalt generate", "GPU %d: %s, compute capability %d.%d", dev, name,
+        wavefire::log::info("wavefire generate", "GPU %d: %s, compute capability %d.%d", dev, name,
                      p.major, p.minor);
-        const std::string e = basalt::core::device_code_error();
+        const std::string e = wavefire::core::device_code_error();
         if (!e.empty()) {
-            basalt::log::error("basalt generate", "this engine has no code for %s (%s): %s", name, p.gcnArchName, e.c_str());
+            wavefire::log::error("wavefire generate", "this engine has no code for %s (%s): %s", name, p.gcnArchName, e.c_str());
             return 1;
         }
     }
-    basalt::core::ArenaExpertSource arena_src;
-    basalt::core::ExpertSource* srcp = nullptr;
+    wavefire::core::ArenaExpertSource arena_src;
+    wavefire::core::ExpertSource* srcp = nullptr;
     if (g.dense()) {
         // a dense model has no experts: no source, arena or pool (the stages that read them skip themselves)
     } else if (o.mmap_experts) {
@@ -48,22 +48,22 @@ int sources(Context& context) {
         if (!src.open(expert_files.experts, g.n_layers, g.n_expert, err)) {
             return fatal_start_error(err);
         }
-        basalt::log::info("basalt generate", "experts via mmap (--mmap-experts)");
+        wavefire::log::info("wavefire generate", "experts via mmap (--mmap-experts)");
         srcp = &src;
     } else {
         if (!arena_src.open(expert_files, g.n_layers, g.n_expert, /*threads=*/6, err, o.shared_expert_arena)) {
             return fatal_start_error(err);
         }
         if (!arena_src.ram_warning().empty())   // said before the load's numbers, which it explains
-            basalt::log::warn("basalt generate", "%s", arena_src.ram_warning().c_str());
-        basalt::log::info("basalt generate", "expert arena: %s", arena_src.note().c_str());
-        basalt::log::info("basalt generate", "loaded %.2f GiB at %.2f GiB/s",
-                     (double) basalt::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
+            wavefire::log::warn("wavefire generate", "%s", arena_src.ram_warning().c_str());
+        wavefire::log::info("wavefire generate", "expert arena: %s", arena_src.note().c_str());
+        wavefire::log::info("wavefire generate", "loaded %.2f GiB at %.2f GiB/s",
+                     (double) wavefire::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
                      arena_src.load_gib_per_second());
         srcp = &arena_src;
     }
     // the pool is built once the start-up picks are known (below, with the resident RAM plan)
-    std::optional<basalt::kernels::cpu::ExpertPool> pool_store;
+    std::optional<wavefire::kernels::cpu::ExpertPool> pool_store;
     uint64_t auto_resident_bytes = 0;   // the start-up pick for the RAM copy (used when no budget is given)
 
     context.src = &src;

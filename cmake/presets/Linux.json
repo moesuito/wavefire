@@ -13,9 +13,9 @@
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "BASALT_BACKEND": "HIP",
-        "BASALT_MODELS": "all",
-        "BASALT_HIP_ARCHES": "gfx1200;gfx1201",
+        "WAVEFIRE_BACKEND": "HIP",
+        "WAVEFIRE_MODELS": "all",
+        "WAVEFIRE_HIP_ARCHES": "gfx1200;gfx1201",
         "CMAKE_HIP_ARCHITECTURES": "gfx1200;gfx1201"
       }
     }

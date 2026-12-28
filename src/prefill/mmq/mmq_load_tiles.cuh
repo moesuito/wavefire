@@ -8,7 +8,7 @@
 
 #include "mmq.cuh"
 
-#include "basalt/kernels/mxfp4_scale.hpp"
+#include "wavefire/kernels/mxfp4_scale.hpp"
 
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q2_0(
         const char * __restrict__ x, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {

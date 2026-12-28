@@ -1,9 +1,9 @@
 // src/models/museglimmer/vision/encoder.cpp - see encoder.hpp.
 #include "models/museglimmer/vision/encoder.hpp"
 
-#include "basalt/platform/file.hpp"
-#include "basalt/prefill/moe_mxfp8.hpp"
-#include "basalt/vision/preprocess.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/prefill/moe_mxfp8.hpp"
+#include "wavefire/vision/preprocess.hpp"
 #include "models/museglimmer/vision/kernels.hpp"
 
 #include <cublas_v2.h>
@@ -13,9 +13,9 @@
 #include <cmath>
 #include <cstring>
 
-namespace basalt::models::museglimmer::vision {
+namespace wavefire::models::museglimmer::vision {
 
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = wavefire::prefill::mxfp8;
 
 namespace {
 
@@ -66,7 +66,7 @@ struct ImageEncoder::Impl {
     uint64_t host_bytes = 0;
     float inv_freq[24] = {};
 
-    basalt::vision::RegionLender lender;
+    wavefire::vision::RegionLender lender;
     bool lent = false;
     uint8_t* base = nullptr;       // the open region
     int region_patches = 0;
@@ -175,7 +175,7 @@ ImageEncoder::ImageEncoder() = default;
 ImageEncoder::~ImageEncoder() = default;
 
 const Geometry& ImageEncoder::geometry() const { return impl_->g; }
-void ImageEncoder::set_lender(basalt::vision::RegionLender lender) {
+void ImageEncoder::set_lender(wavefire::vision::RegionLender lender) {
     if (impl_) impl_->lender = std::move(lender);
 }
 uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->host_bytes : 0; }
@@ -332,9 +332,9 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, std::vector<float>&
         err = "started without --vision";
         return false;
     }
-    basalt::vision::Image img;
+    wavefire::vision::Image img;
     std::vector<uint8_t> alpha;
-    if (!basalt::vision::decode_image(data, bytes, img, err, basalt::vision::kMaxImagePixels, &alpha)) return false;
+    if (!wavefire::vision::decode_image(data, bytes, img, err, wavefire::vision::kMaxImagePixels, &alpha)) return false;
     Rgb src;
     src.w = img.w;
     src.h = img.h;
@@ -570,4 +570,4 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     return ok;
 }
 
-}  // namespace basalt::models::museglimmer::vision
+}  // namespace wavefire::models::museglimmer::vision

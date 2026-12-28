@@ -107,8 +107,8 @@ class AnswerNowServer(unittest.TestCase):
     def chat_body(self, path, stream):
         msgs = [{"role": "user", "content": "2+2?"}]
         if path == "/v1/responses":
-            return {"model": "basalt", "input": "2+2?", "max_output_tokens": 20000, "stream": stream}
-        body = {"model": "basalt", "messages": msgs, "max_tokens": 20000, "stream": stream}
+            return {"model": "wavefire", "input": "2+2?", "max_output_tokens": 20000, "stream": stream}
+        body = {"model": "wavefire", "messages": msgs, "max_tokens": 20000, "stream": stream}
         if path == "/v1/messages":
             body["thinking"] = {"type": "enabled", "budget_tokens": 4096}
         return body
@@ -255,7 +255,7 @@ class AnswerNowServer(unittest.TestCase):
         th.join(30)
 
     def test_capabilities_in_props(self):
-        """/props names Basalt and what it offers in one added key; llama.cpp's own fields stay as they were."""
+        """/props names Wavefire and what it offers in one added key; llama.cpp's own fields stay as they were."""
         code, _, props = self.request("/props")
         self.assertEqual(code, 200)
         self.assertEqual(props["basalt"], {"version": None, "capabilities": ["answer_now", "logprobs", "documents"]})

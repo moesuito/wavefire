@@ -1,4 +1,4 @@
-// src/models/qwen4exp/kernels/qsa_prompt_union.cu - see include/basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
+// src/models/qwen4exp/kernels/qsa_prompt_union.cu - see include/wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
 //
 // Query-tile block-union sparse GQA for the prompt path, adapted from NInfer (Apache-2.0, see THIRD_PARTY_LICENSES),
 // src/ops/softmax_attention/qsa/sparse_gqa/rtx5090/block_union.cu (qsa_shared_kv) with its staging helpers
@@ -8,13 +8,13 @@
 // (QK = K * Q^T, PV = V^T * P). The union is built in ascending block order with a bitmap (deterministic) in place of
 // NInfer's hash table. A tile whose union passes the cap (ULIMIT blocks, or less) takes NInfer's split-D kernel instead,
 // per query.
-#include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/log.hpp"
-#include "basalt/prefill/i8_rows.cuh"
+#include "wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/prefill/i8_rows.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 #include "../../../kernels/cuda/fp4_cvt.cuh"
 
 #include <algorithm>
@@ -23,7 +23,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int UQ = 8;                 // queries per tile
@@ -69,7 +69,7 @@ __device__ __forceinline__ void rowq_emit(const RowQ& rq, const uint16_t* o16, i
     const int K = n_kv_heads * 8 * 256;
     float amax = 0.0f;
     for (int h = 0; h < n_kv_heads; ++h) amax = fmaxf(amax, __ldcg(rq.pamax + (size_t) qi * n_kv_heads + h));
-    const float inv = basalt::prefill::i8::row_inv(amax);
+    const float inv = wavefire::prefill::i8::row_inv(amax);
     const uint16_t* row = o16 + (size_t) qi * K;
     int8_t* dst = rq.codes + (size_t) qi * K;
     for (int c = i * 8; c < K; c += nt * 8) {
@@ -78,10 +78,10 @@ __device__ __forceinline__ void rowq_emit(const RowQ& rq, const uint16_t* o16, i
         const float2 b = __half22float2(*reinterpret_cast<const __half2*>(&u.y));
         const float2 e = __half22float2(*reinterpret_cast<const __half2*>(&u.z));
         const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&u.w));
-        basalt::prefill::i8::codes4(dst + c, a.x, a.y, b.x, b.y, inv);
-        basalt::prefill::i8::codes4(dst + c + 4, e.x, e.y, f.x, f.y, inv);
+        wavefire::prefill::i8::codes4(dst + c, a.x, a.y, b.x, b.y, inv);
+        wavefire::prefill::i8::codes4(dst + c + 4, e.x, e.y, f.x, f.y, inv);
     }
-    if (i == 0) rq.scales[qi] = basalt::prefill::i8::row_scale(amax);
+    if (i == 0) rq.scales[qi] = wavefire::prefill::i8::row_scale(amax);
 }
 
 __device__ __forceinline__ int swz(int row, int col) { return col ^ ((row & 7) << 3); }   // halves
@@ -98,16 +98,16 @@ __device__ __forceinline__ void cp4(void* dst, const void* src) {
 __device__ __forceinline__ void cp_commit() {}
 __device__ __forceinline__ void cp_wait0() {}
 __device__ __forceinline__ void ldsm_x2(unsigned& a, unsigned& b, const void* addr) {
-    basalt::gpu::ldmatrix_x2(a, b, addr);
+    wavefire::gpu::ldmatrix_x2(a, b, addr);
 }
 __device__ __forceinline__ void ldsm_x4(unsigned* r, const void* addr) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], addr);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], addr);
 }
 __device__ __forceinline__ void ldsm_x4_t(unsigned* r, const void* addr) {
-    basalt::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], addr);
+    wavefire::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], addr);
 }
 __device__ __forceinline__ void mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ float ex2(float x) { return exp2f(x); }
 __device__ __forceinline__ unsigned pack_h2(float lo, float hi) {
@@ -921,7 +921,7 @@ __global__ void __launch_bounds__(256, 2)
     if constexpr (GATE) {
         if (rq.codes == nullptr) return;
         __shared__ float red[8];
-        pmax = basalt::prefill::i8::block_amax<256>(pmax, red);
+        pmax = wavefire::prefill::i8::block_amax<256>(pmax, red);
         if (t == 0) rq.pamax[(size_t) qi * n_kv_heads + head] = pmax;
         if (!rowq_last(rq, qi, n_kv_heads)) return;
         rowq_emit(rq, o16, qi, n_kv_heads, t, 256);
@@ -1008,9 +1008,9 @@ bool union_impl(const void* q, const QsaAttnPools& pools, const int32_t* ids, co
     RowQ rq{q_codes, q_scales, reinterpret_cast<int*>(tiles + groups), nullptr};
     rq.pamax = reinterpret_cast<float*>(rq.count + n_q);
     if (q_codes) cudaMemsetAsync(rq.count, 0, (size_t) n_q * sizeof(int), st);
-    // the cap: BASALT_QSA_UNION_CAP (blocks, 1 .. ULIMIT) for a sweep, else ULIMIT; the output is deterministic for a cap
+    // the cap: WAVEFIRE_QSA_UNION_CAP (blocks, 1 .. ULIMIT) for a sweep, else ULIMIT; the output is deterministic for a cap
     static const int limit = [] {
-        const char* e = std::getenv("BASALT_QSA_UNION_CAP");
+        const char* e = std::getenv("WAVEFIRE_QSA_UNION_CAP");
         const int v = e ? std::atoi(e) : ULIMIT;
         return v < 1 ? 1 : v > ULIMIT ? ULIMIT : v;
     }();
@@ -1029,7 +1029,7 @@ bool union_impl(const void* q, const QsaAttnPools& pools, const int32_t* ids, co
                          launch_split_d<false, false, BF>(q, pools, ids, steps, cap, tiles, n_q, s, attn, q_full, out16, rq, st);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_prompt_attn_union: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_prompt_attn_union: %s", cudaGetErrorString(e));
         std::exit(1);
     }
     return ok;
@@ -1064,4 +1064,4 @@ bool qsa_prompt_attn_union_bf16(const uint16_t* q, const QsaAttnPools& pools, co
                             q_codes, q_scales);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

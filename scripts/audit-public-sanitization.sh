@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Strict public-release sanitization scanner for Caldera.
+# Strict public-release sanitization scanner for Wavefire.
 # Scans all tracked files (or all files in --dir) AND git log --all (when in a git repo)
 # for internal hostnames/infra, internal domains, user/local paths, internal wiki/tracker links
 # or ticket keys, internal pre-release ROCm versions, and private credentials.
 # Exits 0 on clean pass, 1 on any match, 2 on usage error.
 
 TARGET_DIR=""
-EXTRA_PATTERNS_FILE="${CALDERA_AUDIT_EXTRA_PATTERNS:-}"
+EXTRA_PATTERNS_FILE="${WAVEFIRE_AUDIT_EXTRA_PATTERNS:-}"
 SCAN_GIT_LOG=1
 
 usage() {

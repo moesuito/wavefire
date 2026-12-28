@@ -20,7 +20,7 @@ body:
     id: tests
     attributes:
       label: Test and benchmark output
-      description: ctest -L gpu, and basalt-bench with the command you used. Say so if the card is overclocked.
+      description: ctest -L gpu, and wavefire-bench with the command you used. Say so if the card is overclocked.
       render: text
     validations: { required: true }
   - type: dropdown

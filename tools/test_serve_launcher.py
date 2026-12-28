@@ -1,6 +1,6 @@
-"""`basalt serve` hands the Python server its arguments, with MODEL.basalt and the --config/--model paths made absolute.
+"""`wavefire serve` hands the Python server its arguments, with MODEL.basalt and the --config/--model paths made absolute.
 
-    BASALT_BIN=bin/basalt python3 -m unittest tools.test_serve_launcher
+    WAVEFIRE_BIN=bin/wavefire python3 -m unittest tools.test_serve_launcher
 """
 import os
 import subprocess
@@ -9,10 +9,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE = Path(os.environ.get("BASALT_BIN", ROOT / "bin" / "basalt")).resolve()
+ENGINE = Path(os.environ.get("WAVEFIRE_BIN", ROOT / "bin" / "wavefire")).resolve()
 
 
-@unittest.skipUnless(ENGINE.is_file(), "build bin/basalt first")
+@unittest.skipUnless(ENGINE.is_file(), "build bin/wavefire first")
 class ServeLauncher(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
