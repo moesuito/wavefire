@@ -78,6 +78,7 @@ struct TierExperts::Impl {
     std::atomic<uint32_t> wakes{0};
     std::mutex nap_mu;
     std::condition_variable nap_cv;
+    bool held = false;                  // hold_places: the choices are counted, nothing is promoted
     mutable std::mutex err_mu;
     std::string error;
 
@@ -278,7 +279,7 @@ struct TierExperts::Impl {
             if (nu == 0) continue;
             core::ExpertTier::Lookup lk;
             if (!tier->lookup(l, uniq.data(), nu, lk, err)) return false;
-            tier->promote(l, lk);
+            if (!held) tier->promote(l, lk);
         }
         log_rows = 0;
         return true;
@@ -472,6 +473,8 @@ bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err) {
     if (p.tier->refills_ram_in_lookup()) return p.learn(err) && p.ready(stream, err);
     return p.ready(stream, err) && p.learn(err);
 }
+
+void TierExperts::hold_places(bool on) { impl_->held = on; }
 
 bool TierExperts::failed(std::string& err) const {
     if (impl_->pd) {

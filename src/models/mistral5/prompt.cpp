@@ -235,11 +235,25 @@ void PromptPath::use(int s) {
     w_->io = pass_io_[(size_t) s];
 }
 
+bool PromptPath::places_kept() const {
+    const core::ExpertTier* tier = m_.tier();
+    const int NE = m_.geo().n_expert;
+    for (size_t i = 0; i < was_on_.size(); ++i) {
+        const int l = (int) (i / NE), e = (int) (i % NE);
+        const core::ExpertTier::Source s = tier->locate(l, e);
+        if ((s.dev != nullptr) != (was_on_[i] != 0) || (s.dev && s.dev != up_h_[i]) || (!s.dev && !s.peer && !tier->host_blob(l, e))) return false;
+    }
+    return true;
+}
+
 bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& err) {
     // the buffers' rows: the read's, in steps of kMinChunk, at most kMaxChunk
     if (!began_) fit_ = kMaxChunk;   // a fresh read tries the widest buffers again
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
-    if (began_ && rows_ >= want) return true;
+    if (began_ && rows_ >= want) {
+        if (places_kept()) return true;
+        basalt::log::warn("basalt mistral5", "prompt path: experts moved between two pieces of a read, its tables are written again");
+    }
     if (began_ && !end(st, err)) return false;
     rows_ = want;
     const Geometry& g = m_.geo();
@@ -364,7 +378,10 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     bk::NativeExpertLayout L = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, g.n_latent, g.n_ff_exp);
     bk::native_expert_gateless(L, g.clamp);
     ram_.assign((size_t) NL, {});
-    std::vector<const void*> up((size_t) NL * NE), dn((size_t) NL * NE);
+    auto& up = up_h_;
+    up.assign((size_t) NL * NE, nullptr);
+    std::vector<const void*> dn((size_t) NL * NE);
+    was_on_.assign((size_t) NL * NE, 0);
     for (int l = 0; l < NL; ++l) {
         int k = 0, nb = 0;
         for (int e = 0; e < NE; ++e) {
@@ -390,6 +407,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 ram_[(size_t) l].push_back(x);
             }
             up[(size_t) l * NE + e] = dev;
+            was_on_[(size_t) l * NE + e] = src.dev != nullptr;
             dn[(size_t) l * NE + e] = dev + L.down_off;
         }
     }
@@ -401,12 +419,14 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         return false;
     }
     began_ = true;
+    m_.experts()->hold_places(true);
     return true;
 }
 
 bool PromptPath::end(cudaStream_t st, std::string& err) {
     if (!began_) return true;
     began_ = false;
+    m_.experts()->hold_places(false);
     cudaStreamSynchronize(st);
     free_all();
     return restore_tier(st, err);
@@ -563,10 +583,25 @@ mx::Product PromptPath::one(const Mx8& m, const void* act, int rows) const {
     return p;
 }
 
+bool PromptPath::feed(const float* x, int rows, int64_t K, cudaStream_t st) {
+    const size_t room = input_bytes(m_.geo(), rows_, true);
+    const size_t f16 = (size_t) rows * (size_t) K * 2;
+    if (mx::tile16_here() && f16 <= room) {
+        mx::rows_f16(x, (int64_t) rows * K, act_, st);
+        return true;
+    }
+    if (mx::act_bytes(rows, K) > room)
+        throw std::runtime_error("mistral5 prompt: an input of " + std::to_string(K) + " columns is past its buffer");
+    mx::quantize_tokens(x, rows, K, K, act_, st);
+    return false;
+}
+
 void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st) {
     plan_rows(rows, st);
-    mx::quantize_tokens(x, rows, m.K, m.K, act_, st);
+    const bool af = feed(x, rows, m.K, st);
     mx::Product p = one(m, act_, rows);
+    p.f16 = mx::tile16_here();
+    p.act_f16 = af;
     p.dst = y;
     p.ld_dst = m.rows;
     mx::run(p, st);
@@ -574,13 +609,15 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
 
 void PromptPath::mlp(const Mx8& up, const Mx8& down, const float* x, int rows, float* y, cudaStream_t st) {
     plan_rows(rows, st);
-    mx::quantize_tokens(x, rows, up.K, up.K, act_, st);
+    const bool af = feed(x, rows, up.K, st);
     mx::Product u = one(up, act_, rows);
+    u.f16 = u.act_f16 = af;
     u.relu2_act = eb_.xq_h;   // H [rows][up.rows] in MXFP8 planes straight from the product
     u.relu2_rows = rows;
     u.relu2_cap = m_.geo().clamp;
     mx::run(u, st);
     mx::Product d = one(down, eb_.xq_h, rows);
+    d.f16 = mx::tile16_here();
     d.dst = y;
     d.ld_dst = down.rows;
     mx::run(d, st);
@@ -630,10 +667,12 @@ size_t ExpertBufs::hidden_bytes(const Geometry& g, int rows) {
 
 void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long long* up_blobs,
                      const unsigned long long* dn_blobs, const void* xq_lat, int64_t lat_rows, const int32_t* ids, int rows,
-                     int64_t max_pairs, float* out, cudaStream_t st) {
+                     int64_t max_pairs, float* out, cudaStream_t st, bool lat_f16) {
     const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp;
+    const bool use_tile16 = lat_f16 && mx::tile16_here();
     bk::moe_sort(ids, rows, g.n_used, NE, b.sort_scr, b.bounds, b.tok, b.dst, b.exp, st);
-    mx::plan_blocks_w4(b.bounds, NE, b.blk, st);
+    if (use_tile16) mx::plan_blocks(b.bounds, NE, b.blk, st);
+    else mx::plan_blocks_w4(b.bounds, NE, b.blk, st);
     mx::Product up;   // W4A8: MXFP4 expert weights and MXFP8 activation planes
     up.blobs = up_blobs;
     up.w_rows = F;
@@ -643,17 +682,19 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
     up.act_rows = lat_rows;
     up.bounds = b.bounds;
     up.blk_off = b.blk;
-    up.blocks = mx::max_blocks_w4(max_pairs, NE);
+    up.blocks = use_tile16 ? mx::max_blocks(max_pairs, NE) : mx::max_blocks_w4(max_pairs, NE);
     up.ids = b.tok;
     up.w_mxfp4 = true;
     // Only this routed projection geometry opts in; the down product inherits the choice.
     up.prefer_w4_wmma = LT == 768 && F == 4096;
+    up.f16 = up.act_f16 = use_tile16;
     up.relu2_act = b.xq_h;   // the squared ReLU rounded to MXFP8 in the product's epilogue: H never lands in FP32
     up.relu2_rows = max_pairs;
     up.relu2_cap = g.clamp;
     mx::run(up, st);
     mx::Product dn = up;
     dn.relu2_act = nullptr;
+    dn.act_f16 = false;
     dn.blobs = dn_blobs;
     dn.w_rows = LT;
     dn.w_cols = F;
@@ -669,11 +710,11 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
-    mx::quantize_tokens(lat, rows, LT, LT, act_, st);
+    const bool lat_f16 = feed(lat, rows, LT, st);
     if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
     expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
                     reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), act_, rows, ids, rows,
-                    (int64_t) rows * g.n_used, out, st);
+                    (int64_t) rows * g.n_used, out, st, lat_f16);
     if (staging_ && !hold_) {
         cudaEventRecord(done_[l & 1], st);   // only the last chunk releases the layer's staging
         // Let the first sort and products launch before another transfer can block their first use.

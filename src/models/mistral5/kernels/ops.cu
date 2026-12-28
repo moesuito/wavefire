@@ -744,6 +744,140 @@ __global__ void __launch_bounds__((kScanBlkWarps + 1) * 32) gdp_scan_prompt_kern
         *reinterpret_cast<float4*>(orow + (c * 8 + part) * 4) = make_float4(s[4 * c], s[4 * c + 1], s[4 * c + 2], s[4 * c + 3]);
 }
 
+#if defined(__HIPCC__)
+// Register-resident DeltaProduct prompt scan: U value rows per lane, keeping each row's keys in registers between
+// the dot products and the update. W waves per block: with W * U = 4 the grid keeps one block per compute unit.
+template <int N, int U, int B, int W>
+__global__ void __launch_bounds__(W * 32) gdp_scan_prompt_wide_kernel(const float* __restrict__ conv, int64_t ld,
+                                                                      const float* __restrict__ ab, int64_t ld_ab,
+                                                                      const float* __restrict__ state,
+                                                                      float* __restrict__ state_out, int rows, int heads,
+                                                                      float* __restrict__ out) {
+    constexpr int WR = W * kScanRowsWarp, BR = WR * U;        // value rows of a block
+    constexpr int RS = kGdpK * (1 + N) + kScanRec + N * BR;   // a staged row's floats
+    constexpr int REC = kGdpK * (1 + N), VOFF = REC + kScanRec;
+    static_assert(1 + N + N * (N - 1) / 2 + N <= kScanRec && RS % 4 == 0 && kGdpV % BR == 0, "a row's staging");
+    constexpr int R4 = RS / 4, T = W * 32, IT = (B * R4 + T - 1) / T;
+    extern __shared__ __align__(16) float stage[];
+    bk::pdl_wait();
+    const int tid = threadIdx.x, lane = tid & 31, wl = tid >> 5, part = lane & 7, rl = lane >> 3;
+    const int h = blockIdx.x / (kGdpV / BR), v0 = blockIdx.x % (kGdpV / BR) * BR;
+    const int qc = heads * kGdpK, kc = heads * N * kGdpK;
+    const int vl = wl * kScanRowsWarp + rl;   // the lane's rows: vl, vl + WR, ...
+    float s[U][16];
+#pragma unroll
+    for (int u = 0; u < U; ++u)
+#pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            const float4 t = *reinterpret_cast<const float4*>(state + ((size_t) h * kGdpV + v0 + vl + u * WR) * kGdpK + (c * 8 + part) * 4);
+            s[u][4 * c] = t.x, s[u][4 * c + 1] = t.y, s[u][4 * c + 2] = t.z, s[u][4 * c + 3] = t.w;
+        }
+    const float qscale = 1.0f / sqrtf((float) kGdpK);
+    float4 nx[IT];
+#pragma unroll
+    for (int it = 0; it < IT; ++it) nx[it] = make_float4(0.f, 0.f, 0.f, 0.f);
+#pragma unroll 1
+    for (int b0 = -B; b0 < rows; b0 += B) {   // the first turn only loads
+        if (b0 >= 0) {
+            __syncthreads();
+#pragma unroll
+            for (int it = 0; it < IT; ++it) {
+                const int i = tid + it * T;
+                if (i < B * R4) reinterpret_cast<float4*>(stage)[i] = nx[it];
+            }
+            __syncthreads();
+        }
+#pragma unroll
+        for (int it = 0; it < IT; ++it) {
+            // one address without branches, clamped into the rows, so all loads are in flight together
+            const int i = min(tid + it * T, B * R4 - 1), br = i / R4, c4 = i % R4;
+            const size_t r = (size_t) min(b0 + B + br, rows - 1);
+            const int o = 4 * (c4 - VOFF / 4), j = o >= BR ? o / BR : 0;
+            const int kcol = c4 < kGdpK / 4 ? h * kGdpK + 4 * c4 : qc + h * N * kGdpK + 4 * (c4 - kGdpK / 4);
+            const int vcol = qc + kc + (h * N + j) * kGdpV + v0 + (o - j * BR);
+            const int rcol = heads * (1 + N) + h * kScanRec + 4 * (c4 - REC / 4);
+            const bool rec = c4 >= REC / 4 && c4 < VOFF / 4;
+            const float* src = rec ? ab + r * ld_ab + rcol : conv + r * ld + (c4 < REC / 4 ? kcol : vcol);
+            nx[it] = *reinterpret_cast<const float4*>(src);
+        }
+        if (b0 < 0) continue;
+        const int m = min(B, rows - b0);
+#pragma unroll 1
+        for (int sl = 0; sl < m; ++sl) {
+            const int r = b0 + sl;
+            const float* row = stage + (size_t) sl * RS;
+            float sc[kScanRec];
+#pragma unroll
+            for (int i = 0; i < kScanRec / 4; ++i) {
+                const float4 t4 = *reinterpret_cast<const float4*>(row + REC + i * 4);
+                sc[4 * i] = t4.x, sc[4 * i + 1] = t4.y, sc[4 * i + 2] = t4.z, sc[4 * i + 3] = t4.w;
+            }
+            float values[U][N];
+#pragma unroll
+            for (int u = 0; u < U; ++u)
+#pragma unroll
+                for (int j = 0; j < N; ++j) values[u][j] = row[VOFF + j * BR + vl + u * WR];
+            float4 key[N + 1][4];
+#pragma unroll
+            for (int j = 0; j <= N; ++j)
+#pragma unroll
+                for (int c = 0; c < 4; ++c) key[j][c] = *reinterpret_cast<const float4*>(row + kGdpK * (j == N ? 0 : 1 + j) + (c * 8 + part) * 4);
+            float x[U][N + 1];
+#pragma unroll
+            for (int j = 0; j <= N; ++j)
+#pragma unroll
+                for (int u = 0; u < U; ++u) {
+                    float acc = 0.f;
+#pragma unroll
+                    for (int c = 0; c < 4; ++c) {
+                        const float4 k = key[j][c];
+                        acc += s[u][4 * c] * k.x + s[u][4 * c + 1] * k.y + s[u][4 * c + 2] * k.z + s[u][4 * c + 3] * k.w;
+                    }
+                    x[u][j] = acc;
+                }
+#pragma unroll
+            for (int off = 4; off >= 1; off >>= 1)
+#pragma unroll
+                for (int u = 0; u < U; ++u)
+#pragma unroll
+                    for (int j = 0; j <= N; ++j) x[u][j] += __shfl_xor_sync(0xffffffffu, x[u][j], off);
+            const float decay = sc[0];
+#pragma unroll
+            for (int u = 0; u < U; ++u) {
+                float d[N];
+#pragma unroll
+                for (int j = 0; j < N; ++j) {
+                    float sk = decay * x[u][j];
+#pragma unroll
+                    for (int i = 0; i < j; ++i) sk += d[i] * sc[1 + N + i * (2 * N - i - 1) / 2 + (j - i - 1)];
+                    d[j] = sc[1 + j] * (values[u][j] - sk);
+                }
+                float o = decay * x[u][N];
+#pragma unroll
+                for (int j = 0; j < N; ++j) o += d[j] * sc[1 + N + N * (N - 1) / 2 + j];
+                if (part == 0 && out) out[((size_t) r * heads + h) * kGdpV + v0 + vl + u * WR] = o * qscale;
+#pragma unroll
+                for (int c = 0; c < 4; ++c) {
+                    float a[4] = {s[u][4 * c] * decay, s[u][4 * c + 1] * decay, s[u][4 * c + 2] * decay, s[u][4 * c + 3] * decay};
+#pragma unroll
+                    for (int j = 0; j < N; ++j) {
+                        const float4 k = key[j][c];
+                        a[0] += d[j] * k.x, a[1] += d[j] * k.y, a[2] += d[j] * k.z, a[3] += d[j] * k.w;
+                    }
+                    s[u][4 * c] = a[0], s[u][4 * c + 1] = a[1], s[u][4 * c + 2] = a[2], s[u][4 * c + 3] = a[3];
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int u = 0; u < U; ++u)
+#pragma unroll
+        for (int c = 0; c < 4; ++c)
+            *reinterpret_cast<float4*>(state_out + ((size_t) h * kGdpV + v0 + vl + u * WR) * kGdpK + (c * 8 + part) * 4) =
+                make_float4(s[u][4 * c], s[u][4 * c + 1], s[u][4 * c + 2], s[u][4 * c + 3]);
+}
+#endif
+
 // A warp per (row, head): kGdpV values, 2 a lane.
 __global__ void gdp_gate_norm_kernel(const float* __restrict__ x, const float* __restrict__ gate, int64_t ld,
                                      const float* __restrict__ w, float eps, int heads, float* __restrict__ y,
@@ -990,6 +1124,20 @@ void gdp_scan_prompt(const float* conv, int64_t ld, const float* ab, int64_t ld_
         const size_t smem = (size_t) kScanStages * (kGdpK * (1 + n) + kScanRec + n * kScanBlkRows) * sizeof(float) + 2 * kScanStages * 8;
         bk::launch_pdl(kernel, grid, dim3((kScanBlkWarps + 1) * 32), smem, st, conv, ld, ab, ld_ab, state, state_out, rows, s.heads, out);
     };
+#if defined(__HIPCC__)
+    static const bool wide = [] {
+        const char* e = std::getenv("BASALT_MISTRAL5_REG_SCAN");
+        return !(e && e[0] == '0');
+    }();
+    if (s.n == 3 && wide) {
+        constexpr int U = 1, B = 8, W = 4, BR = W * kScanRowsWarp * U;
+        const size_t smem = (size_t) B * (kGdpK * 4 + kScanRec + 3 * BR) * sizeof(float);
+        bk::launch_pdl(gdp_scan_prompt_wide_kernel<3, U, B, W>, dim3((unsigned) (s.heads * (kGdpV / BR))), dim3((unsigned) W * 32), smem, st,
+                       conv, ld, ab, ld_ab, state, state_out, rows, s.heads, out);
+        check("gdp_scan_prompt");
+        return;
+    }
+#endif
     switch (s.n) {
     case 1: go(gdp_scan_prompt_kernel<1>, 1); break;
     case 2: go(gdp_scan_prompt_kernel<2>, 2); break;

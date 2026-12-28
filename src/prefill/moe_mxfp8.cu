@@ -3,6 +3,7 @@
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/log.hpp"
 
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include "moe_mxfp8_w4_dispatch.hpp"
@@ -1168,6 +1169,248 @@ __global__ __launch_bounds__(128) void moe_mx_run_wmma_gfx12_kernel(Product p) {
 #endif
 }
 
+struct __attribute__((packed)) PackedU32 {   // the codes of a 17-byte block start at any byte
+    uint32_t u;
+};
+
+__device__ __forceinline__ uint32_t e2m1x4_to_f16hi(uint32_t nib) {   // four codes as the high bytes of their FP16 values
+    return __builtin_amdgcn_perm(0x46444240u, 0x3E3C3800u, nib & 0x07070707u) | ((nib & 0x08080808u) << 4);
+}
+
+#if defined(__HIP_DEVICE_COMPILE__)
+__device__ __forceinline__ void r_load16(uint4& d, const uint8_t __attribute__((address_space(1)))* s) {
+    const auto* q = reinterpret_cast<const uint32_t __attribute__((address_space(1)))*>(s);
+    d = make_uint4(q[0], q[1], q[2], q[3]);
+}
+#endif
+
+// gfx11 128 x 128 tile in FP16. Codes and scales become FP16 with bit operations and one packed multiply per pair
+// (weights scaled by 2^8, sums by 2^-8 so the smallest codes stay exact). AF: FP16 rows [act_rows][w_cols] in act.
+// R2: tanh as a rational function, scale and codes with bit operations. ALL: one matrix over consecutive rows.
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+                                        defined(__gfx1150__) || defined(__gfx1151__))
+#define BASALT_MISTRAL5_TILE16 1
+using v16h16 = _Float16 __attribute__((ext_vector_type(16)));
+using v2h16 = _Float16 __attribute__((ext_vector_type(2)));
+constexpr int kGain16 = 8;
+__device__ __forceinline__ uint32_t scale16(uint32_t e, int up) {   // 2^(e - 127 + up), twice
+    const int x = (int) e - 127 + 15 + up;
+    return x < 1 ? 0u : (uint32_t) min(x, 30) * 0x04000400u;
+}
+__device__ __forceinline__ uint32_t mul16(uint32_t a, uint32_t s) {
+    v2h16 x, y;
+    __builtin_memcpy(&x, &a, 4);
+    __builtin_memcpy(&y, &s, 4);
+    x *= y;
+    __builtin_memcpy(&a, &x, 4);
+    return a;
+}
+__device__ __forceinline__ uint4 e4m3_f16(uint32_t a, uint32_t b, uint32_t s) {
+    return make_uint4(mul16(e4m3x2_to_f16x2_2m8(a, 0x010C000Cu), s), mul16(e4m3x2_to_f16x2_2m8(a, 0x030C020Cu), s),
+                      mul16(e4m3x2_to_f16x2_2m8(b, 0x010C000Cu), s), mul16(e4m3x2_to_f16x2_2m8(b, 0x030C020Cu), s));
+}
+__device__ __forceinline__ uint4 e2m1_f16(uint32_t a, uint32_t b, uint32_t s) {
+    const uint32_t x = e2m1x4_to_f16hi(a), y = e2m1x4_to_f16hi(b);
+    return make_uint4(mul16(__builtin_amdgcn_perm(0u, x, 0x010C000Cu), s), mul16(__builtin_amdgcn_perm(0u, x, 0x030C020Cu), s),
+                      mul16(__builtin_amdgcn_perm(0u, y, 0x010C000Cu), s), mul16(__builtin_amdgcn_perm(0u, y, 0x030C020Cu), s));
+}
+__device__ __forceinline__ float tanh_pos(float x) {   // x >= 0
+    x = fminf(x, 7.90533f);
+    const float q = x * x;
+    float a = fmaf(q, -2.76076847742355e-16f, 2.00018790482477e-13f);
+    a = fmaf(a, q, -8.60467152213735e-11f), a = fmaf(a, q, 5.12229709037114e-08f), a = fmaf(a, q, 1.48572235717979e-05f);
+    a = fmaf(a, q, 6.37261928875436e-04f), a = fmaf(a, q, 4.89352455891786e-03f);
+    float b = fmaf(q, 1.19825839466702e-06f, 1.18534705686654e-04f);
+    b = fmaf(b, q, 2.26843463243900e-03f), b = fmaf(b, q, 4.89352518554385e-03f);
+    return x * a * __builtin_amdgcn_rcpf(b);
+}
+// f32_to_ue8m0 and f32_to_e4m3 for values >= 0: the smallest power of two with amax <= 448 * 2^k, then round to even
+__device__ __forceinline__ int scale_of(float amax) { return max((int) ((__float_as_uint(amax) + 0x1FFFFFu) >> 23) - 8, 0); }
+__device__ __forceinline__ uint8_t code_of(float h, float f) {
+    const uint32_t u = __float_as_uint(h * f);
+    return (uint8_t) ((u + 0x7FFFFu + ((u >> 20) & 1u)) >> 20);
+}
+#endif
+template <bool W4, bool R2, bool AF, bool ALL>
+__global__ __launch_bounds__(256, 2) void moe_mxfp8_run_tile16_kernel(Product p) {
+#if defined(BASALT_MISTRAL5_TILE16)
+    using GBytes = const uint8_t __attribute__((address_space(1)))*;
+    const int64_t blk_id = blockIdx.y;
+    if (blk_id >= p.blk_off[p.n]) return;
+    int e = 0;
+    if constexpr (!ALL) {
+        int lo = 0, hi = p.n - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) >> 1;
+            if (p.blk_off[mid] <= blk_id) lo = mid;
+            else hi = mid - 1;
+        }
+        e = lo;
+    }
+    const int32_t row_base = p.bounds[e] + (int32_t) (blk_id - p.blk_off[e]) * 128, tile_rows = min(128, p.bounds[e + 1] - row_base);
+    if (tile_rows <= 0) return;
+    const int64_t n0 = (int64_t) blockIdx.x * 128;
+    const GBytes w = reinterpret_cast<GBytes>((p.blobs ? (uintptr_t) p.blobs[e] : reinterpret_cast<uintptr_t>(p.base + (size_t) e * p.stride)) + p.w_off);
+    const int64_t row_bytes = W4 ? (p.w_cols / 32) * 17 : (p.w_cols / 128) * 132, n_sub64 = p.w_cols / 64;
+    const GBytes a_codes = reinterpret_cast<GBytes>((uintptr_t) p.act), a_scales = a_codes + scale_off(p.act_rows, p.w_cols);
+    __shared__ __align__(16) uint4 sa[128][8];
+    __shared__ __align__(16) uint4 sw[128][8];
+    const int tid = (int) threadIdx.x, warp = tid >> 5, lane = tid & 31, l_row = lane & 15;
+    const int q4 = tid & 3, lr0 = tid >> 2, z = lr0 & 7, i0 = (q4 * 2) ^ z, i1 = (q4 * 2 + 1) ^ z;
+    const auto frag = [](const uint4* r, int ks, int row_id) -> v16h16 {
+        const int s = row_id & 7;
+        uint4 v[2];
+        v[0] = r[(ks * 2) ^ s];
+        v[1] = r[(ks * 2 + 1) ^ s];
+        v16h16 f;
+        __builtin_memcpy(&f, v, 32);
+        return f;
+    };
+    // every load has a real address and no branch: a row past the tile reads the tile's first row and counts as zero (its mask)
+    size_t ac[2], as[2], wo[2];
+    uint32_t am[2];
+#pragma unroll
+    for (int pr = 0; pr < 2; ++pr) {
+        const int lr = pr * 64 + lr0, at = row_base + (lr < tile_rows ? lr : 0);
+        am[pr] = lr < tile_rows ? ~0u : 0u;
+        const int64_t ar = p.ids ? (int64_t) p.ids[at] : (int64_t) at;
+        ac[pr] = AF ? (size_t) (ar * p.w_cols * 2 + q4 * 32) : (size_t) (ar * p.w_cols + q4 * 16);
+        as[pr] = (size_t) (ar * (p.w_cols / 32) + (q4 >> 1));
+        wo[pr] = (size_t) ((n0 + lr) * row_bytes);
+    }
+    uint4 a0, a1, a2, a3, b0, b1;   // AF: the two rows' 16 values each; else their codes in a0, a1
+    uint32_t as0 = 0u, as1 = 0u, bs0 = 0u, bs1 = 0u;
+    const auto load = [&](int64_t sb) {
+        if constexpr (AF) {
+            r_load16(a0, a_codes + ac[0] + (size_t) sb * 128u), r_load16(a1, a_codes + ac[0] + (size_t) sb * 128u + 16u);
+            r_load16(a2, a_codes + ac[1] + (size_t) sb * 128u), r_load16(a3, a_codes + ac[1] + (size_t) sb * 128u + 16u);
+        } else {
+            r_load16(a0, a_codes + ac[0] + (size_t) sb * 64u), r_load16(a1, a_codes + ac[1] + (size_t) sb * 64u);
+            as0 = a_scales[as[0] + (size_t) sb * 2u], as1 = a_scales[as[1] + (size_t) sb * 2u];
+        }
+        if constexpr (W4) {
+            using GU = const PackedU32 __attribute__((address_space(1)))*;
+            const size_t off = (size_t) (sb * 2 + (q4 >> 1)) * 17u;
+            const GU v = reinterpret_cast<GU>(w + wo[0] + off + 1u), u = reinterpret_cast<GU>(w + wo[1] + off + 1u);
+            b0 = make_uint4(v[0].u, v[1].u, v[2].u, v[3].u), b1 = make_uint4(u[0].u, u[1].u, u[2].u, u[3].u);
+            bs0 = w[wo[0] + off], bs1 = w[wo[1] + off];
+        } else {
+            const size_t blk = (size_t) (sb >> 1) * 132u;
+            const size_t qo = blk + 4u + (size_t) (sb & 1) * 64u + (size_t) q4 * 16u, so = blk + (size_t) (sb & 1) * 2u + (size_t) (q4 >> 1);
+            r_load16(b0, w + wo[0] + qo), r_load16(b1, w + wo[1] + qo);
+            bs0 = w[wo[0] + so], bs1 = w[wo[1] + so];
+        }
+    };
+    const auto store = [&] {
+        const auto masked = [](uint4 v, uint32_t m) { return make_uint4(v.x & m, v.y & m, v.z & m, v.w & m); };
+        if constexpr (AF) {
+            sa[lr0][i0] = masked(a0, am[0]), sa[lr0][i1] = masked(a1, am[0]), sa[64 + lr0][i0] = masked(a2, am[1]), sa[64 + lr0][i1] = masked(a3, am[1]);
+        } else {
+            const uint32_t s0 = scale16(as0, 8), s1 = scale16(as1, 8);
+            const uint4 x0 = masked(a0, am[0]), x1 = masked(a1, am[1]);
+            sa[lr0][i0] = e4m3_f16(x0.x, x0.y, s0), sa[lr0][i1] = e4m3_f16(x0.z, x0.w, s0);
+            sa[64 + lr0][i0] = e4m3_f16(x1.x, x1.y, s1), sa[64 + lr0][i1] = e4m3_f16(x1.z, x1.w, s1);
+        }
+        if constexpr (W4) {
+            const int sh = (q4 & 1) * 4;
+            const uint32_t s0 = scale16(bs0, kGain16), s1 = scale16(bs1, kGain16);
+            sw[lr0][i0] = e2m1_f16(b0.x >> sh, b0.y >> sh, s0), sw[lr0][i1] = e2m1_f16(b0.z >> sh, b0.w >> sh, s0);
+            sw[64 + lr0][i0] = e2m1_f16(b1.x >> sh, b1.y >> sh, s1), sw[64 + lr0][i1] = e2m1_f16(b1.z >> sh, b1.w >> sh, s1);
+        } else {
+            const uint32_t s0 = scale16(bs0, kGain16 + 8), s1 = scale16(bs1, kGain16 + 8);
+            sw[lr0][i0] = e4m3_f16(b0.x, b0.y, s0), sw[lr0][i1] = e4m3_f16(b0.z, b0.w, s0);
+            sw[64 + lr0][i0] = e4m3_f16(b1.x, b1.y, s1), sw[64 + lr0][i1] = e4m3_f16(b1.z, b1.w, s1);
+        }
+    };
+    load(0);
+    store();
+    __syncthreads();
+    const int wm = warp >> 1, wn = warp & 1, ma = wm * 32 + l_row, wb = wn * 64 + l_row;
+    const bool work = ALL || wm * 32 < tile_rows, both = ALL || wm * 32 + 16 < tile_rows;
+    v8f32 acc[2][4] = {};
+    for (int64_t sb = 0; sb < n_sub64; ++sb) {
+        if (sb + 1 < n_sub64) load(sb + 1);
+        if (work) {
+#pragma unroll 1
+            for (int ks = 0; ks < 4; ++ks) {
+                const v16h16 y0 = frag(sw[wb], ks, wb), y1 = frag(sw[wb + 16], ks, wb + 16), x0 = frag(sa[ma], ks, ma), y2 = frag(sw[wb + 32], ks, wb + 32);
+                acc[0][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x0, y0, acc[0][0]);
+                const v16h16 y3 = frag(sw[wb + 48], ks, wb + 48);
+                acc[0][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x0, y1, acc[0][1]);
+                const v16h16 x1 = frag(sa[ma + 16], ks, ma + 16);
+                acc[0][2] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x0, y2, acc[0][2]);
+                acc[0][3] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x0, y3, acc[0][3]);
+                if (both) {
+                    acc[1][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x1, y0, acc[1][0]);
+                    acc[1][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x1, y1, acc[1][1]);
+                    acc[1][2] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x1, y2, acc[1][2]);
+                    acc[1][3] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(x1, y3, acc[1][3]);
+                }
+                __builtin_amdgcn_sched_barrier(0);
+            }
+        }
+        if (sb + 1 < n_sub64) {
+            __syncthreads();
+            store();
+            __syncthreads();
+        }
+    }
+    if (!work) return;
+    constexpr float down = 1.0f / (float) (1 << kGain16);
+    const float ic = R2 ? 1.0f / p.relu2_cap : 0.0f;
+#pragma unroll
+    for (int mi = 0; mi < 2; ++mi) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int lr = wm * 32 + mi * 16 + (lane >> 4) + 2 * i;
+            const bool in = lr < tile_rows;
+            const int32_t row = row_base + lr;
+            const int64_t dr = !ALL && in && p.dst_ids ? (int64_t) p.dst_ids[row] : (int64_t) row;
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {   // 32 weight rows
+                const int64_t oc = n0 + wn * 64 + h * 32 + l_row;
+                const float v0 = acc[mi][2 * h][i] * down, v1 = acc[mi][2 * h + 1][i] * down;
+                if constexpr (R2) {   // the shuffles run for rows past the tile too
+                    const float g0 = p.relu2_cap * tanh_pos(fmaxf(v0, 0.0f) * ic), g1 = p.relu2_cap * tanh_pos(fmaxf(v1, 0.0f) * ic);
+                    const float h0 = g0 * g0, h1 = g1 * g1;
+                    float amax = fmaxf(h0, h1);
+#pragma unroll
+                    for (int off = 8; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+                    const int sc = scale_of(amax);
+                    const float f = __uint_as_float((uint32_t) (134 - sc) << 23);   // 2^(127 - sc) in E4M3's bias
+                    if (in) {
+                        auto* codes = static_cast<uint8_t*>(p.relu2_act) + dr * p.w_rows + oc;
+                        codes[0] = code_of(h0, f), codes[16] = code_of(h1, f);
+                        if (l_row == 0) static_cast<uint8_t*>(p.relu2_act)[scale_off(p.relu2_rows, p.w_rows) + dr * (p.w_rows / 32) + (oc >> 5)] = (uint8_t) sc;
+                    }
+                } else if (in) {
+                    float* o = p.dst + dr * p.ld_dst + oc;
+                    o[0] = v0, o[16] = v1;
+                }
+            }
+        }
+    }
+#else
+    (void) p;
+#endif
+}
+__global__ void rows_f16_kernel(const float* __restrict__ x, uint16_t* __restrict__ y, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
+#pragma unroll
+    for (int k = 0; k < 4; ++k)   // four values a thread
+        if (const int64_t j = i + (int64_t) gridDim.x * 256 * k; j < n) y[j] = basalt::kernels::f16_from_f32(fminf(fmaxf(x[j], -65504.0f), 65504.0f));
+}
+
+bool is_gfx11_device() {
+    static const bool v = []() {
+        int dev = 0;
+        hipDeviceProp_t prop{};
+        if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&prop, dev) != hipSuccess) return false;
+        return std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
+    }();
+    return v;
+}
+
 bool is_gfx12_device() {
     static const bool v = []() {
         int dev = 0;
@@ -1457,6 +1700,24 @@ void detail::run_scalar(const Product& p, void* stream) {
 }
 void run(const Product& p, void* stream) {
     if (p.n <= 0 || p.blocks <= 0) return;
+    const bool tile16 = p.f16 && is_gfx11_device() && !p.swiglu &&
+                        (p.w_cols & 63) == 0 && (p.w_rows & 127) == 0;
+    if (tile16) {
+        const dim3 grid((unsigned) (p.w_rows / 128), (unsigned) p.blocks);
+        const auto go = [&](auto kernel) { kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(p); };
+        const bool af = p.act_f16;
+        const bool all = p.n == 1 && !p.ids && !p.dst_ids;
+        if (p.w_mxfp4 && p.relu2_act && af) return go(moe_mxfp8_run_tile16_kernel<true, true, true, false>);
+        if (p.w_mxfp4 && !p.relu2_act && !af) return go(moe_mxfp8_run_tile16_kernel<true, false, false, false>);
+        if (!p.w_mxfp4 && all && p.relu2_act && af) return go(moe_mxfp8_run_tile16_kernel<false, true, true, true>);
+        if (!p.w_mxfp4 && all && !p.relu2_act && !p.dst_f16)
+            return af ? go(moe_mxfp8_run_tile16_kernel<false, false, true, true>)
+                      : go(moe_mxfp8_run_tile16_kernel<false, false, false, true>);
+    }
+    if (p.act_f16) {
+        basalt::log::error("basalt", "prefill mxfp8: no FP16 input for this product");
+        std::exit(1);
+    }
     if (p.w_mxfp4 || p.relu2_act != nullptr) {
         if (!detail::try_run_w4_wmma(p, stream) && !detail::try_run_relu2_mx8_wmma(p, stream))
             detail::run_scalar(p, stream);
@@ -1492,6 +1753,19 @@ void run(const Product& p, void* stream) {
     }
 }
 
+bool tile16_here() {
+    static const bool on = [] {
+        const char* e = std::getenv("BASALT_MISTRAL5_FP16_PREFILL");
+        return is_gfx11_device() && !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+void rows_f16(const float* x, int64_t n, void* act, void* stream) {
+    if (n <= 0) return;
+    rows_f16_kernel<<<(unsigned) ((n + 1023) / 1024), 256, 0, (cudaStream_t) stream>>>(x, static_cast<uint16_t*>(act), n);
+}
+
 }  // namespace basalt::prefill::mxfp8
 #else
 #include <cuda_fp16.h>
@@ -1500,8 +1774,6 @@ void run(const Product& p, void* stream) {
 
 #include <atomic>
 #include <cstdlib>
-
-#include "basalt/log.hpp"
 
 namespace basalt::prefill::mxfp8 {
 namespace {
@@ -2010,6 +2282,9 @@ void run(const Product& p, void* stream) {
     else                         gemm_kernel<false, false><<<grid, kThreads, kSmemBytes, s>>>(a);
     ck("run");
 }
+
+bool tile16_here() { return false; }
+void rows_f16(const float*, int64_t, void*, void*) {}
 
 }  // namespace basalt::prefill::mxfp8
 #endif  // BASALT_BACKEND_HIP

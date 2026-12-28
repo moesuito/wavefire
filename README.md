@@ -95,6 +95,8 @@ cmake --build build --target basalt basalt-bench basalt-device
 .\build\bin\basalt.exe serve models\Qwen4-35B-A3B-STQ-3.000bpw-16GB.caldera --port 8080
 ```
 
+> **Windows HIP SDK 7.2.3:** If a source-built `basalt.exe` fails at startup with `hipMalloc` `0xC0000005` or `Couldn't create blit kernels!` (tracked upstream in `ROCm/TheRock#10710`), copy or run `basalt.exe` from inside `%HIP_PATH%\bin`.
+
 See [docs/building.md](docs/building.md) and [docs/running.md](docs/running.md) for full build flags, CLI options, and API usage.
 
 ## Models

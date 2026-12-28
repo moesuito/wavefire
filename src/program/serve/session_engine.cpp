@@ -251,9 +251,10 @@ public:
             if (at_exit) disk.flush();   // one image in RAM at a time
             const int64_t positions = (int64_t) ids.size();
             const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
-            // RAM does not admit the image: written from the session, with no image of it in RAM; the writer's queue
-            // holds none of it, so its cap does not apply (write_streamed asks the disk tier whether it takes it)
-            if (session().streams_cells() && !capture_admit(snapshot, floor)) {
+            // RAM tier disabled (--conversation-cache-mib 0) or RAM does not admit the image: written from the session,
+            // with no image of it in RAM; the writer's queue holds none of it, so its cap does not apply
+            // (write_streamed asks the disk tier whether it takes it).
+            if (session().streams_cells() && (!conversations->enabled() || !capture_admit(snapshot, floor))) {
                 const auto t0 = Clock::now();
                 std::string se;
                 if (!write_streamed(ids, imgs, cks, cvec, std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve()), "disk write", se)) return;
@@ -741,9 +742,9 @@ public:
         // what the disk tier needs held in RAM is only until the writer has it, so it asks the RAM guard's floor, not the
         // RAM tier's
         const uint64_t guard = std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve());
-        // RAM does not admit the whole image: what the disk tier takes is written from the session instead, before the
-        // RAM tier makes room for an image that will not come
-        if (disk_wants && session().streams_cells() && !capture_admit(estimate, floor)) {
+        // RAM tier disabled (--conversation-cache-mib 0) or RAM does not admit the whole image: what the disk tier
+        // takes is written from the session instead, before the RAM tier makes room for an image that will not come.
+        if (disk_wants && session().streams_cells() && (!conversations->enabled() || !capture_admit(estimate, floor))) {
             const auto t0 = Clock::now();
             std::string se;
             bool failed = false;
@@ -1703,7 +1704,9 @@ private:
         const auto* prepared = runtime_.admit_slot == 0 && rt_.o.batch == 1 && rt_.sfx ? &*rt_.sfx : nullptr;
         sl.sfx->sync_and_append(runtime_.live.data(), runtime_.live.size(), x, prepared);
     }
-    bool disk_kv_in_files(bool whole) const override { return !whole && rt_.session().streams_cells(); }
+    bool disk_kv_in_files(bool whole) const override {
+        return rt_.session().streams_cells() && (!whole || !rt_.conversations->enabled());
+    }
     Flow restore_image() override {
         const int64_t positions = (int64_t) incoming->live.ids.size();
         // a conversation stored by a build whose running state had another layout is read again, not mounted

@@ -72,8 +72,16 @@ struct Product {
     int64_t relu2_rows = 0;
     float relu2_cap = 0.0f;
     bool prefer_w4_wmma = false;        ///< internal opt-in for batched W4A8 on supported devices and layouts
+    /// gfx11 (tile16_here()): 128-row tile in FP16. act_f16: act holds unrounded FP16 rows [act_rows][w_cols]
+    /// (rows_f16) in place of the planes.
+    bool f16 = false;
+    bool act_f16 = false;
 };
 
 void run(const Product& p, void* stream);
+
+bool tile16_here();
+/// n FP32 values as FP16, clamped to its range.
+void rows_f16(const float* x, int64_t n, void* act, void* stream);
 
 }  // namespace basalt::prefill::mxfp8
