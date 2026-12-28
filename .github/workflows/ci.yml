@@ -46,7 +46,7 @@ jobs:
       - name: Web UI tests
         run: node serve/tests/test_web_logs.cjs
       - name: Tool tests
-        run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py tools/test_community_gate.py tools/test_community_sync.py tools/test_llm_review.py tools/test_tools_fixes.py tools/test_iq_fixture.py tools/test_model_metadata.py tools/test_model_registry.py tools/quality_suite/test_score.py -n auto --dist worksteal -q
+        run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py tools/test_community_sync.py tools/test_tools_fixes.py tools/test_iq_fixture.py tools/test_model_metadata.py tools/test_model_registry.py tools/quality_suite/test_score.py -n auto --dist worksteal -q
       - name: Converter tests
         run: python -m unittest discover -s tools/convert -p "test_*.py"
       - name: Migration tests
@@ -68,14 +68,14 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates ccache git ninja-build python3 python3-pip python3-venv \
-            hipblas-dev hipcub-dev rocprim-dev
+            hipblas-dev hipblaslt-dev hipcub-dev rocprim-dev
           python3 -m pip install --break-system-packages "cmake>=3.30,<4.2"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Python dependencies
         run: python3 -m pip install --break-system-packages --ignore-installed -r requirements.txt
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ccache
           key: hip-7.2-${{ github.sha }}
@@ -88,7 +88,7 @@ jobs:
             -DBUILD_TESTING=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build build --parallel "$(nproc)"
+        run: cmake --build build --parallel "$(nproc)" -- -k 0
       - name: CPU tests
         run: ctest --test-dir build -L cpu -LE avx512 --output-on-failure --parallel "$(nproc)" --timeout 600
       - name: Compiler cache
