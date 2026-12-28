@@ -11,7 +11,7 @@
 
 
 #include <hip/hip_runtime.h>
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__HIPCC__)
 // HIP's host_defines.h defines __noinline__ and __forceinline__ for non-clang host
 // compilers, which breaks GCC 16 libstdc++ attributes such as [[__gnu__::__noinline__]].
 #undef __noinline__
@@ -499,7 +499,7 @@ template <typename T>
 __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
     return ::__shfl_up_sync(mask, var, delta, width);
 }
-#if 
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__GFX12__)
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     const int x = static_cast<int>(bits);
     int r;

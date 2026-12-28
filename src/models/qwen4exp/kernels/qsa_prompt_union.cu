@@ -895,7 +895,7 @@ struct UnionSmemGfx12 {
     unsigned mask[N / 4];
     struct {
         alignas(16) uint16_t dec[Q8 ? N * 256 : 2 * N * 256];
-#if 
+#if !defined(__gfx1200__) && !defined(__gfx1201__)
         alignas(16) uint8_t codes[Q8 ? N * 256 : 16];
         alignas(16) uint16_t scales[Q8 ? N * 4 : 8];
 #endif

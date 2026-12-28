@@ -11,7 +11,7 @@ using namespace ggml_cuda_mma;
 
 #include "mmq.cuh"
 
-#if 
+#if defined(BASALT_HIP_GFX12)
 #define BASALT_MMQ_HIP_WMMA 1
 #define BASALT_MMQ_HIP_GFX12 1
 
