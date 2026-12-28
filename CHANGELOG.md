@@ -6,8 +6,14 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ## Unreleased
 
+### Added
+
+- A new web UI: Wavefire's look in dark and light, speed charts, draft acceptance, context, VRAM and RAM always in view, and a chat that opens beside the console with coloured code and each reply's figures.
+- [docs/kernel-audit.md](docs/kernel-audit.md): which kernels an RDNA 4 card really runs, what is wrong with them, and what to rewrite first.
+
 ### Fixed
 
+- Qwen4: a token's stored state could differ in its last bits with the size of the window it ran in. The kernel had no parity test on Radeon; it has one now (`gdn_dec_hip_parity`).
 - **Muse Glimmer answered garbage on RDNA 4** from the first public commit (d7370b663) until this fix. A change for RDNA 3, merged from Caldera, altered a kernel both generations shared. The parity test catches it; it had not been run after that merge.
 - Muse Glimmer's W4A4 attention test no longer runs on STQ packs, where it reset the display driver.
 - A resumed reply no longer reads its whole prompt again (235K tokens took 7 minutes). Merged into Caldera too.
@@ -19,6 +25,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
   - int8 projections at 9 tokens: 324 to 52 us.
   - Output head at 9 tokens: 4.63 to 1.57 ms.
   - Hyper-connection reads take 9 to 16 tokens in one tile: structured text 233 to 240 tokens/s, the mean of two alternating runs each.
+  - GDN recurrence for 9 to 16 tokens in one kernel: 1.29 to 0.89 ms of a structured-text window.
   - DFlash 2 short-list search, 8 rows: 848 to 281 us. Its MLP pair: 199 to 93 us. Draft acceptance is unchanged (62.8% and 63.1%).
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)

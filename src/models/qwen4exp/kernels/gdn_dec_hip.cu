@@ -39,7 +39,8 @@ __device__ __forceinline__ float conv_silu_seq(const float (&h)[3], const float 
     const float v0 = t < 3 ? h[t] : x[t - 3];
     const float v1 = t + 1 < 3 ? h[t + 1] : x[t - 2];
     const float v2 = t + 2 < 3 ? h[t + 2] : x[t - 1];
-    const float sum = v0 * w[0] + v1 * w[1] + v2 * w[2] + x[t] * w[3];
+    // spelled out, so that every window width fuses the same products and a token keeps its bits
+    const float sum = fmaf(x[t], w[3], fmaf(v2, w[2], fmaf(v1, w[1], v0 * w[0])));
     return sum * sigmoid_of(sum);
 }
 
@@ -585,7 +586,7 @@ void launch_nj(const DecRecArgs& a, int T, hipStream_t st) {
 }  // namespace
 
 bool dec_gdn_rec_hip_supported(const DecRecArgs& a, int n_tok) {
-    if (n_tok < 1 || n_tok > 8) return false;
+    if (n_tok < 1 || n_tok > 16) return false;   // a warp a token computes alpha and beta, and the block has sixteen
     if (a.n_embd != 2048 && a.n_embd != 2560 && a.n_embd != 3584 && a.n_embd != 4096) return false;
     if (a.h_k <= 0 || a.h_k > 64 || a.h_v <= 0 || (a.h_v % a.h_k) != 0) return false;
     if (a.C != (2 * a.h_k + a.h_v) * kStateDim) return false;
@@ -598,7 +599,8 @@ void dec_gdn_rec_hip(const DecRecArgs& a, int n_tok, void* stream) {
     auto st = static_cast<hipStream_t>(stream);
     if (n_tok == 1) launch_nj<1>(a, 1, st);
     else if (n_tok <= 4) launch_nj<4>(a, n_tok, st);
-    else launch_nj<8>(a, n_tok, st);
+    else if (n_tok <= 8) launch_nj<8>(a, n_tok, st);
+    else launch_nj<16>(a, n_tok, st);
 }
 
 #endif
