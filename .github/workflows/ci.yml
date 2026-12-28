@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a build of main always finishes
 
 jobs:
   lint:
@@ -44,7 +44,7 @@ jobs:
       - name: Server tests
         run: python -m pytest serve/tests -n auto --dist worksteal -q
       - name: Web UI tests
-        run: node serve/tests/test_web_logs.cjs
+        run: for t in serve/tests/test_web_*.cjs; do echo "$t"; node "$t"; done
       - name: Tool tests
         run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py tools/test_community_sync.py tools/test_tools_fixes.py tools/test_iq_fixture.py tools/test_model_metadata.py tools/test_model_registry.py tools/quality_suite/test_score.py -n auto --dist worksteal -q
       - name: Converter tests
