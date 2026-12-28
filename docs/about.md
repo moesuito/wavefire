@@ -1,19 +1,17 @@
-# What is Caldera
+# What is Wavefire
 
-Caldera is a local LLM inference engine for AMD Radeon RDNA 2, RDNA 3, RDNA 3.5, and RDNA 4 GPUs on Linux (ROCm) and Windows (HIP SDK). It runs mixture-of-experts and dense `.caldera` (and `.basalt`) models on a single Radeon GPU, keeping MoE experts that do not fit in VRAM in system RAM, and optionally across multiple GPUs in peer or split mode. The server exposes OpenAI-compatible (`/v1/chat/completions`, `/v1/models`) and Anthropic-compatible (`/v1/messages`) HTTP APIs alongside a built-in web UI.
+Wavefire is a local LLM inference engine for RDNA 4 Radeon cards, Windows first. It runs `.basalt` models on one card and keeps the experts
+of a mixture-of-experts model that do not fit in VRAM in system RAM. The server has OpenAI-compatible (`/v1/chat/completions`, `/v1/models`)
+and Anthropic-compatible (`/v1/messages`) HTTP APIs and a built-in web UI.
 
-Each model is one `.caldera` (or `.basalt`) file; [models](models/index.md) lists the supported architectures and [model-file](model-file.md) documents the pack format. To start, see the [README](../README.md), [running](running.md), and [configuration](configuration/index.md).
+It runs two models, Qwen4-35B-A3B and Muse Glimmer 1.5: [models](models/index.md). The pack format is in [model-file](model-file.md). To start, see the
+[README](../README.md), [running](running.md) and [configuration](configuration/index.md).
 
-## Origin and attribution
+## Origin
 
-Caldera is ported and optimized for AMD Radeon GPUs by Yassin Soliman ([@yassinsolim](https://github.com/yassinsolim)) and [contributors](https://github.com/yassinsolim/caldera/graphs/contributors).
+Wavefire started from [Caldera](https://github.com/yassinsolim/caldera) (MIT), the AMD port by Yassin Soliman
+([@yassinsolim](https://github.com/yassinsolim)) and [contributors](https://github.com/yassinsolim/caldera/graphs/contributors) of
+[Basalt](https://github.com/jesdga95/basalt) (MIT), founded by Jesus Gulfo ([@jesdga95](https://github.com/jesdga95)), which itself started as a fork of
+[Strata](https://github.com/Niko1221/Strata) (MIT). See the README's credits and `THIRD_PARTY_LICENSES` for the full notices.
 
-It is ported from [Basalt](https://github.com/jesdga95/basalt) (MIT), founded by Jesus Gulfo ([@jesdga95](https://github.com/jesdga95)), which started as a fork of [Strata](https://github.com/Niko1221/Strata) (MIT) and adapts work from other open-source projects. See the README's Credits and `THIRD_PARTY_LICENSES` for full notices.
-
-## Where to find Caldera
-
-- Code and releases: [github.com/yassinsolim/caldera](https://github.com/yassinsolim/caldera)
-- Models: [Caldera Models on Hugging Face](https://huggingface.co/collections/yassinsolim/caldera-models-6b207be73ce4a32cf3c4767b)
-- Contributing: [CONTRIBUTING.md](https://github.com/yassinsolim/caldera/blob/main/CONTRIBUTING.md)
-
-Caldera is MIT-licensed.
+The tree as it came from Caldera, with its other models and cards, is on the branch `archive/caldera-base`.
