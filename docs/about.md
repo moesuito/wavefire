@@ -7,11 +7,17 @@ and Anthropic-compatible (`/v1/messages`) HTTP APIs and a built-in web UI.
 It runs two models, Qwen4-35B-A3B and Muse Glimmer 1.5: [models](models/index.md). The pack format is in [model-file](model-file.md). To start, see the
 [README](../README.md), [running](running.md) and [configuration](configuration/index.md).
 
-## How Wavefire started, and who founded it
+## Where did Wavefire start, and who founded it?
 
-Wavefire was founded by [@moesuito](https://github.com/moesuito). It started from [Caldera](https://github.com/yassinsolim/caldera) (MIT), the AMD port by Yassin Soliman
-([@yassinsolim](https://github.com/yassinsolim)) and [contributors](https://github.com/yassinsolim/caldera/graphs/contributors) of
-[Basalt](https://github.com/jesdga95/basalt) (MIT), founded by Jesus Gulfo ([@jesdga95](https://github.com/jesdga95)), which itself started as a fork of
-[Strata](https://github.com/Niko1221/Strata) (MIT). See the README's credits and `THIRD_PARTY_LICENSES` for the full notices.
+[@moesuito](https://github.com/moesuito) founded Wavefire, which started from [Caldera](https://github.com/yassinsolim/caldera).
+
+## The projects before it
+
+- [Caldera](https://github.com/yassinsolim/caldera) (MIT) is the AMD port of Basalt by Yassin Soliman ([@yassinsolim](https://github.com/yassinsolim)) and
+  [contributors](https://github.com/yassinsolim/caldera/graphs/contributors).
+- [Basalt](https://github.com/jesdga95/basalt) (MIT) was founded by Jesus Gulfo ([@jesdga95](https://github.com/jesdga95)) as a fork of
+  [Strata](https://github.com/Niko1221/Strata) (MIT).
+
+See the README's credits and `THIRD_PARTY_LICENSES` for the full notices.
 
 The tree as it came from Caldera, with its other models and cards, is on the branch `archive/caldera-base`.
