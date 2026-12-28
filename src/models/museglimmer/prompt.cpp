@@ -37,7 +37,7 @@ struct PromptPath::Carve {
 };
 
 void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq, bool force_blas) {
-    const size_t C = kChunk, E = (size_t) g.n_embd, qd = (size_t) g.n_head * g.hd, kd = (size_t) g.n_kv * g.hd, F = (size_t) g.n_ff;
+    const size_t C = (size_t) g.chunk, E = (size_t) g.n_embd, qd = (size_t) g.n_head * g.hd, kd = (size_t) g.n_kv * g.hd, F = (size_t) g.n_ff;
     const bool use_draft = drafter && g.draft.layers > 0;
     io_ = c.take<int32_t>(2 * C);
     x_ = c.take<float>(C * E);
@@ -117,8 +117,8 @@ PromptPath::~PromptPath() {
 bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
     m_ = &m;
     const bool use_draft = m.has_drafter();
-    if (cudaMallocHost((void**) &io_h_, 2 * (size_t) kChunk * 4) != cudaSuccess ||
-        (use_draft && cudaMallocHost((void**) &cpos_h_, 3 * (size_t) kChunk * 4) != cudaSuccess) ||
+    if (cudaMallocHost((void**) &io_h_, 2 * (size_t) m.geo().chunk * 4) != cudaSuccess ||
+        (use_draft && cudaMallocHost((void**) &cpos_h_, 3 * (size_t) m.geo().chunk * 4) != cudaSuccess) ||
         cudaEventCreateWithFlags(&staged_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&pace_[0], cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&pace_[1], cudaEventDisableTiming) != cudaSuccess) {
@@ -222,11 +222,12 @@ bool PromptPath::unpark(std::string& err) {
 }
 
 const int32_t* PromptPath::positions(int rows, int64_t pos0, cudaStream_t st) {
+    const int C = m_->geo().chunk;
     cudaEventSynchronize(staged_);
-    for (int i = 0; i < rows; ++i) io_h_[kChunk + i] = (int32_t) (pos0 + i);
-    cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
+    for (int i = 0; i < rows; ++i) io_h_[C + i] = (int32_t) (pos0 + i);
+    cudaMemcpyAsync(io_ + C, io_h_ + C, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
     cudaEventRecord(staged_, st);
-    return io_ + kChunk;
+    return io_ + C;
 }
 
 void PromptPath::picture(const float* rows, int n, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, int l1) {
@@ -241,17 +242,18 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
                        int l1) {
     const MuseGlimmerModel& m = *m_;
     const Geometry& g = m.geo();
+    const int C = g.chunk;
     cudaEventSynchronize(staged_);
     for (int i = 0; i < rows; ++i) {
         io_h_[i] = tokens[i];
-        io_h_[kChunk + i] = (int32_t) (pos0 + i);
+        io_h_[C + i] = (int32_t) (pos0 + i);
     }
     cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
+    cudaMemcpyAsync(io_ + C, io_h_ + C, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
     cudaEventRecord(staged_, st);
     const Mat& em = m.embedding();
     embed_rows(em.w, em.scale, em.rows, io_, rows, g.n_embd, g.rms_eps, x_, st);
-    const int32_t* pos = io_ + kChunk;
+    const int32_t* pos = io_ + C;
     forward(0, l1 < 0 ? g.n_layers : l1, rows, pos0, pos, caches, st, paced);
 }
 

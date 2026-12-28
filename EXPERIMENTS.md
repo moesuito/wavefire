@@ -62,14 +62,6 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** it reads the weights again for every 16 columns.
 - **Try again if:** a tile holds more columns.
 
-### 2,048-token prompt chunks for Muse Glimmer
-- **Result:** works, not worth it
-- **Idea:** bigger chunks use the matrix cores better.
-- **Test:** ABBA at 8K and 16K prompts.
-- **Numbers:** 831, 829 to 857, 854 tokens/s at 8K; 847, 845 to 874, 875 at 16K. About 3%.
-- **Why it failed:** it gains, but takes VRAM a 16 GB card needs for context.
-- **Try again if:** the card has more VRAM.
-
 ### One product for Muse Glimmer's gate and up matrices of different rates
 - **Result:** no gain
 - **Idea:** 36 of 52 layers have different rates and run as two products; Basalt merges them.
@@ -129,3 +121,9 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 ## Worked
 
 Changes that won are in the [changelog](CHANGELOG.md), with their numbers in the commit.
+
+### 2,048-token prompt chunks for Muse Glimmer
+- **Result:** worked at the second look
+- **Idea:** bigger chunks use the matrix cores better.
+- **Numbers:** about 3% at 8K and 16K when first tried, 3.5 to 3.7% at 4K, 8K and 16K when measured again.
+- **Why it was dropped at first:** we feared for the VRAM a long context needs. Worked out, it is about 250 MiB, and a 262K NVFP4 context leaves some 3 GB free on a 16 GB card. Now the start takes it when it fits.

@@ -459,6 +459,16 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const uint64_t n_sess = (uint64_t) std::max(req.sessions, 1);
     card_spare_ = spare;
     pool_spares_ = {spare + vision_extra};
+    // wide prompt chunks where every session's whole context, the reserve and the window graphs still fit beside them
+    if (req.kv_floor == 0) {
+        Geometry w = g;
+        w.chunk = kWideChunk;
+        const uint64_t all = shared_bytes(w, want, kv_, (int) n_sess, has_drafter(), pack_.has_stq) + spare + vision_extra +
+                             n_sess * (kSessionOwn + kSessionGraphs + conv_bytes(w, want, kv_, has_drafter()));
+        if (all <= free_b) pack_.geo.chunk = kWideChunk;
+        basalt::log::info("basalt museglimmer", "prompt chunks of %d tokens (%d need %llu MiB with the reserve, %llu MiB free)", g.chunk, kWideChunk,
+                          (unsigned long long) (all >> 20), (unsigned long long) (free_b >> 20));
+    }
     const uint64_t one_conv =
         shared_bytes(g, want, kv_, (int) n_sess, has_drafter(), pack_.has_stq) + spare + vision_extra + kSessionOwn + conv_bytes(g, want, kv_, has_drafter());
     const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
