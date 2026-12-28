@@ -481,6 +481,85 @@ __global__ void __launch_bounds__(NT) i8p_pack_kernel(uint8_t* __restrict__ w, i
     }
 }
 
+#if defined(BASALT_BACKEND_HIP)
+// Windows past eight columns on RDNA 4: 16 columns a block of the grid's second axis, 32 rows a block of its first.  A warp
+// takes 256 of K, its planes from memory to registers and its codes through the int8 tensor cores; the sums are exact, so a
+// column's bits are the warp-a-row kernels'.
+constexpr int kWideRows = 32, kWideCols = 16;
+constexpr int kWideTo = 32;   // past two passes over the weights the product below is faster
+__global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
+                                                             const int8_t* __restrict__ x, const float* __restrict__ xs,
+                                                             float* __restrict__ y, int n_rows, int ncols) {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
+    using v2i32 = int __attribute__((ext_vector_type(2)));
+    using v8i32 = int __attribute__((ext_vector_type(8)));
+    constexpr int kTiles = kWideRows / 16, kBlocksPerWarp = i8p::kBlocks / WPB;
+    __shared__ int part[WPB][kTiles][kWideCols][16];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, l = lane & 15, half = lane >> 4;
+    const int row0 = blockIdx.x * kWideRows, col0 = blockIdx.y * kWideCols, nc = min(kWideCols, ncols - col0);
+    v4u32 h4[kTiles][kBlocksPerWarp], l4[kTiles][kBlocksPerWarp];
+#pragma unroll
+    for (int t = 0; t < kTiles; ++t) {
+        const uint8_t* const row = w + (size_t) min(row0 + t * 16 + l, n_rows - 1) * i8p::kRowBytes;
+#pragma unroll
+        for (int b = 0; b < kBlocksPerWarp; ++b) {
+            h4[t][b] = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(row + i8p::hi4_at(warp * kBlocksPerWarp + b)));
+            l4[t][b] = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(row + i8p::lo4_at(warp * kBlocksPerWarp + b)));
+        }
+    }
+    v2i32 xv[kBlocksPerWarp][2] = {};
+    if (l < nc) {
+        const int8_t* const xr = x + (size_t) (col0 + l) * i8p::kIn + warp * kBlocksPerWarp * 32 + half * 8;
+#pragma unroll
+        for (int b = 0; b < kBlocksPerWarp; ++b)
+#pragma unroll
+            for (int g = 0; g < 2; ++g) xv[b][g] = *reinterpret_cast<const v2i32*>(xr + b * 32 + g * 16);
+    }
+#pragma unroll
+    for (int t = 0; t < kTiles; ++t) {
+        v8i32 acc = {0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+        for (int b = 0; b < kBlocksPerWarp; ++b) {
+            i8p::Block blk;
+            blk.hi4 = make_uint4(h4[t][b][0], h4[t][b][1], h4[t][b][2], h4[t][b][3]);
+            blk.lo4 = make_uint4(l4[t][b][0], l4[t][b][1], l4[t][b][2], l4[t][b][3]);
+            uint32_t q[8];
+            i8p::codes(blk, q);
+#pragma unroll
+            for (int g = 0; g < 2; ++g) {
+                const v2i32 a = half ? v2i32{(int) q[4 * g + 2], (int) q[4 * g + 3]} : v2i32{(int) q[4 * g], (int) q[4 * g + 1]};
+                acc = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a, true, xv[b][g], acc, false);
+            }
+        }
+        // the products read every lane's operands: they must not sink into the branch below
+        asm volatile("" : : "v"(acc[0]));
+        if (l < nc)
+#pragma unroll
+            for (int e = 0; e < 8; ++e) part[warp][t][l][half * 8 + e] = acc[e];
+    }
+    __syncthreads();
+    const int c = tid >> 4, rr = tid & 15;
+    if (c >= nc) return;
+#pragma unroll
+    for (int t = 0; t < kTiles; ++t) {
+        int v = part[0][t][c][rr];
+#pragma unroll
+        for (int i = 1; i < WPB; ++i) v += part[i][t][c][rr];
+        const int r = row0 + t * 16 + rr;
+        if (r < n_rows) y[(size_t) (col0 + c) * n_rows + r] = i8_value(v, xs[col0 + c], sw[r]);
+    }
+#else
+    (void) w; (void) sw; (void) x; (void) xs; (void) y; (void) n_rows; (void) ncols;
+#endif
+}
+bool is_gfx12() {
+    int screen = 0, rows = 0, arch = 0;
+    grids<8>(screen, rows, arch);
+    return arch == 1;
+}
+#endif
+
 void need(bool ok, const char* who, int n_in, int n_out, int ncols) {
     if (!ok) {
         basalt::log::error("basalt", "%s: unsupported shape (n_in %d, n_out %d, ncols %d)", who, n_in, n_out, ncols);
@@ -505,6 +584,11 @@ void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int nc
     if (ncols <= kCols)
         launch_cols((const uint8_t*) planes, row_scales(planes, n_out), x, y, n_out, n_out, nullptr, ncols, nullptr, nullptr,
                     (cudaStream_t) stream);
+#if defined(BASALT_BACKEND_HIP)
+    else if (ncols <= kWideTo && is_gfx12())
+        launch_pdl(i8p_wide_gfx12_kernel, dim3((unsigned) ((n_out + kWideRows - 1) / kWideRows), (unsigned) ((ncols + kWideCols - 1) / kWideCols)),
+                   dim3(NT), 0, (cudaStream_t) stream, (const uint8_t*) planes, row_scales(planes, n_out), x.codes, x.scales, y, n_out, ncols);
+#endif
     else {   // a wider window on the int8 tensor cores: prefill/i8_gemm's product, its stages decoded from the planes
         const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
         basalt::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,

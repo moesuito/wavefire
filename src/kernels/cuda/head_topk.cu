@@ -701,6 +701,8 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel
                 }
         }
         if (row_tile + 1 < kRowTiles) load(row_begin + kSlicedTileRows, cur);
+        // the products read every lane's operands: they must not sink into the branch below
+        asm volatile("" : : "v"(acc[0][0]), "v"(acc[1][0]));
         if (Capacity == 16 || half == 0)
 #pragma unroll
             for (int m = 0; m < kM; ++m)
