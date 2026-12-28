@@ -1,7 +1,10 @@
 # AGENTS.md
 
-Basalt is a local inference engine built for NVIDIA Blackwell (sm_120, and sm_121 on the integrated Blackwell of an Arm64
-machine) on Linux and Windows. A model runs on one Blackwell GPU, optionally with more GPUs as peer expert tiers, and, for the mixture-of-experts models, system RAM holding the rest (a dense model runs fully on one GPU). The C++/CUDA engine is in `src/` and `include/`, each model's own code under `src/models/<model>`, and the Python server with an OpenAI- and Anthropic-compatible API is in `serve/`.
+Wavefire is a local inference engine for RDNA 4 Radeon cards, Windows first, started from Caldera, the AMD port of Basalt. A model
+runs on one card, with system RAM holding what a mixture-of-experts model does not fit. The C++/HIP engine is in `src/` and
+`include/` (many files keep their CUDA names and spelling and compile as HIP), each model's own code under
+`src/models/<model>`, and the Python server with an OpenAI- and Anthropic-compatible API is in `serve/`. What is being replaced,
+and in which order: [ROADMAP.md](ROADMAP.md).
 
 ## Rules
 

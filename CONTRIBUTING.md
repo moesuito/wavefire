@@ -1,6 +1,6 @@
-# Contributing to Caldera
+# Contributing to Wavefire
 
-Caldera is a local LLM inference engine for AMD Radeon RDNA 2, RDNA 3, RDNA 3.5, and RDNA 4 GPUs on Linux (ROCm) and Windows (HIP SDK). Every rule below keeps its models fast and correct across those targets.
+Wavefire is a local LLM inference engine for RDNA 4, Windows first. The rules below come from Caldera and Basalt and still apply; where they name another Radeon generation or Linux, read it as inherited code that we keep building and cannot test. What to work on: [ROADMAP.md](ROADMAP.md).
 
 ## Scope
 
@@ -74,4 +74,4 @@ You can contribute benchmark rows from your Radeon hardware to `docs/community/r
 
 ## License
 
-Caldera is MIT licensed. It is ported and optimized from [jesdga95/basalt](https://github.com/jesdga95/basalt) (MIT), which is based on [Strata](https://github.com/Niko1221/Strata) (MIT). By contributing, you agree your contribution is licensed under the same terms. See `LICENSE` and `THIRD_PARTY_LICENSES`.
+Wavefire is MIT licensed. It starts from [yassinsolim/caldera](https://github.com/yassinsolim/caldera) (MIT), which is ported and optimized from [jesdga95/basalt](https://github.com/jesdga95/basalt) (MIT), which is based on [Strata](https://github.com/Niko1221/Strata) (MIT). By contributing, you agree your contribution is licensed under the same terms. See `LICENSE` and `THIRD_PARTY_LICENSES`.

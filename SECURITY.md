@@ -8,7 +8,7 @@ Security fixes are applied to the `main` branch and the latest tagged release.
 
 Do not open a public GitHub issue for security vulnerabilities.
 
-Report vulnerabilities privately using [GitHub Security Advisories](https://github.com/yassinsolim/caldera/security/advisories/new) or by emailing `GitHub Security Advisories or @yassinsolim on GitHub` with:
+Report vulnerabilities privately using [GitHub Security Advisories](https://github.com/moesuito/wavefire/security/advisories/new) with:
 
 - A description of the vulnerability and its potential impact.
 - Minimal steps or a proof of concept to reproduce the issue.
