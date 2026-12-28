@@ -181,6 +181,7 @@ target_link_libraries(q5_projection_parity PRIVATE kernels artifact ggml_quants 
 add_executable(dequant_bf16_test tests/kernels/dequant_bf16_test.cpp)
 target_include_directories(dequant_bf16_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
 target_link_libraries(dequant_bf16_test PRIVATE kernels artifact ${_gpu_runtime_target})
+basalt_mark_hip_sources(tests/vision/cuda_parity.cu)
 add_executable(vision_cuda_parity ${CMAKE_CURRENT_SOURCE_DIR}/tests/vision/cuda_parity.cu)
 target_link_libraries(vision_cuda_parity PRIVATE vision_cuda)
 # the parity program is outside src/vision and needs the private kernel header
