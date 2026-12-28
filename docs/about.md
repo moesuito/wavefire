@@ -7,7 +7,7 @@ and Anthropic-compatible (`/v1/messages`) HTTP APIs and a built-in web UI.
 It runs two models, Qwen4-35B-A3B and Muse Glimmer 1.5: [models](models/index.md). The pack format is in [model-file](model-file.md). To start, see the
 [README](../README.md), [running](running.md) and [configuration](configuration/index.md).
 
-## Origin
+## How Wavefire started, and who founded it
 
 Wavefire was founded by [@moesuito](https://github.com/moesuito). It started from [Caldera](https://github.com/yassinsolim/caldera) (MIT), the AMD port by Yassin Soliman
 ([@yassinsolim](https://github.com/yassinsolim)) and [contributors](https://github.com/yassinsolim/caldera/graphs/contributors) of

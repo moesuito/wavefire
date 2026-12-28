@@ -103,7 +103,7 @@ call ends its turn with `<|im_end|>` and the canned response is a `tool` turn). 
 `common.py` and `gen.py` before it can have a reference. A Qwen4 checkpoint needs a vLLM with Qwen4 support (vLLM PR #71659 or later),
 run with `VLLM_ENABLE_V1_MULTIPROCESSING=0` (CUDA is already initialized when its engine process would be forked).
 
-## Score a Wavefire pack
+## Score a pack
 
 Run the quality suite directly through `wavefire-bench`:
 
