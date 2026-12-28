@@ -1,6 +1,5 @@
 // src/models/qwen4exp/decode/expert_dispatch.cpp - the pool's side of a layer: which routed experts go where.
 #include "basalt/core/expert_source.hpp"
-#include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -38,6 +37,34 @@
 namespace basalt::core {
 
 // ================================ THE ADAPTER ================================
+
+// Which of a wide window's missed experts go over the bus (a row-aware split, model-independent). Missed expert i has
+// `rows[i]` window rows; `copyable[i]` says its blob can be copied (pinned). The pool takes about as long for a missed
+// expert whatever its rows (it streams the weights: `cpu_us`), the bus takes the blob's bytes over the link (`bus_us`),
+// so both finish together when the bus has the share cpu_us / (cpu_us + bus_us) of the misses, counted in groups (all of
+// them with `all_bus`). The experts with the MOST rows go first: their weights cross once and the card computes all their rows.
+// An expert of more rows than `group_rows` is several groups of one blob; `groups_cap` bounds the groups the bus
+// takes (the staging blobs). Sets `to_bus[i]`; returns the groups used.
+static int bus_by_rows(const int* rows, const uint8_t* copyable, int n, double cpu_us, double bus_us, bool all_bus,
+                       int group_rows, int groups_cap, uint8_t* to_bus) {
+    std::vector<int> cand;
+    for (int i = 0; i < n; ++i) {
+        to_bus[i] = 0;
+        if (copyable[i]) cand.push_back(i);
+    }
+    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return rows[a] > rows[b]; });
+    const double share = all_bus ? 1.0 : cpu_us / (cpu_us + bus_us);
+    const int want = (int) ((double) n * share + 0.5);
+    int used = 0;
+    for (const int i : cand) {
+        if (used >= want) break;
+        const int parts = (rows[i] + group_rows - 1) / group_rows;
+        if (used + parts > groups_cap) continue;
+        to_bus[i] = 1;
+        used += parts;
+    }
+    return used;
+}
 
 // Read-ahead for what the CPU tier may read from the file: every routed id that no GPU holds.
 static void advise_routed(ExpertDispatch& d, const int32_t* ids, int64_t n) {
@@ -161,7 +188,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         GpuPlanSink& P = *d.plan;
         struct Fetch { int64_t i0; int part; };
         Fetch pcie_q[64];
-        // ---- the bus's share (core::ExpertTier::bus_by_rows): the experts with the most rows go over the bus, the pool keeps the thin ones
+        // ---- the bus's share (bus_by_rows): the experts with the most rows go over the bus, the pool keeps the thin ones
         uint8_t to_bus[kMaxWindowEntries] = {};
         if (pcie_ok) {
             int mq[kMaxWindowEntries], mrows[kMaxWindowEntries], nm = 0;
@@ -181,8 +208,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
             const double bus_us = (double) expert_layout().blob_bytes(d.layers) / ((d.bus_gbps > 0 ? d.bus_gbps : 25.0) * 1e3);
             uint8_t sel[kMaxWindowEntries];
-            ExpertTier::bus_by_rows(mrows, mcopy, nm, d.cpu_us_expert, bus_us, d.pcie_num >= 256, kGroupMaxEntries,
-                                    (int) std::min<int64_t>(P.staging_cap, 64), sel);
+            bus_by_rows(mrows, mcopy, nm, d.cpu_us_expert, bus_us, d.pcie_num >= 256, kGroupMaxEntries,
+                        (int) std::min<int64_t>(P.staging_cap, 64), sel);
             for (int j = 0; j < nm; ++j) to_bus[mq[j]] = sel[j];
         }
         for (int q = 0; q < nd; ++q) {
