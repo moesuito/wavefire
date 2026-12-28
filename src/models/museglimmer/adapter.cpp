@@ -10,6 +10,7 @@
 #include "basalt/models/museglimmer/kernels.hpp"
 #include "basalt/program/options.hpp"
 #include "models/museglimmer/adapter.hpp"
+#include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/meta.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/split.hpp"
@@ -68,6 +69,8 @@ public:
             o.spec_given = true;
         } else if (a == "--draft-log") {
             core::diagnostics().draft_log = args.next("--draft-log");
+        } else if (a == "--draft-tree") {
+            draft_trees() = true;
         } else {
             return false;
         }

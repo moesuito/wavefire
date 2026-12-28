@@ -22,6 +22,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 
 ## Did not work
 
+### Draft trees for Muse Glimmer on RDNA 4
+- **Result:** works, not worth it
+- **Idea:** DFlash 2 can verify a tree of drafts instead of the likeliest path, which should keep more tokens a window. It was the default until December 2026.
+- **Test:** the server with trees and with paths by turns, same prompts and seeds: five short prompts at temperature 0 and 1.0, then three prompts each at 60K and 125K.
+- **Numbers:** short prompts keep 3.48 tokens a window with a tree and 3.30 without, but a window takes 70.2 ms against 64.3. At 125K a window takes 129 to 142 ms against 72 to 76.
+- **Why it failed:** a tree marks every draft with the placeholder chance 2, so the policy always takes all 16 nodes. A path carries real chances and is cut to about 7 to 10 rows. The attention also read the K/V cache once for each row of a tree (`attn_mma.cu`), 16 times a window.
+- **Try again if:** the tree's nodes carry their real chances (`DraftTree::edge_p`), and the attention reads the cache once for all rows.
+
 ### Nontemporal loads for gfx1200 in the GDN recurrence
 - **Result:** no gain
 - **Idea:** four `#if` lines in `gdn_dec_hip.cu` and `verify_kernels.cu` name gfx1201 and leave gfx1200 out, so our card might be on a slower path.
@@ -86,6 +94,13 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 
 ## Suspicions that measurement refuted
 
+### Muse Glimmer's slow windows at 235K come from outside the kernels
+- **Result:** refuted
+- **Idea:** the kernels timed alone predicted about 104 ms a window and the server took 179, so something in the server had to cost the rest.
+- **Test:** the server at 235K with the prompt's reading skipped, timing each call inside a round.
+- **Numbers:** the window call itself took the time: 207 ms with a 16-node tree, 66 to 82 ms with a path. Work outside the calls was small.
+- **Why it failed:** the prediction had timed a "tree window" of 92 ms whose drafts came from an empty cache. We did not log its size; it was probably a small tree.
+
 ### The GPU waits for the CPU's experts in Qwen4
 - **Result:** refuted
 - **Idea:** Brilliance computes experts that do not fit in VRAM on the GPU, over PCIe. Ours go to the CPU, so that wait might explain the time.
@@ -108,7 +123,6 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 
 ## Open questions
 
-- **Muse Glimmer at 235K tokens:** the kernels timed alone predict about 104 ms a window, and the server takes 179. A compile running beside it was the first suspect; a clean run ruled that out.
 - **Qwen4 varies between runs:** the same structured text once ran at 161 tokens/s and later at 201. Rows of the n-gram table that the SSD had not served recently are the suspect, not proven.
 - **After VRAM pressure:** when another program takes VRAM and gives it back, about 640 MB of ours stayed in shared memory. Seen once, not repeated.
 

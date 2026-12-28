@@ -50,7 +50,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
         if (cudaStreamSynchronize(ss[act[a]]->stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: a session's stream failed"};
     cudaStreamWaitEvent(s, sh.draft_done, 0);
     const int per = std::max(1, std::min(sh.R / B, kernels::kWindowSegsMax));
-    const bool tree = count == 1 && !m_.cut().split();
+    const bool tree = draft_trees() && count == 1 && !m_.cut().split();
     std::vector<int> offered;   // each block's drafts, in act's order
     for (size_t a0 = 0; a0 < act.size(); a0 += (size_t) per) {
         const int S = (int) std::min<size_t>((size_t) per, act.size() - a0), R = S * B;

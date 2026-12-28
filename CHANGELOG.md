@@ -37,6 +37,10 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- DFlash 2 verifies its likeliest path instead of a tree of drafts. A tree always filled all 16 rows of a window, and each row read the whole K/V cache for itself. `--draft-tree` brings the tree back.
+  - Long contexts, three prompts at temperature 0 and 1.0: 25 to 41% more tokens a second at 60K, 64 to 90% at 125K. One prompt at 235K went from 29.3 to 59.5 tokens/s. All but the last 8K tokens of these prompts were not really read, only their time to answer was measured.
+  - Short prompts, five of them with four seeds each: 3.7% more in total, between 1.5% (structured text) and 6.9% (a TypeScript file). Three of the 20 cases were slower, by up to 9%.
+  - Replies are word for word the same. Two of 32 were cut at another word where the server's thinking limit ends a thought, because it looks at the limit once a window.
 - Prompt at 16K tokens: 595 to 855 tokens/s. Generation: conversation 41 to 48, structured text 188 to 219, prose 29.5 to 34. Replies are word for word the same. Merged into Caldera too.
 
 ### Project
