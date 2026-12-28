@@ -218,12 +218,4 @@ void from_q8(const void* q8_blocks, int64_t rows, int64_t K, void* planes, float
     round_planes(Q8Values{(const uint8_t*) q8_blocks}, rows, K, planes, scale, (cudaStream_t) stream);
 }
 
-void from_f8(const void* codes, const float* row_scales, int64_t rows, int64_t K, void* planes, float* scale, void* stream) {
-    if (!fits(rows, K)) {
-        basalt::log::error("basalt", "nvfp4p::from_f8: %lld x %lld", (long long) rows, (long long) K);
-        std::exit(1);
-    }
-    round_planes(F8Values{(const uint8_t*) codes, row_scales}, rows, K, planes, scale, (cudaStream_t) stream);
-}
-
 }  // namespace basalt::kernels::nvfp4p

@@ -11,10 +11,6 @@ using namespace ggml_cuda_mma;
 
 #include "mmq.cuh"
 
-#if defined(BASALT_HIP_GFX12)
-#define BASALT_MMQ_HIP_WMMA 1
-#define BASALT_MMQ_HIP_GFX12 1
-
 typedef int mmq_v2i32 __attribute__((ext_vector_type(2)));
 typedef int mmq_v4i32 __attribute__((ext_vector_type(4)));
 typedef int mmq_v8i32 __attribute__((ext_vector_type(8)));
@@ -204,7 +200,6 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_wmma(
         }
     }
 }
-#endif
 
 template <ggml_type type, int J, bool fallback, mmq_q8_1_ds_layout ds_layout>
 static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma(

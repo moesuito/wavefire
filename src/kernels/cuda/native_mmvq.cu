@@ -2498,22 +2498,8 @@ struct Q8Planes {
 };
 
 
-// Q8_0 planes times Q8_1 columns in one fixed order at every column count: y[col][row] is (c0 + c1) + (c2 + c3), chain c
-// the blocks kbx = c, c + 4, .. in order of acc = fmaf(d_w * d_x, float(dot), acc) from 0, dot the block's exact 32-value
-// integer dot (then the softcap). Any kernel that computes those operands gives the same bits, so a column's result
-// never depends on the columns beside it, and one column (a single stream) and a batch agree. Up to 3 columns: a warp a
-// row, 4 lanes a block (dp4a, then a butterfly: the integer dot is exact in any order), 8 blocks a step. More: a block of
-// 64 rows x 64 columns on int8 tensor cores (one mma.m16n8k32 a block per 16 x 8 tile), K staged through shared memory
-// 4 blocks (one of each chain) a step. K a multiple of 256.
-__device__ __forceinline__ void qc_mma(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
-    d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
-}
 __device__ __forceinline__ void qc_copy16(void* dst, const void* src) { basalt::gpu::cp_sync_16(dst, src); }
 __device__ __forceinline__ void qc_copy8(void* dst, const void* src) { basalt::gpu::cp_sync_8(dst, src); }
-__device__ __forceinline__ void qc_ldsm_x4(uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* p) {
-    basalt::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
-}
 __device__ __forceinline__ void qc_commit() {}
 template<int N> __device__ __forceinline__ void qc_wait() {}
 __device__ __forceinline__ float qc_out(float v, float softcap) { return softcap > 0.0f ? softcap * tanhf(v * (1.0f / softcap)) : v; }
@@ -2660,16 +2646,6 @@ __global__ void __launch_bounds__(32 * CG * RW / MT) native_q8p_chain_kernel(Q8P
             }
         }
     }
-}
-
-// The segments' (up to 3) rows for ncols columns, in the order above
-// up to 3 columns: a warp a row (4 a block), lane group i (4 lanes, 8 bytes of a block each) the block kb0 + i of each
-// 8, so groups i and i + 4 hold chain i % 4's two blocks of the step, added in order by group i
-// Register-direct 1-warp (16 rows x up to 8 cols) gfx11 INT8 WMMA kernel: zero LDS weight staging,
-// zero __syncthreads(), half-wave split 16B nontemporal weight loads + __shfl_xor(16) exchange.
-__global__ void __launch_bounds__(32) native_q8p_chain_gfx11_small_kernel(Q8Planes w, SegArgs a, int n_in, int ncols, float softcap) {
-    (void) w; (void) a; (void) n_in; (void) ncols; (void) softcap;
-    __trap();
 }
 
 template<int NC>
@@ -2874,17 +2850,7 @@ int sm_count() {
 // columns); every shape gives a value the same chain.
 void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Block* const* x, float* const* y, int n_seg, int n_in,
                       int ncols, cudaStream_t s, float softcap) {
-    static std::atomic<int> hip_major[64];
-    int dev = 0;
-    (void) cudaGetDevice(&dev);
-    int maj = hip_major[dev].load(std::memory_order_relaxed);
-    if (maj == 0) {
-        cudaDeviceProp prop{};
-        maj = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-        hip_major[dev].store(maj, std::memory_order_relaxed);
-    }
-    const int gemv_max_cols = (maj == 12) ? 8 : 3;
-    const bool use_gfx11_small = (maj == 11 && ncols > 3 && ncols <= 8);
+    const int gemv_max_cols = 8;
     if (n_in % 32 != 0 || (ncols > gemv_max_cols && n_in % 256 != 0))
         throw std::invalid_argument("native MMVQ: Q8_0 planes need K a multiple of 256");
     // shape: 0 = 128 x 64, 1 = 64 x 64, 2 = 64 x 32, 3 = 32 x 64 (rows x columns)
@@ -2897,7 +2863,7 @@ void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Bl
             if (blocks * ((ncols + sc[c] - 1) / sc[c]) >= sm_count()) shape = c;
         }
     }
-    const int rows = ncols <= gemv_max_cols ? 4 : use_gfx11_small ? 16 : ncols <= 16 ? 32 : shape == 0 ? 128 : shape == 3 ? 32 : 64;
+    const int rows = ncols <= gemv_max_cols ? 4 : ncols <= 16 ? 32 : shape == 0 ? 128 : shape == 3 ? 32 : 64;
     SegArgs a{};
     int end = 0;
     for (int i = 0; i < 3; ++i) {
@@ -2921,8 +2887,6 @@ void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Bl
         case 7: launch_pdl(native_q8p_chain_gemv_kernel<7>, dim3(unsigned(end)), dim3(128), 0, s, w, a, n_in, softcap); break;
         default: launch_pdl(native_q8p_chain_gemv_kernel<8>, dim3(unsigned(end)), dim3(128), 0, s, w, a, n_in, softcap); break;
         }
-    } else if (use_gfx11_small) {
-        launch_pdl(native_q8p_chain_gfx11_small_kernel, dim3(unsigned(end)), dim3(32), 0, s, w, a, n_in, ncols, softcap);
     } else if (ncols <= 8) {
         launch_q8p_chain_as<1, 1, 2, 1>(w, a, end, n_in, ncols, s, softcap);
     } else if (ncols <= 16) launch_q8p_chain_as<2, 1, 2, 1>(w, a, end, n_in, ncols, s, softcap);

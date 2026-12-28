@@ -165,20 +165,9 @@ __global__ void fp4_quantize_kernel(const T* __restrict__ x, const float* __rest
     }
 }
 
-#if defined(__gfx1200__) || defined(__gfx1201__)
-#define FP4_WMMA_GFX12 1
 using fp4_frag = _Float16 __attribute__((ext_vector_type(8)));
-#else
-using fp4_frag = _Float16 __attribute__((ext_vector_type(16)));
-#endif
 using fp4_v8f32 = float __attribute__((ext_vector_type(8)));
 using fp4_f16x2 = _Float16 __attribute__((ext_vector_type(2)));
-
-__device__ __forceinline__ fp4_frag load_wmma_frag(const _Float16* row_ptr, int lane) {
-    fp4_frag v;
-    __builtin_memcpy(&v, row_ptr + (lane >> 4) * 8, 16);
-    return v;
-}
 
 __device__ __forceinline__ void wmma_f16_16x16x16(fp4_v8f32& acc, fp4_frag va, fp4_frag vb) {
     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
@@ -631,26 +620,6 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
     if (add) fp4_product_hip_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
     else     fp4_product_hip_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
-}
-void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
-                  int64_t tokens, uint16_t* dst, int64_t ld, void* stream) {
-    if (tokens <= 0 || rows <= 0) return;
-    const auto* wc = static_cast<const uint8_t*>(w);
-    const auto* ws = wc + basalt::kernels::nvfp4p::scale_offset(rows, K);
-    const auto* ac = static_cast<const uint8_t*>(act);
-    const auto* as = ac + act_scale_off(tokens, K);
-    dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
-    fp4_product_hip_kernel<2><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
-}
-void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
-                      int64_t tokens, uint16_t* dst, int64_t ld, void* stream) {
-    if (tokens <= 0 || rows <= 0) return;
-    const auto* wc = static_cast<const uint8_t*>(w);
-    const auto* ws = wc + basalt::kernels::nvfp4p::scale_offset(rows, K);
-    const auto* ac = static_cast<const uint8_t*>(act);
-    const auto* as = ac + act_scale_off(tokens, K);
-    dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
-    fp4_product_hip_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
 }
 void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows, int64_t K,
             const void* act, const float* gs, int64_t tokens, uint16_t* dst, int64_t ld, void* stream, float* amax) {

@@ -12,49 +12,16 @@ namespace basalt::gpu {
 
 // ---- E2M1 / E4M3 narrow conversions (exact, register LUT) ---------------------------------------
 
-__device__ __forceinline__ uint16_t e2m1_nibble_to_f16_bits(uint32_t nib) {
-    constexpr uint16_t kLut[8] = {0x0000u, 0x3800u, 0x3C00u, 0x3E00u, 0x4000u, 0x4200u, 0x4400u, 0x4600u};
-    return static_cast<uint16_t>(kLut[nib & 7u] | ((nib & 8u) << 12));
-}
-
-__device__ __forceinline__ uint16_t e2m1_nibble_to_bf16_bits(uint32_t nib) {
-    constexpr uint16_t kLut[8] = {0x0000u, 0x3F00u, 0x3F80u, 0x3FC0u, 0x4000u, 0x4040u, 0x4080u, 0x40C0u};
-    return static_cast<uint16_t>(kLut[nib & 7u] | ((nib & 8u) << 12));
-}
-
 __device__ __forceinline__ uint32_t e2m1x2_byte_to_f16x2(uint32_t byte) {
     const uint32_t sel = 0x000C000Cu | ((byte & 7u) << 8) | (((byte >> 4) & 7u) << 24);
     const uint32_t mag = __builtin_amdgcn_perm(0x46444240u, 0x3E3C3800u, sel);
     return mag | ((byte & 0x08u) << 12) | ((byte & 0x80u) << 24);
 }
 
-__device__ __forceinline__ uint32_t e2m1x2_byte_to_bf16x2(uint32_t byte) {
-    return uint32_t(e2m1_nibble_to_bf16_bits(byte & 0xFu)) |
-           (uint32_t(e2m1_nibble_to_bf16_bits((byte >> 4) & 0xFu)) << 16);
-}
-
-__device__ __forceinline__ uint32_t f16x2_to_bf16x2_bits(uint32_t f) {
-    const __half2 h = *reinterpret_cast<const __half2*>(&f);
-    const float2 fl = __half22float2(h);
-    const __hip_bfloat162 b = __floats2bfloat162_rn(fl.x, fl.y);
-    return *reinterpret_cast<const uint32_t*>(&b);
-}
-
 __device__ __forceinline__ uint32_t e4m3x2_to_f16x2_bits(uint32_t x) {
     const __half2_raw hr = __hip_cvt_fp8x2_to_halfraw2(static_cast<__hip_fp8x2_storage_t>(x & 0xFFFFu), __HIP_E4M3);
     const __half2 h(hr);
     return *reinterpret_cast<const uint32_t*>(&h);
-}
-
-__device__ __forceinline__ uint32_t e4m3x2_to_bf16x2_bits(uint32_t x) {
-    return f16x2_to_bf16x2_bits(e4m3x2_to_f16x2_bits(x));
-}
-
-__device__ __forceinline__ uint32_t bf16x2_mul_bits(uint32_t a, uint32_t b) {
-    const __hip_bfloat162 ba = *reinterpret_cast<const __hip_bfloat162*>(&a);
-    const __hip_bfloat162 bb = *reinterpret_cast<const __hip_bfloat162*>(&b);
-    const __hip_bfloat162 bc = __hmul2(ba, bb);
-    return *reinterpret_cast<const uint32_t*>(&bc);
 }
 
 __device__ __forceinline__ uint32_t f32x2_to_bf16x2_bits(float hi, float lo) {
@@ -163,8 +130,6 @@ __device__ __forceinline__ void ldmatrix_x4_trans(uint32_t& r0, uint32_t& r1, ui
 // ---- Wave32 mma.sync.aligned.m16n8k16 / m16n8k8 / m16n8k32 equivalents --------------------------
 
 
-#if defined(BASALT_HIP_GFX12)
-
 using wmma_v2i32  = int __attribute__((ext_vector_type(2)));
 using wmma_v8i32  = int __attribute__((ext_vector_type(8)));
 using wmma_v8f32  = float __attribute__((ext_vector_type(8)));
@@ -263,7 +228,6 @@ __device__ __forceinline__ void wmma_unpack_i32_m16n8(
     }
     d0 += s0; d1 += s1; d2 += s2; d3 += s3;
 }
-#endif
 
 __device__ __forceinline__ void mma_m16n8k16_s32_s8_s8(int&, int&, int&, int&, uint32_t, uint32_t, uint32_t);
 
@@ -443,56 +407,6 @@ __device__ __forceinline__ void mma_m16n8k16_s32_s8(
     mma_m16n8k16_s32_s8_s8(d0, d1, d2, d3, a0, a1, b0);
 }
 
-__device__ __forceinline__ float e4m3_byte_to_f32(uint32_t b) {
-    const uint32_t sign = (b & 0x80u) << 24;
-    const uint32_t exp = (b >> 3) & 0xFu;
-    const uint32_t mant = b & 0x7u;
-    if (exp == 0u) {
-        if (mant == 0u) return __uint_as_float(sign);
-        float v = static_cast<float>(mant) * (1.0f / 512.0f);
-        return sign ? -v : v;
-    }
-    if (exp == 15u && mant == 7u) return __uint_as_float(sign | 0x7FC00000u);
-    const uint32_t f32 = sign | ((exp + 120u) << 23) | (mant << 20);
-    return __uint_as_float(f32);
-}
-
-__device__ __forceinline__ float dot4_e4m3(uint32_t a, uint32_t b, float acc) {
-    acc = fmaf(e4m3_byte_to_f32(a & 0xFFu),         e4m3_byte_to_f32(b & 0xFFu),         acc);
-    acc = fmaf(e4m3_byte_to_f32((a >> 8) & 0xFFu),  e4m3_byte_to_f32((b >> 8) & 0xFFu),  acc);
-    acc = fmaf(e4m3_byte_to_f32((a >> 16) & 0xFFu), e4m3_byte_to_f32((b >> 16) & 0xFFu), acc);
-    acc = fmaf(e4m3_byte_to_f32((a >> 24) & 0xFFu), e4m3_byte_to_f32((b >> 24) & 0xFFu), acc);
-    return acc;
-}
-
-__device__ __forceinline__ void mma_m16n8k32_f32_e4m3(
-    float& d0, float& d1, float& d2, float& d3,
-    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
-    uint32_t b0, uint32_t b1) {
-    const int lane = static_cast<int>(__lane_id());
-    const int l_r = lane & 15;
-    const int l_h = lane >> 4;
-    const int base = (l_r & 7) * 4 + l_h * 2;
-    const int hi_row = l_r >> 3;
-    const int a0_0 = static_cast<int>(__shfl(a0, base, 32));
-    const int a0_1 = static_cast<int>(__shfl(a0, base + 1, 32));
-    const int a1_0 = static_cast<int>(__shfl(a1, base, 32));
-    const int a1_1 = static_cast<int>(__shfl(a1, base + 1, 32));
-    const wmma_v2i32 va0 = {hi_row ? a1_0 : a0_0, hi_row ? a1_1 : a0_1};
-    const wmma_v2i32 vb0 = {static_cast<int>(__shfl(b0, base, 32)), static_cast<int>(__shfl(b0, base + 1, 32))};
-    wmma_v8f32 acc = {0, 0, 0, 0, 0, 0, 0, 0};
-    acc = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va0, vb0, acc);
-
-    const int a2_0 = static_cast<int>(__shfl(a2, base, 32));
-    const int a2_1 = static_cast<int>(__shfl(a2, base + 1, 32));
-    const int a3_0 = static_cast<int>(__shfl(a3, base, 32));
-    const int a3_1 = static_cast<int>(__shfl(a3, base + 1, 32));
-    const wmma_v2i32 va1 = {hi_row ? a3_0 : a2_0, hi_row ? a3_1 : a2_1};
-    const wmma_v2i32 vb1 = {static_cast<int>(__shfl(b1, base, 32)), static_cast<int>(__shfl(b1, base + 1, 32))};
-    acc = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va1, vb1, acc);
-    wmma_unpack_f32_m16n8(acc, d0, d1, d2, d3);
-}
-
 __device__ __forceinline__ void mma_m16n8k32_s32_u8_s8(int& d0, int& d1, int& d2, int& d3,
                                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
                                                        uint32_t b0, uint32_t b1) {
@@ -538,41 +452,9 @@ __device__ __forceinline__ void mma_m16n8k16_s32_s8_s8(int& d0, int& d1, int& d2
     wmma_unpack_i32_m16n8(acc, d0, d1, d2, d3);
 }
 
-// ---------------------------------------------------------------------------
-// Wave32 movmatrix.sync.aligned.m8n8.trans.b16
-// ---------------------------------------------------------------------------
-__device__ __forceinline__ uint32_t movmatrix_m8n8_trans_b16(uint32_t pair) {
-    const int lane = __lane_id();
-    const int r = lane >> 2;
-    const int c0 = (lane & 3) << 1;
-    const int c1 = c0 | 1;
-    const uint32_t v0 = __shfl(pair, (c0 << 2) | (r >> 1));
-    const uint32_t v1 = __shfl(pair, (c1 << 2) | (r >> 1));
-    const uint32_t lo = (r & 1) ? (v0 >> 16) : (v0 & 0xFFFFu);
-    const uint32_t hi = (r & 1) ? (v1 >> 16) : (v1 & 0xFFFFu);
-    return lo | (hi << 16);
-}
-
-// ---------------------------------------------------------------------------
-// CTA-local software mbarrier (shared memory uint64_t: [expected, arrived])
-// ---------------------------------------------------------------------------
-__device__ __forceinline__ void mbar_init(uint64_t* b, uint32_t expected) {
-    uint32_t* p = reinterpret_cast<uint32_t*>(b);
-    p[0] = expected;
-    __hip_atomic_store(&p[1], 0u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_WORKGROUP);
-}
-
 __device__ __forceinline__ void mbar_arrive(uint64_t* b) {
     uint32_t* p = reinterpret_cast<uint32_t*>(b);
     __hip_atomic_fetch_add(&p[1], 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_WORKGROUP);
-}
-
-__device__ __forceinline__ void mbar_wait(uint64_t* b, uint32_t phase) {
-    uint32_t* p = reinterpret_cast<uint32_t*>(b);
-    const uint32_t expected = p[0];
-    while (((__hip_atomic_load(&p[1], __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_WORKGROUP) / expected) & 1u) == (phase & 1u)) {
-        __builtin_amdgcn_s_sleep(1);
-    }
 }
 
 }  // namespace basalt::gpu

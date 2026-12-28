@@ -48,14 +48,6 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
 void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
              int64_t tokens, float* dst, int64_t ld, bool add, void* stream);
 
-/// product's Store into a BF16 dst (rounded once).
-void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
-                  int64_t tokens, uint16_t* dst, int64_t ld, void* stream);
-
-/// product's Add into a BF16 dst (the residual stream): the BF16 value widened, the product added in fp32, rounded once.
-void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
-                      int64_t tokens, uint16_t* dst, int64_t ld, void* stream);
-
 /// dst[t * ld + r] = silu(s_gate * g) * (s_up * u) rounded to BF16 (dst holds the BF16 bits), g and u the products of
 /// gate / up (two plane matrices of rows x K, the gate and up scales on the device) with the token's scale applied to both;
 /// r < rows.  amax (optional, `tokens` floats): each token's largest |output| as stored, for quantize_amax.

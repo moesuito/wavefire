@@ -94,46 +94,6 @@ __device__ __forceinline__ uint32_t hmul2_u(uint32_t a, uint32_t b) {
     const __half2 r = __hmul2(*reinterpret_cast<const __half2*>(&a), *reinterpret_cast<const __half2*>(&b));
     return *reinterpret_cast<const uint32_t*>(&r);
 }
-// an f16 pair (exact E4M3 values) times a power of two, as a bf16 pair (exact)
-__device__ __forceinline__ uint32_t f16x2_scaled_bf16x2(uint32_t h, float s) {
-    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h));
-    const __nv_bfloat162 b = __floats2bfloat162_rn(f.x * s, f.y * s);
-    return *reinterpret_cast<const uint32_t*>(&b);
-}
-
-/// A thread's 8 pairs of one staged weight row for 64-value step h of the chunk: pair j as a register (f16 NVFP4, bf16
-/// MXFP8). `row` is the staged row (WSZ bytes), `o` the chunk's offset in it (MXFP8: 0 or 4).
-template<int TY>
-__device__ __forceinline__ void decode_row(const uint8_t* row, int o, int h, int c, uint32_t (&p)[8]) {
-    if constexpr (TY == kNvfp4) {   // block h of the chunk: 4 scale bytes, then 4 sub-blocks of 8 code bytes
-        const uint8_t* blk = row + h * 36;
-        const uint32_t s2 = ue4m3_f16x2(blk[c]);
-        const uint32_t u0 = *reinterpret_cast<const uint32_t*>(blk + 4 + 8 * c);
-        const uint32_t u1 = *reinterpret_cast<const uint32_t*>(blk + 8 + 8 * c);
-        uint32_t d0[4], d1[4];
-        e2m1x8_f16x2(u0, d0);
-        e2m1x8_f16x2(u1, d1);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            p[j] = hmul2_u(d0[j], s2);
-            p[4 + j] = hmul2_u(d1[j], s2);
-        }
-    } else {   // the chunk is one block: 4 scale bytes, then 128 codes; this thread's 16 in 32-value block 2 h + c / 2
-        const uint8_t* blk = row + o;
-        const float s = ue8m0_f32(blk[2 * h + (c >> 1)]);
-        const uint32_t* q = reinterpret_cast<const uint32_t*>(blk + 4 + 64 * h + 16 * c);
-        const uint32_t w0 = q[0], w1 = q[1], w2 = q[2], w3 = q[3];
-        const uint32_t x01 = __byte_perm(w0, w2, 0x5140), x23 = __byte_perm(w0, w2, 0x7362);
-        const uint32_t x45 = __byte_perm(w1, w3, 0x5140), x67 = __byte_perm(w1, w3, 0x7362);
-        uint32_t h[8];
-        e4m3x4_f16x2(x01, h[0], h[1]);
-        e4m3x4_f16x2(x23, h[2], h[3]);
-        e4m3x4_f16x2(x45, h[4], h[5]);
-        e4m3x4_f16x2(x67, h[6], h[7]);
-#pragma unroll
-        for (int j = 0; j < 8; ++j) p[j] = f16x2_scaled_bf16x2(h[j], s);
-    }
-}
 
 /// The NVFP4 expert's FP32 scales {gate, up, down} at the blob's end; MXFP8: 1.
 template<int TY>

@@ -75,16 +75,10 @@ struct NativeExpertLayout {
 /// `up_type`: the up rows' type (-1: gu_type).
 NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.0f,
                                         int up_type = -1);
-/// Rebuilds a NativeExpertLayout as gateless [up rows | down rows] with capped squared ReLU.
-void native_expert_gateless(NativeExpertLayout& L, float cap);
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).  A layer
 /// whose up type differs (`up_type`, -1: the same) is covered only for the mixes the kernels are built for.
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type = -1) noexcept;
-
-/// A blob's stride on the card: `blob` bytes rounded up to whole blocks of its `type` (Q8_0, NVFP4, MXFP8) and 16 bytes,
-/// so a kernel reads each expert's blocks in place.
-uint64_t native_expert_stride(int type, uint64_t blob);
 
 /// Bytes of scratch `native_expert_grouped` needs for `cap_entries` entries.
 size_t native_expert_scratch_bytes(int64_t cap_entries, int64_t n_ff);
@@ -113,12 +107,6 @@ void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_lim
                                    const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
                                    const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const void* x_q8_1,
                                    void* scratch, float* out, void* stream, int64_t grid_groups = 0);
-/// A dense gated MLP with the limited SwiGLU (a shared expert): `blob` (device) is [gate rows | up rows | down rows] as a
-/// native expert's, `n_tok` (<= cap_tok) q8_1 rows go through it, row t of `out` (n_embd floats) is token t's output.
-/// `scratch`: gated_mlp_scratch_bytes(cap_tok, n_ff), caller-owned (nothing is allocated, so it can be captured).
-size_t gated_mlp_scratch_bytes(int64_t cap_tok, int64_t n_ff);
-void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const void* blob, int n_tok, int64_t cap_tok,
-                       const void* x_q8_1, void* scratch, float* out, void* stream);
 /// true: `native_expert_grouped`'s launches before the group stride (GROUPED_V1=1 at startup) - a block row
 /// per possible group, SwiGLU and the q8_1 quantization as two kernels over all cap_entries, and gate/up on the dp4a
 /// kernels even with GU_MMA=1.  Bitwise the same results (native_grouped_parity checks it); kept for A/B

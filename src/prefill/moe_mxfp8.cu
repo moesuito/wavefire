@@ -5,7 +5,6 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/log.hpp"
 
-#include "moe_mxfp8_w4_dispatch.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -40,18 +39,6 @@ __device__ __forceinline__ uint8_t f32_to_ue8m0(float amax) {
 __device__ __forceinline__ uint8_t f32_to_e4m3(float v) {
     v = fminf(fmaxf(v, -448.0f), 448.0f);
     return (uint8_t)(__builtin_amdgcn_cvt_pk_fp8_f32(v, 0.0f, 0u, false) & 0xFFu);
-}
-__device__ __forceinline__ float e4m3_to_f32(uint8_t b) {
-    const uint32_t sign = (uint32_t(b) & 0x80u) << 24;
-    const uint32_t exp = (uint32_t(b) >> 3) & 0xFu;
-    const uint32_t mant = uint32_t(b) & 0x7u;
-    if (exp == 0u) {
-        if (mant == 0u) return __uint_as_float(sign);
-        float v = static_cast<float>(mant) * (1.0f / 512.0f);
-        return sign ? -v : v;
-    }
-    if (exp == 15u && mant == 7u) return __uint_as_float(sign | 0x7FC00000u);
-    return __uint_as_float(sign | ((exp + 120u) << 23) | (mant << 20));
 }
 __device__ __forceinline__ float gelu_tanh(float x) {
     return 0.5f * x * (1.0f + tanhf(0.7978845608f * (x + 0.044715f * x * x * x)));
@@ -113,50 +100,6 @@ __global__ void quantize_range_mxfp8_kernel(const float* __restrict__ x, int64_t
 __global__ void write_table_kernel(BlobTable t, unsigned long long* __restrict__ dst) {
     const int i = threadIdx.x;
     if (i < t.n) dst[i] = reinterpret_cast<unsigned long long>(t.blob[i]);
-}
-
-__device__ __forceinline__ float dot_mxfp8_row(const uint8_t* w_row_blocks, const uint8_t* ac,
-                                               const uint8_t* as, int64_t w_cols) {
-    const int64_t nblk = w_cols / 128;
-    float sum = 0.0f;
-    for (int64_t b = 0; b < nblk; ++b) {
-        const uint8_t* wb = w_row_blocks + b * 132;
-        const uint8_t* wd = wb;
-        const uint8_t* wq = wb + 4;
-#pragma unroll
-        for (int s = 0; s < 4; ++s) {
-            const float scale = ue8m0_to_f32(wd[s]) * ue8m0_to_f32(as[b * 4 + s]);
-            float sub = 0.0f;
-#pragma unroll
-            for (int j = 0; j < 32; ++j)
-                sub = fmaf(e4m3_to_f32(wq[s * 32 + j]), e4m3_to_f32(ac[b * 128 + s * 32 + j]), sub);
-            sum = fmaf(sub, scale, sum);
-        }
-    }
-    return sum;
-}
-
-__device__ __forceinline__ float dot_mxfp4_row(const uint8_t* w_row_blocks, const uint8_t* ac,
-                                               const uint8_t* as, int64_t w_cols) {
-    static constexpr float kE2M1[16] = {
-        0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
-        -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f,
-    };
-    const int64_t nblk = w_cols / 32;
-    float sum = 0.0f;
-    for (int64_t b = 0; b < nblk; ++b) {
-        const uint8_t* wb = w_row_blocks + b * 17;
-        const float scale = ue8m0_to_f32(wb[0]) * ue8m0_to_f32(as[b]);
-        float sub = 0.0f;
-#pragma unroll
-        for (int j = 0; j < 16; ++j) {
-            const uint8_t q = wb[1 + j];
-            sub = fmaf(kE2M1[q & 0xFu], e4m3_to_f32(ac[b * 32 + j]), sub);
-            sub = fmaf(kE2M1[q >> 4], e4m3_to_f32(ac[b * 32 + 16 + j]), sub);
-        }
-        sum = fmaf(sub, scale, sum);
-    }
-    return sum;
 }
 
 using v8f32   = float __attribute__((ext_vector_type(8)));
@@ -446,9 +389,7 @@ __global__ __launch_bounds__(128, 4) void moe_mxfp8_run_wmma_kernel(Product p) {
     }
 }
 
-#if defined(__gfx1200__) || defined(__gfx1201__)
 using v2i32_mx = int __attribute__((ext_vector_type(2)));
-#endif
 
 // Native gfx12 FP8 WMMA MoE MXFP8 kernel:
 // - 256 threads = 8 warps (2x4 over M x N)
@@ -930,318 +871,6 @@ __global__ __launch_bounds__(256, 2) void moe_mxfp8_run_wmma_gfx12_128_kernel(Pr
 // - 128 threads = 4 warps, each 32 tokens x 32 weight rows; BM=32 tokens (3 or 4 tiles a block), BN=128, BK=64
 // - every FP4 (E2M1) value is an exact E4M3 value, so the codes are widened while loading and the block scales are
 //   applied to each 32-value partial sum, as the scalar kernel does
-struct __attribute__((packed)) MXGPacked4 { uint32_t v[4]; };   // 16 bytes at any address
-using MXGPacked4Ptr = const MXGPacked4 __attribute__((address_space(1)))*;
-using detail::kGfx12Cols;
-using detail::kGfx12Depth;
-using detail::kGfx12Rows;
-
-__device__ __forceinline__ uint32_t e2m1x4_to_e4m3x4(uint32_t q) {   // one code in the low nibble of each byte
-    return __builtin_amdgcn_perm(0x4C484440u, 0x3C383000u, q & 0x07070707u) | ((q & 0x08080808u) << 4);
-}
-
-template <bool W4, bool Relu2>
-__global__ __launch_bounds__(128) void moe_mx_run_wmma_gfx12_kernel(Product p) {
-    constexpr int kBlock = W4 ? kBlockTokensW4 : kBlockTokens, kTiles = kBlock / kGfx12Rows;
-    const int blk = (int) blockIdx.y / kTiles;
-    if (blk >= p.blk_off[p.n]) return;
-    int lo = 0, hi = p.n - 1;
-    while (lo < hi) {
-        const int mid = (lo + hi + 1) >> 1;
-        if (p.blk_off[mid] <= blk) lo = mid;
-        else hi = mid - 1;
-    }
-    const int e = lo;
-    const int32_t row_base = p.bounds[e] + (blk - p.blk_off[e]) * kBlock + ((int) blockIdx.y % kTiles) * kGfx12Rows;
-    const int32_t tile_rows = min(kGfx12Rows, p.bounds[e + 1] - row_base);
-    if (tile_rows <= 0) return;
-
-    alignas(16) __shared__ uint8_t sa[32][80];
-    alignas(16) __shared__ uint8_t sw[128][80];
-    __shared__ float sa_sc[32][2];
-    __shared__ float sw_sc[128][2];
-
-    const int tid = (int) threadIdx.x, wn = tid >> 5, lane = tid & 31;
-    const int l_row = lane & 15, l_hk = (lane >> 4) * 8, d_r0 = (lane >> 4) * 8;
-    const int64_t col0 = (int64_t) blockIdx.x * kGfx12Cols;
-    const int64_t groups = p.w_cols / 32, steps = p.w_cols / kGfx12Depth;
-    const uintptr_t blob = p.blobs ? (uintptr_t) p.blobs[e] : (uintptr_t) (p.base + (size_t) e * p.stride);
-    MXGBytePtr w = reinterpret_cast<MXGBytePtr>(blob + p.w_off) + (col0 + tid) * (W4 ? groups * 17 : groups / 4 * 132);
-    const int a_lr = tid >> 2, q4 = tid & 3;
-    const bool a_ok = a_lr < tile_rows;
-    const int64_t arow = a_ok ? (p.ids ? (int64_t) p.ids[row_base + a_lr] : (int64_t) (row_base + a_lr)) : 0;
-    const auto* act = static_cast<const uint8_t*>(p.act);
-    const uint8_t* ac = act + arow * p.w_cols;
-    const uint8_t* as = act + scale_off(p.act_rows, p.w_cols) + arow * groups;
-
-    uint4 pa, pw[W4 ? 2 : 4];
-    float pas, pws[2];
-    const auto fetch = [&](int64_t s) {
-        pa = a_ok ? *reinterpret_cast<const uint4*>(ac + s * 64 + q4 * 16) : make_uint4(0u, 0u, 0u, 0u);
-        pas = a_ok && (q4 & 1) == 0 ? ue8m0_to_f32(as[s * 2 + (q4 >> 1)]) : 0.0f;
-        const auto load16 = [](MXGBytePtr at) {
-            const auto* q = reinterpret_cast<MXGPacked4Ptr>(at);
-            return make_uint4(q->v[0], q->v[1], q->v[2], q->v[3]);
-        };
-        if constexpr (W4) {
-#pragma unroll
-            for (int k = 0; k < 2; ++k) {
-                MXGBytePtr g = w + (s * 2 + k) * 17;
-                pw[k] = load16(g + 1);
-                pws[k] = ue8m0_to_f32(g[0]);
-            }
-        } else {
-            MXGBytePtr g = w + (s >> 1) * 132;
-#pragma unroll
-            for (int j = 0; j < 4; ++j) pw[j] = load16(g + 4 + (s & 1) * 64 + j * 16);
-            pws[0] = ue8m0_to_f32(g[(s & 1) * 2]);
-            pws[1] = ue8m0_to_f32(g[(s & 1) * 2 + 1]);
-        }
-    };
-    const auto store = [&] {
-        *reinterpret_cast<uint4*>(&sa[a_lr][q4 * 16]) = pa;
-        if ((q4 & 1) == 0) sa_sc[a_lr][q4 >> 1] = pas;
-#pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            sw_sc[tid][k] = pws[k];
-            if constexpr (!W4) {
-                *reinterpret_cast<uint4*>(&sw[tid][k * 32]) = pw[k * 2];
-                *reinterpret_cast<uint4*>(&sw[tid][k * 32 + 16]) = pw[k * 2 + 1];
-                continue;
-            }
-            // the low nibbles are values 0..15 of the group, the high ones 16..31
-            const uint4 q = pw[k];
-            *reinterpret_cast<uint4*>(&sw[tid][k * 32]) = make_uint4(e2m1x4_to_e4m3x4(q.x), e2m1x4_to_e4m3x4(q.y),
-                                                                     e2m1x4_to_e4m3x4(q.z), e2m1x4_to_e4m3x4(q.w));
-            *reinterpret_cast<uint4*>(&sw[tid][k * 32 + 16]) =
-                make_uint4(e2m1x4_to_e4m3x4(q.x >> 4), e2m1x4_to_e4m3x4(q.y >> 4), e2m1x4_to_e4m3x4(q.z >> 4),
-                           e2m1x4_to_e4m3x4(q.w >> 4));
-        }
-    };
-
-    float acc[2][2][8] = {};
-    fetch(0);
-    store();
-    __syncthreads();
-    for (int64_t s = 0; s < steps; ++s) {
-        if (s + 1 < steps) fetch(s + 1);
-#pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            v8f32 d[2][2] = {};
-#pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const int ks = k * 32 + h * 16 + l_hk;
-#pragma unroll
-                for (int m = 0; m < 2; ++m)
-#pragma unroll
-                    for (int n = 0; n < 2; ++n)
-                        d[m][n] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                            *reinterpret_cast<const v2i32_mx*>(&sa[m * 16 + l_row][ks]),
-                            *reinterpret_cast<const v2i32_mx*>(&sw[wn * 32 + n * 16 + l_row][ks]), d[m][n]);
-            }
-#pragma unroll
-            for (int n = 0; n < 2; ++n) {
-                const float ws = sw_sc[wn * 32 + n * 16 + l_row][k];
-#pragma unroll
-                for (int m = 0; m < 2; ++m)
-#pragma unroll
-                    for (int i = 0; i < 8; ++i)
-                        acc[m][n][i] = fmaf(d[m][n][i], ws * sa_sc[m * 16 + d_r0 + i][k], acc[m][n][i]);
-            }
-        }
-        if (s + 1 < steps) {
-            __syncthreads();
-            store();
-            __syncthreads();
-        }
-    }
-
-    const int64_t oc = col0 + wn * 32 + l_row;
-#pragma unroll
-    for (int m = 0; m < 2; ++m) {
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int lr = m * 16 + d_r0 + i;
-            const int64_t dr = lr < tile_rows ? (p.dst_ids ? (int64_t) p.dst_ids[row_base + lr] : (int64_t) (row_base + lr)) : -1;
-            if constexpr (Relu2) {
-                float h[2];
-#pragma unroll
-                for (int n = 0; n < 2; ++n) {
-                    const float v = fmaxf(p.relu2_cap * tanhf(acc[m][n][i] / p.relu2_cap), 0.0f);
-                    h[n] = v * v;
-                }
-                // the 16 lanes of this half and their two columns are one 32-value MXFP8 group
-                float amax = fmaxf(h[0], h[1]);
-#pragma unroll
-                for (int off = 8; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
-                if (dr < 0) continue;
-                const uint8_t sc = f32_to_ue8m0(amax);
-                const float inv = amax > 0.0f ? 1.0f / ue8m0_to_f32(sc) : 0.0f;
-                auto* codes = static_cast<uint8_t*>(p.relu2_act);
-                codes[dr * p.w_rows + oc] = f32_to_e4m3(h[0] * inv);
-                codes[dr * p.w_rows + oc + 16] = f32_to_e4m3(h[1] * inv);
-                if (l_row == 0) codes[scale_off(p.relu2_rows, p.w_rows) + dr * (p.w_rows / 32) + (oc >> 5)] = sc;
-            } else if (dr >= 0) {
-#pragma unroll
-                for (int n = 0; n < 2; ++n) p.dst[dr * p.ld_dst + oc + n * 16] = acc[m][n][i];
-            }
-        }
-    }
-}
-
-struct __attribute__((packed)) PackedU32 {   // the codes of a 17-byte block start at any byte
-    uint32_t u;
-};
-
-__device__ __forceinline__ uint32_t e2m1x4_to_f16hi(uint32_t nib) {   // four codes as the high bytes of their FP16 values
-    return __builtin_amdgcn_perm(0x46444240u, 0x3E3C3800u, nib & 0x07070707u) | ((nib & 0x08080808u) << 4);
-}
-
-#if defined(__HIP_DEVICE_COMPILE__)
-__device__ __forceinline__ void r_load16(uint4& d, const uint8_t __attribute__((address_space(1)))* s) {
-    const auto* q = reinterpret_cast<const uint32_t __attribute__((address_space(1)))*>(s);
-    d = make_uint4(q[0], q[1], q[2], q[3]);
-}
-#endif
-
-// gfx11 128 x 128 tile in FP16. Codes and scales become FP16 with bit operations and one packed multiply per pair
-// (weights scaled by 2^8, sums by 2^-8 so the smallest codes stay exact). AF: FP16 rows [act_rows][w_cols] in act.
-// R2: tanh as a rational function, scale and codes with bit operations. ALL: one matrix over consecutive rows.
-template <bool W4, bool R2, bool AF, bool ALL>
-__global__ __launch_bounds__(256, 2) void moe_mxfp8_run_tile16_kernel(Product p) {
-    (void) p;
-}
-__global__ void rows_f16_kernel(const float* __restrict__ x, uint16_t* __restrict__ y, int64_t n) {
-    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
-#pragma unroll
-    for (int k = 0; k < 4; ++k)   // four values a thread
-        if (const int64_t j = i + (int64_t) gridDim.x * 256 * k; j < n) y[j] = basalt::kernels::f16_from_f32(fminf(fmaxf(x[j], -65504.0f), 65504.0f));
-}
-
-bool is_gfx11_device() {
-    static const bool v = []() {
-        int dev = 0;
-        hipDeviceProp_t prop{};
-        if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&prop, dev) != hipSuccess) return false;
-        return std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
-    }();
-    return v;
-}
-
-bool is_gfx12_device() {
-    static const bool v = []() {
-        int dev = 0;
-        hipDeviceProp_t prop{};
-        if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&prop, dev) != hipSuccess) return false;
-        return std::strstr(prop.gcnArchName, "gfx12") != nullptr;
-    }();
-    return v;
-}
-
-
-enum class WmmaTarget { none, gfx1101, gfx120x };
-
-WmmaTarget current_wmma_target() {
-    int device = 0;
-    if (cudaGetDevice(&device) != cudaSuccess) return WmmaTarget::none;
-    // The active device can change with peer work; cache only a successful query for this thread's last device.
-    thread_local int last_device = -1;
-    thread_local WmmaTarget target = WmmaTarget::none;
-    if (device != last_device) {
-        cudaDeviceProp prop{};
-        if (cudaGetDeviceProperties(&prop, device) != cudaSuccess) return WmmaTarget::none;
-        target = prop.warpSize != 32                        ? WmmaTarget::none
-                 : detail::is_gfx1101_arch(prop.gcnArchName) ? WmmaTarget::gfx1101
-                 : detail::is_gfx120x_arch(prop.gcnArchName) ? WmmaTarget::gfx120x
-                                                             : WmmaTarget::none;
-        last_device = device;
-    }
-    return target;
-}
-
-template <bool W4, bool Relu2>
-void launch_gfx12(const Product& p, void* stream) {
-    const int tiles = (W4 ? kBlockTokensW4 : kBlockTokens) / kGfx12Rows;
-    const dim3 grid((unsigned)(p.w_rows / kGfx12Cols), (unsigned)(p.blocks * tiles));
-    moe_mx_run_wmma_gfx12_kernel<W4, Relu2><<<grid, 128, 0, (cudaStream_t) stream>>>(p);
-}
-
-__global__ void moe_mxfp8_run_kernel(Product p) {
-    const int64_t blk = blockIdx.y;
-    const int64_t total_blks = p.blk_off[p.n];
-    if (blk >= total_blks) return;
-    // Binary search expert e with blk_off[e] <= blk < blk_off[e + 1].
-    int lo = 0, hi = p.n - 1;
-    while (lo < hi) {
-        int mid = (lo + hi + 1) >> 1;
-        if (p.blk_off[mid] <= blk) lo = mid;
-        else hi = mid - 1;
-    }
-    const int e = lo;
-    const int32_t r0 = p.bounds[e], r1 = p.bounds[e + 1];
-    const int64_t bt = p.w_mxfp4 ? kBlockTokensW4 : kBlockTokens;
-    const int64_t local_blk = blk - p.blk_off[e];
-    const int64_t row_base = r0 + local_blk * bt;
-    const int64_t out_cols = p.swiglu ? (p.w_rows / 2) : p.w_rows;
-    const int64_t o = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    const int lane = threadIdx.x & 31;
-    if (!p.relu2_act && o >= out_cols) return;
-
-    const uint8_t* blob = p.blobs ? reinterpret_cast<const uint8_t*>(p.blobs[e]) : (p.base + (size_t) e * p.stride);
-    const uint8_t* w = blob + p.w_off;
-    const int64_t row_bytes = p.w_mxfp4 ? ((p.w_cols / 32) * 17) : ((p.w_cols / 128) * 132);
-    const auto* a_codes = static_cast<const uint8_t*>(p.act);
-    const auto* a_scales = a_codes + scale_off(p.act_rows, p.w_cols);
-    const int64_t nb = p.w_cols / 32;
-    auto* mx_codes = static_cast<uint8_t*>(p.relu2_act);
-    auto* mx_scales = mx_codes ? (mx_codes + scale_off(p.relu2_rows, p.w_rows)) : nullptr;
-    const int64_t mx_nb = p.w_rows / 32;
-
-    for (int64_t r = row_base; r < row_base + bt && r < r1; ++r) {
-        const int64_t ar = p.ids ? (int64_t) p.ids[r] : r;
-        const uint8_t* ac = a_codes + ar * p.w_cols;
-        const uint8_t* as = a_scales + ar * nb;
-        float out_val = 0.0f;
-        if (o < out_cols) {
-            if (p.w_mxfp4) {
-                out_val = dot_mxfp4_row(w + o * row_bytes, ac, as, p.w_cols);
-            } else if (p.swiglu) {
-                const float g = dot_mxfp8_row(w + o * row_bytes, ac, as, p.w_cols);
-                const float u = dot_mxfp8_row(w + (o + out_cols) * row_bytes, ac, as, p.w_cols);
-                if (p.gelu) out_val = gelu_tanh(g) * u;
-                else if (p.gate_softcap > 0.0f || p.up_softcap > 0.0f) {
-                    const float gc = p.gate_softcap > 0.0f ? p.gate_softcap * tanhf(g / p.gate_softcap) : g;
-                    const float uc = p.up_softcap > 0.0f ? p.up_softcap * tanhf(u / p.up_softcap) : u;
-                    out_val = (gc / (1.0f + expf(-g))) * uc;
-                } else {
-                    out_val = (g / (1.0f + expf(-g))) * u;
-                }
-            } else {
-                out_val = dot_mxfp8_row(w + o * row_bytes, ac, as, p.w_cols);
-            }
-        }
-        const int64_t dr = p.dst_ids ? (int64_t) p.dst_ids[r] : r;
-        if (p.relu2_act) {
-            const float cap = p.relu2_cap;
-            const float v = (o < out_cols) ? fmaxf(cap * tanhf(out_val / cap), 0.0f) : 0.0f;
-            const float h = v * v;
-            float amax = fabsf(h);
-#pragma unroll
-            for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
-            if (o < out_cols) {
-                const uint8_t sc = f32_to_ue8m0(amax);
-                const float s = ue8m0_to_f32(sc);
-                const float inv = (amax > 0.0f) ? (1.0f / s) : 0.0f;
-                mx_codes[dr * p.w_rows + o] = f32_to_e4m3(h * inv);
-                if (lane == 0) mx_scales[dr * mx_nb + (o >> 5)] = sc;
-            }
-        } else {
-            if (p.dst_f16) p.dst_f16[dr * p.ld_dst + o] = basalt::kernels::f16_from_f32(out_val);
-            else p.dst[dr * p.ld_dst + o] = out_val;
-        }
-    }
-}
-
 }  // namespace
 
 size_t act_bytes(int64_t rows, int64_t cols) {
@@ -1249,9 +878,6 @@ size_t act_bytes(int64_t rows, int64_t cols) {
 }
 void plan_blocks(const int32_t* bounds, int n, int32_t* blk_off, void* stream) {
     plan_blocks_kernel<kBlockTokens><<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, blk_off);
-}
-void plan_blocks_w4(const int32_t* bounds, int n, int32_t* blk_off, void* stream) {
-    plan_blocks_kernel<kBlockTokensW4><<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, blk_off);
 }
 void quantize_tokens(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act, void* stream) {
     if (rows <= 0) return;
@@ -1279,53 +905,10 @@ void write_table(const BlobTable& t, unsigned long long* dst, void* stream) {
     if (t.n <= 0) return;
     write_table_kernel<<<1, (unsigned) t.n, 0, (cudaStream_t) stream>>>(t, dst);
 }
-bool detail::try_run_w4_wmma(const Product& p, void* stream) {
-    if (!p.prefer_w4_wmma || !p.w_mxfp4) return false;
-    const WmmaTarget target = current_wmma_target();
-    if (target == WmmaTarget::gfx120x && w4_wmma_eligible(p, kW4Gfx12)) {
-        if (p.relu2_act) launch_gfx12<true, true>(p, stream);
-        else launch_gfx12<true, false>(p, stream);
-        return true;
-    }
-    return false;
-}
-bool detail::try_run_relu2_mx8_wmma(const Product& p, void* stream) {
-    if (!relu2_mx8_wmma_eligible(p) || current_wmma_target() != WmmaTarget::gfx120x) return false;
-    launch_gfx12<false, true>(p, stream);
-    return true;
-}
-void detail::run_scalar(const Product& p, void* stream) {
-    const int64_t out_cols = p.swiglu ? (p.w_rows / 2) : p.w_rows;
-    dim3 grid((unsigned)((out_cols + 255) / 256), (unsigned) p.blocks);
-    moe_mxfp8_run_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(p);
-}
 void run(const Product& p, void* stream) {
     if (p.n <= 0 || p.blocks <= 0) return;
-    const bool tile16 = p.f16 && is_gfx11_device() && !p.swiglu &&
-                        (p.w_cols & 63) == 0 && (p.w_rows & 127) == 0;
-    if (tile16) {
-        const dim3 grid((unsigned) (p.w_rows / 128), (unsigned) p.blocks);
-        const auto go = [&](auto kernel) { kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(p); };
-        const bool af = p.act_f16;
-        const bool all = p.n == 1 && !p.ids && !p.dst_ids;
-        if (p.w_mxfp4 && p.relu2_act && af) return go(moe_mxfp8_run_tile16_kernel<true, true, true, false>);
-        if (p.w_mxfp4 && !p.relu2_act && !af) return go(moe_mxfp8_run_tile16_kernel<true, false, false, false>);
-        if (!p.w_mxfp4 && all && p.relu2_act && af) return go(moe_mxfp8_run_tile16_kernel<false, true, true, true>);
-        if (!p.w_mxfp4 && all && !p.relu2_act && !p.dst_f16)
-            return af ? go(moe_mxfp8_run_tile16_kernel<false, false, true, true>)
-                      : go(moe_mxfp8_run_tile16_kernel<false, false, false, true>);
-    }
-    if (p.act_f16) {
-        basalt::log::error("basalt", "prefill mxfp8: no FP16 input for this product");
-        std::exit(1);
-    }
-    if (p.w_mxfp4 || p.relu2_act != nullptr) {
-        if (!detail::try_run_w4_wmma(p, stream) && !detail::try_run_relu2_mx8_wmma(p, stream))
-            detail::run_scalar(p, stream);
-        return;
-    }
     const int64_t out_cols = p.swiglu ? (p.w_rows / 2) : p.w_rows;
-    if (is_gfx12_device() && (p.w_cols & 127) == 0) {
+    if ((p.w_cols & 127) == 0) {
         if (p.blocks > p.n) {
             if (p.swiglu) {
                 dim3 grid((unsigned)((out_cols + 63) / 64), (unsigned) p.blocks);
@@ -1352,19 +935,6 @@ void run(const Product& p, void* stream) {
         dim3 grid((unsigned)((out_cols + 63) / 64), (unsigned)(p.blocks * 2));
         moe_mxfp8_run_wmma_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(p);
     }
-}
-
-bool tile16_here() {
-    static const bool on = [] {
-        const char* e = std::getenv("BASALT_MISTRAL5_FP16_PREFILL");
-        return is_gfx11_device() && !(e && e[0] == '0');
-    }();
-    return on;
-}
-
-void rows_f16(const float* x, int64_t n, void* act, void* stream) {
-    if (n <= 0) return;
-    rows_f16_kernel<<<(unsigned) ((n + 1023) / 1024), 256, 0, (cudaStream_t) stream>>>(x, static_cast<uint16_t*>(act), n);
 }
 
 }  // namespace basalt::prefill::mxfp8

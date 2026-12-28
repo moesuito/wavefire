@@ -21,11 +21,6 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp8.h>
-#if defined(__gfx1200__) || defined(__gfx1201__)
-#ifndef BASALT_HIP_GFX12
-#define BASALT_HIP_GFX12 1
-#endif
-#endif
 #endif
 
 
@@ -145,7 +140,6 @@ inline constexpr cudaStreamCaptureStatus cudaStreamCaptureStatusInvalidated = hi
 
 // ---- Error handling -----------------------------------------------------------------------------
 inline const char* cudaGetErrorString(cudaError_t e) { return hipGetErrorString(e); }
-inline const char* cudaGetErrorName(cudaError_t e)   { return hipGetErrorName(e); }
 inline cudaError_t cudaGetLastError()                { return hipGetLastError(); }
 inline cudaError_t cudaPeekAtLastError()             { return hipPeekAtLastError(); }
 
@@ -154,7 +148,6 @@ inline cudaError_t cudaGetDeviceCount(int* count) { return hipGetDeviceCount(cou
 inline cudaError_t cudaGetDevice(int* device)     { return hipGetDevice(device); }
 inline cudaError_t cudaSetDevice(int device)      { return hipSetDevice(device); }
 inline cudaError_t cudaDeviceSynchronize()        { return hipDeviceSynchronize(); }
-inline cudaError_t cudaDeviceReset()              { return hipDeviceReset(); }
 inline cudaError_t cudaDriverGetVersion(int* v)   { return hipDriverGetVersion(v); }
 inline cudaError_t cudaRuntimeGetVersion(int* v)  { return hipRuntimeGetVersion(v); }
 
@@ -172,9 +165,6 @@ inline cudaError_t cudaDeviceCanAccessPeer(int* canAccessPeer, int device, int p
 }
 inline cudaError_t cudaDeviceEnablePeerAccess(int peerDevice, unsigned int flags) {
     return hipDeviceEnablePeerAccess(peerDevice, flags);
-}
-inline cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
-    return hipDeviceDisablePeerAccess(peerDevice);
 }
 inline cudaError_t cudaDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPriority) {
     return hipDeviceGetStreamPriorityRange(leastPriority, greatestPriority);
@@ -499,7 +489,6 @@ template <typename T>
 __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
     return ::__shfl_up_sync(mask, var, delta, width);
 }
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__GFX12__)
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     const int x = static_cast<int>(bits);
     int r;
@@ -510,7 +499,6 @@ __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     else                     r = __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, false, true);
     return static_cast<uint32_t>(r);
 }
-#endif
 template <typename T>
 __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, int width = 32) {
     if (warpSize == 32 && __builtin_constant_p(laneMask) && __builtin_constant_p(width) &&

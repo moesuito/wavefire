@@ -15,11 +15,6 @@ __device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
 #pragma unroll
     for (int i = 0; i < 4; ++i) d[i] = basalt::gpu::e2m1x2_byte_to_f16x2((w >> (8 * i)) & 0xFFu);
 }
-// the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
-__device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
-    lo = basalt::gpu::e4m3x2_to_f16x2_bits(w & 0xFFFFu);
-    hi = basalt::gpu::e4m3x2_to_f16x2_bits(w >> 16);
-}
 
 // The two E4M3 scale bytes of one raw NVFP4 block (db = the 16-bit pair, low byte = group 2b) as the FP16 pair
 // {s_2b, s_2b + 1}. E4M3 -> FP16 is exact, subnormals included.

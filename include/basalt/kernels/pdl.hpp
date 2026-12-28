@@ -57,7 +57,6 @@ __device__ __forceinline__ void pdl_wait() {}
 __device__ __forceinline__ void pdl_launch_dependents() {}
 #endif
 
-inline bool pdl_launch_wanted() { return false; }
 inline bool pdl_consume_plain() { return false; }
 
 #if defined(__HIPCC__)

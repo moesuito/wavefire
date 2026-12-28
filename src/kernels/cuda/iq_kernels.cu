@@ -3676,25 +3676,6 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     return L;
 }
 
-void native_expert_gateless(NativeExpertLayout& L, float cap) {
-    L.relu2_cap = cap;
-    L.up_off = 0;
-    L.down_off = (size_t) L.n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row + (L.gu_type == 40 ? kNvfp4Tail : 0);
-}
-
-uint64_t native_expert_stride(int type, uint64_t blob) {
-    const uint64_t block = type == 8 ? 34 : type == 40 ? 36 : type == 46 ? 132 : 1;   // Q8_0, NVFP4, MXFP8
-    uint64_t a = block, b = 16;
-    while (b) {
-        const uint64_t t = a % b;
-        a = b;
-        b = t;
-    }
-    const uint64_t unit = block / a * 16;
-    return (blob + unit - 1) / unit * unit;
-}
-
 size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
     const size_t f = (size_t) cap * (size_t) n_ff * sizeof(float);
     const size_t hq = (size_t) cap * (size_t) (down_k(46, n_ff) / 32) * sizeof(block_q8_1);   // an MXFP8 down's padded entries
@@ -3987,40 +3968,7 @@ void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_lim
 }
 
 namespace {
-__global__ void gated_mlp_plan_kernel(const void* blob, int n_tok, unsigned long long* ptr, int32_t* start, int32_t* n_groups,
-                                      int32_t* dst, int32_t* tok) {
-    for (int i = threadIdx.x; i < n_tok; i += blockDim.x) {
-        dst[i] = i;
-        tok[i] = i;
-    }
-    if (threadIdx.x == 0) {
-        ptr[0] = (unsigned long long) blob;
-        start[0] = 0;
-        start[1] = n_tok;
-        n_groups[0] = 1;
-    }
-}
-size_t plan_offset(int64_t cap_tok, int64_t n_ff) { return (native_expert_scratch_bytes(cap_tok, n_ff) + 255) & ~(size_t) 255; }
 }  // namespace
-
-size_t gated_mlp_scratch_bytes(int64_t cap_tok, int64_t n_ff) {
-    return plan_offset(cap_tok, n_ff) + 256 + (size_t) cap_tok * 8;
-}
-
-void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const void* blob, int n_tok, int64_t cap_tok,
-                       const void* x_q8_1, void* scratch, float* out, void* stream) {
-    if (n_tok <= 0) return;
-    cudaStream_t s = (cudaStream_t) stream;
-    uint8_t* plan = (uint8_t*) scratch + plan_offset(cap_tok, L.n_ff);
-    auto* ptr = (unsigned long long*) plan;
-    auto* start = (int32_t*) (plan + 8);
-    auto* ng = start + 2;
-    auto* dst = ng + 1;
-    auto* tok = dst + cap_tok;
-    gated_mlp_plan_kernel<<<1, 128, 0, s>>>(blob, n_tok, ptr, start, ng, dst, tok);
-    check("gated_mlp_clamped/plan");
-    grouped_impl<Act::Clamp>(L, ptr, start, ng, dst, tok, 1, n_tok, x_q8_1, scratch, out, stream, 0, swiglu_limit);
-}
 
 #endif  // IQ_DEV_ONLY
 

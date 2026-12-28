@@ -431,16 +431,6 @@ __global__ __launch_bounds__(256) void q8_gemm_wmma_gfx12_kernel(
     }
 }
 
-bool is_gfx12_device() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
-    int dev = 0;
-    (void) cudaGetDevice(&dev);
-    cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    return cached != 0;
-}
-
 }  // namespace
 
 size_t act_bytes(int64_t rows, int64_t cols) {
@@ -492,13 +482,8 @@ void gemm(const int8_t* w, const uint16_t* w_scales_t, int64_t w_rows, int64_t w
     const int64_t a_sld = act_scale_ld(rows);
     if (rows >= 128 && w_rows >= 128) {
         dim3 grid((unsigned)((w_rows + 127) / 128), (unsigned)((rows + 127) / 128));
-        if (is_gfx12_device()) {
-            q8_gemm_wmma_gfx12_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(
-                w, w_scales_t, w_rows, w_cols, w_sld, a, as, rows, a_sld, dst, ld_dst, (int) epi);
-        } else {
-            q8_gemm_wmma_kernel<128, 128><<<grid, 256, 0, (cudaStream_t) stream>>>(
-                w, w_scales_t, w_rows, w_cols, w_sld, a, as, rows, a_sld, dst, ld_dst, (int) epi);
-        }
+        q8_gemm_wmma_gfx12_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(
+            w, w_scales_t, w_rows, w_cols, w_sld, a, as, rows, a_sld, dst, ld_dst, (int) epi);
     } else if (rows >= 128) {
         dim3 grid((unsigned)((w_rows + 63) / 64), (unsigned)((rows + 127) / 128));
         q8_gemm_wmma_kernel<128, 64><<<grid, 256, 0, (cudaStream_t) stream>>>(

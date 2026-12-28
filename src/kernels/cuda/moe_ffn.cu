@@ -216,11 +216,4 @@ void combine(uint16_t* resid, const float* y, const float* wgt, const float* sga
     check("moe combine");
 }
 
-void combine_f16(uint16_t* resid, const uint16_t* y, const float* wgt, const float* sgate, int ld, const float* shared, int T,
-                 int n_used, int hidden, void* stream) {
-    if (T <= 0) return;
-    combine_kernel<__half><<<T, 256, 0, (cudaStream_t) stream>>>(resid, reinterpret_cast<const __half*>(y), wgt, sgate, ld, shared, n_used, hidden);
-    check("moe combine");
-}
-
 }  // namespace basalt::kernels::moe

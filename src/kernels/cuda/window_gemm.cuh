@@ -82,8 +82,6 @@ __device__ __forceinline__ void mma(float (&d)[4], unsigned a0, unsigned a1, uns
     basalt::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
 }
 
-#if defined(__gfx1200__) || defined(__gfx1201__)
-#define BASALT_WGEMM_HIP_WMMA 1
 __device__ __forceinline__ int wgemm_wmma_m_row(int i, int lane) {
     return (lane >> 4) * 8 + i;
 }
@@ -92,13 +90,6 @@ __device__ __forceinline__ float wgemm_e4m3_to_f32(uint32_t byte) {
     const __half_raw hr = __hip_cvt_fp8_to_halfraw(static_cast<__hip_fp8_storage_t>(byte & 0xFFu), __HIP_E4M3);
     return __half2float(__half(hr));
 }
-
-__device__ __forceinline__ float wgemm_e2m1_to_f32(uint32_t nib) {
-    const uint32_t mag = nib & 7u;
-    const uint32_t em = (mag <= 1u) ? (mag ? 0x3F000000u : 0u) : (0x3F000000u + (mag << 22));
-    return __uint_as_float(em | ((nib & 8u) << 28));
-}
-
 
 __device__ __forceinline__ void wgemm_nvfp4_8_to_bf16x4(uint32_t w, float sc, uint32_t (&out)[4]) {
     // An E2M1 value's FP16 pattern has a zero low byte: one byte shuffle looks up four high bytes, the signs go on beside
@@ -129,19 +120,6 @@ __device__ __forceinline__ void wgemm_s8_8_to_bf16x4(uint32_t w0, uint32_t w1, f
         out[2 * j]     = *reinterpret_cast<const uint32_t*>(&p0);
         out[2 * j + 1] = *reinterpret_cast<const uint32_t*>(&p1);
     }
-}
-#endif
-__device__ __forceinline__ unsigned s8x2_bf16(unsigned x) {
-    const float f0 = __int_as_float(0x4B000000 | ((x ^ 0x80u) & 0xffu)) - 8388736.0f;
-    const float f1 = __int_as_float(0x4B000000 | (((x >> 8) ^ 0x80u) & 0xffu)) - 8388736.0f;
-    const __nv_bfloat162 p = __floats2bfloat162_rn(f0, f1);
-    return *reinterpret_cast<const unsigned*>(&p);
-}
-__device__ __forceinline__ unsigned bf16x2_mul(unsigned a, unsigned b) {
-    const __nv_bfloat162 pa = *reinterpret_cast<const __nv_bfloat162*>(&a);
-    const __nv_bfloat162 pb = *reinterpret_cast<const __nv_bfloat162*>(&b);
-    const __nv_bfloat162 pd = __hmul2(pa, pb);
-    return *reinterpret_cast<const unsigned*>(&pd);
 }
 __device__ __forceinline__ uint4 ld_nc16(const void* p) {
     return *reinterpret_cast<const uint4*>(p);

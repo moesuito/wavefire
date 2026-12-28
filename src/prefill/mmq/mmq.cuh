@@ -202,7 +202,6 @@ static constexpr __host__ int ggml_cuda_mmq_get_nbytes_shared_x(const ggml_cuda_
 #include "mmq_load_tiles.cuh"
 #include "mmq_vec_dot.cuh"
 
-#if defined(BASALT_MMQ_HIP_WMMA)
 template<ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_write_back_wmma(
             const float * __restrict__ sum, const int * __restrict__ ids_dst, float * __restrict__ dst,
@@ -235,7 +234,6 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_wmma(
         }
     }
 }
-#endif
 
 template<ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(

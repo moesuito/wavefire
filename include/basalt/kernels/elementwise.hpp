@@ -81,13 +81,6 @@ void silu_inplace(float* x, int64_t n, void* stream);
 /// which); this one does not, and the same `sqrt(cols)`-sized argument applies to getting it wrong.
 void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, float eps, void* stream);
 
-/// Token graph: one thread spins until the host-written `*d_flag` equals the ring value `*d_seq`
-/// (both mapped pinned memory), then fences so everything the host wrote before the flag is visible to the
-/// nodes that follow.  Captured once per layer between `pre[l]` and the parts copy; it is what lets one graph
-/// hold the whole token (a handoff needs no driver call).
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream);
-/// Wait for sequence equality or a set abort word. A null abort word disables the abort check.
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, void* stream);
 /// Holds the stream until *word (mapped host memory the host writes) equals `value`, then fences so what the host wrote
 /// before the word is visible to the work queued after it.
 void wait_word(const uint32_t* word, uint32_t value, void* stream);
@@ -140,9 +133,5 @@ struct MappedSegs {
     }
 };
 void copy_i32_segs_from_mapped(const MappedSegs& s, void* stream);
-
-/// `x[r][c] += bias[c]` for `r < rows, c < cols`. No-op when `bias == nullptr` or `rows <= 0`.
-void add_row_bias(float* x, const float* bias, int64_t rows, int64_t cols, void* stream);
-void add_row_bias_bf16(uint16_t* x, const float* bias, int64_t rows, int64_t cols, void* stream);
 
 }  // namespace basalt::kernels

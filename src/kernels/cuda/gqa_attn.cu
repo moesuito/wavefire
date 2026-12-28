@@ -209,10 +209,6 @@ __device__ __forceinline__ void mma16816_h(unsigned (&c)[2], unsigned a0, unsign
                                            unsigned b1) {
     basalt::gpu::mma_m16n8k16_f16_f16(c[0], c[1], a0, a1, a2, a3, b0, b1);
 }
-__device__ __forceinline__ void mma16832_s8(int (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
-                                            unsigned b1) {
-    basalt::gpu::mma_m16n8k32_s32_s8(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
-}
 __device__ __forceinline__ void ldsm_x2_t(unsigned& r0, unsigned& r1, const void* p) {
     const int lane = static_cast<int>(__lane_id());
     const int g = lane >> 2, t = lane & 3;
@@ -270,12 +266,8 @@ template <int HD, bool I8, bool F4, int NTL, class SegView = DecSegs>
 // (launched through launch_pdl: q and the cache come from the kernels before, read after pdl_wait, so not __restrict__;
 // three blocks an SM at head width 128, two blocks an SM at head width 256 with NTL=2 swizzled dynamic shared memory)
 // F4 (with I8): the quantized cache is NVFP4 (KvInt8::fp4), each 8 values from 4 code bytes and their group's scale byte
-#if defined(BASALT_HIP_GFX12)
 // RDNA3/4 have 64 KiB LDS/CU; HD==256 NTL==2 uses 48 KiB LDS (1 block/CU max), so minBlocks=2 only forced VGPR spills.
 __global__ void __launch_bounds__(128, HD == 128 ? 2 : 1)
-#else
-__global__ void __launch_bounds__(128, HD == 128 ? 3 : (NTL == 2 ? 2 : 1))
-#endif
     decode_mma_kernel(const float* q_all, int n_head, int n_kv, const SegView segs, int n_chunks, float scale, float* part_all) {
     constexpr bool kDyn = (HD == 256 && NTL == 2);
     constexpr int LD = kDyn ? HD : (HD + 8);   // kDyn uses XOR bank-swizzle so two blocks fit in 100 KiB shared memory
@@ -843,24 +835,6 @@ void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scr
     check("gqa decode attention/merge");
 }
 
-template <int HD>
-void launch_window(const float* q, const uint16_t* kc, const uint16_t* vc, int n_head, int n_kv, const Range& r, int T,
-                   float* scratch, int n_chunks, float* out, cudaStream_t s, KvInt8 q8 = {}, const float* gate_q = nullptr,
-                   uint16_t* gated16 = nullptr, KvFar far_kv = {}) {
-    DecSegs segs;
-    segs.row0[1] = T;
-    segs.kc[0] = (const __half*) kc;
-    segs.vc[0] = (const __half*) vc;
-    segs.q8[0] = q8;
-    segs.far_kv[0] = far_kv;
-    segs.r[0] = r;
-    launch_segs<HD>(q, n_head, n_kv, segs, scratch, n_chunks, out, s, gate_q, gated16);
-}
-
-__device__ __forceinline__ void mma16832_u8s8(int (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
-                                              unsigned b1) {
-    basalt::gpu::mma_m16n8k32_s32_u8_s8(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
-}
 __device__ __forceinline__ unsigned pack_h2(float lo, float hi) {
     const __half2 h = __floats2half2_rn(lo, hi);
     return *reinterpret_cast<const unsigned*>(&h);
@@ -885,6 +859,20 @@ __device__ __forceinline__ float quad_max(float v) {
 __device__ __forceinline__ float quad_sum(float v) {
     v += __shfl_xor_sync(0xffffffffu, v, 1);
     return v + __shfl_xor_sync(0xffffffffu, v, 2);
+}
+
+template <int HD>
+void launch_window(const float* q, const uint16_t* kc, const uint16_t* vc, int n_head, int n_kv, const Range& r, int T,
+                   float* scratch, int n_chunks, float* out, cudaStream_t s, KvInt8 q8 = {}, const float* gate_q = nullptr,
+                   uint16_t* gated16 = nullptr, KvFar far_kv = {}) {
+    DecSegs segs;
+    segs.row0[1] = T;
+    segs.kc[0] = (const __half*) kc;
+    segs.vc[0] = (const __half*) vc;
+    segs.q8[0] = q8;
+    segs.far_kv[0] = far_kv;
+    segs.r[0] = r;
+    launch_segs<HD>(q, n_head, n_kv, segs, scratch, n_chunks, out, s, gate_q, gated16);
 }
 
 // ---------------------------------------------------------------- prompt, fp16 cache
@@ -1892,8 +1880,6 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
     if (head_dim == 128) launch_segs<128>(q, n_head, n_kv, d, scratch, n_chunks, out, s, nullptr, out16, wide);
     else launch_segs<256>(q, n_head, n_kv, d, scratch, n_chunks, out, s, nullptr, out16, wide);
 }
-
-void gqa_prompt_plan_device(int device) { plan_device.store(device, std::memory_order_relaxed); }
 
 void gqa_warmup() {
     constexpr size_t smem2 = decode_mma_dyn_smem<256, 2>();

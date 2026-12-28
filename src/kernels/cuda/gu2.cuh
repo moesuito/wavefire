@@ -471,10 +471,6 @@ __host__ __device__ inline bool gu2_usable(const NativeExpertLayout& L, int kc =
 // Before its wait a kernel reads only the plan (written before the gate/up kernel) and the weights.
 __device__ __forceinline__ void pdl_trigger() { pdl_launch_dependents(); }   // a no-op on a build below sm_90
 
-__device__ __forceinline__ void prefetch_l2(const uint8_t* p, int bytes, int tid) {
-    (void) p; (void) bytes; (void) tid;
-}
-
 // swiglu_q8_1_entries_kernel's body after the wait
 __global__ void __launch_bounds__(256) swiglu_q8_1_entries_pdl_kernel(const float* __restrict__ gate,
                                                                       const float* __restrict__ up,

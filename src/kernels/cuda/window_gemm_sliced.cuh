@@ -35,20 +35,6 @@ struct SlicedCfg {
     static_assert(KW == 2 || KW == 4 || KW == 8, "window gemm: warps per block");
 };
 
-__device__ __forceinline__ uint16_t e4m3_to_bf16_exact(uint32_t b) {
-    const uint32_t sign = (b & 0x80u) << 8;
-    const uint32_t em   = b & 0x7Fu;
-    if (em == 0u) return static_cast<uint16_t>(sign);
-    if (em == 0x7Fu) return static_cast<uint16_t>(sign | 0x7FC0u);
-    if (em >= 8u) {
-        const uint32_t exp_f32   = (em >> 3) + 120u;
-        const uint32_t mant_bf16 = (em & 7u) << 4;
-        return static_cast<uint16_t>(sign | (exp_f32 << 7) | mant_bf16);
-    }
-    const uint32_t u = __float_as_uint(static_cast<float>(em) * 0.001953125f);
-    return static_cast<uint16_t>(sign | (u >> 16));
-}
-
 __device__ __forceinline__ uint16_t f32_to_bf16_rn_bits(float v) {
     uint32_t u = __float_as_uint(v);
     if ((u & 0x7fffffffu) > 0x7f800000u) return static_cast<uint16_t>((u >> 16) | 0x0040u);

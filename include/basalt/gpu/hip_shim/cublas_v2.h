@@ -26,11 +26,6 @@ inline cublasStatus_t cublasSetStream(cublasHandle_t h, cudaStream_t s) { return
 inline cublasStatus_t cublasSetWorkspace(cublasHandle_t h, void* ws, size_t bytes) {
     return hipblasSetWorkspace(h, ws, bytes);
 }
-inline cublasStatus_t cublasSgemm(cublasHandle_t h, cublasOperation_t transa, cublasOperation_t transb,
-                                  int m, int n, int k, const float* alpha, const float* A, int lda,
-                                  const float* B, int ldb, const float* beta, float* C, int ldc) {
-    return hipblasSgemm(h, transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
-}
 inline cublasStatus_t cublasGemmEx(cublasHandle_t h, cublasOperation_t transa, cublasOperation_t transb,
                                    int m, int n, int k, const void* alpha,
                                    const void* A, cudaDataType_t Atype, int lda,
@@ -40,15 +35,4 @@ inline cublasStatus_t cublasGemmEx(cublasHandle_t h, cublasOperation_t transa, c
                                    cublasComputeType_t computeType, cublasGemmAlgo_t algo) {
     return hipblasGemmEx(h, transa, transb, m, n, k, alpha, A, Atype, lda, B, Btype, ldb, beta, C, Ctype, ldc,
                          computeType, algo);
-}
-inline cublasStatus_t cublasGemmStridedBatchedEx(cublasHandle_t h, cublasOperation_t transa, cublasOperation_t transb,
-                                                 int m, int n, int k, const void* alpha,
-                                                 const void* A, cudaDataType_t Atype, int lda, long long strideA,
-                                                 const void* B, cudaDataType_t Btype, int ldb, long long strideB,
-                                                 const void* beta,
-                                                 void* C, cudaDataType_t Ctype, int ldc, long long strideC,
-                                                 int batchCount, cublasComputeType_t computeType, cublasGemmAlgo_t algo) {
-    return hipblasGemmStridedBatchedEx(h, transa, transb, m, n, k, alpha, A, Atype, lda, strideA,
-                                       B, Btype, ldb, strideB, beta, C, Ctype, ldc, strideC,
-                                       batchCount, computeType, algo);
 }

@@ -77,11 +77,6 @@ struct PoolCount {
     int workers = 1;
     int low = 0;
 };
-/// The start-up worker count: `given` when positive (--pool-workers), else auto_pool_workers over this machine's topology
-/// and cgroup quota, with the auto affinity unless the operator gave p-cores or all.  With neither flag given, a hybrid
-/// CPU's pool measures the count with half the E-cores (`low`) against the one with all of them (ExpertPool's tuning).
-/// It holds whatever the quant and the cards, so no model decides it.
-PoolCount start_pool_workers(int given, bool affinity_given, PoolAffinity affinity);
 
 class ExpertPool {
 public:

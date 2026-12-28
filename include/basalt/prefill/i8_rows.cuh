@@ -51,20 +51,4 @@ __device__ __forceinline__ float block_amax(float a, float* red) {
     return a;
 }
 
-/// One row from a block of NT threads, thread i holding the V values at columns col[i] .. col[i] + V - 1 (V a multiple
-/// of 4, col 4-aligned; a thread with no values passes v all zero and any col with live = false): the codes into
-/// `codes_row` (the row's start in the plane), the scale into *scale by thread 0.
-template <int NT, int V>
-__device__ __forceinline__ void emit_row(const float (&v)[V], int col, bool live, int8_t* codes_row, float* scale, float* red) {
-    static_assert(V % 4 == 0);
-    float a = 0.0f;
-#pragma unroll
-    for (int j = 0; j < V; ++j) a = fmaxf(a, fabsf(v[j]));
-    const float amax = block_amax<NT>(a, red), inv = row_inv(amax);
-    if (live)
-#pragma unroll
-        for (int j = 0; j < V; j += 4) codes4(codes_row + col + j, v[j], v[j + 1], v[j + 2], v[j + 3], inv);
-    if (threadIdx.x == 0) *scale = row_scale(amax);
-}
-
 }  // namespace basalt::prefill::i8

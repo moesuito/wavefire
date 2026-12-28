@@ -45,9 +45,6 @@ template<int K> constexpr int kMxSteps = (K / 32 + 7) / 8;
 template<int TY, int K, bool GU, int CT>
 constexpr size_t kNvSmemBytes = (size_t) kNvStages<GU> * kNvTileBytes<TY, K> + (size_t) 8 * CT * kNvSubRows * 9 * 4;
 
-__device__ __forceinline__ void gu_mb_wait(unsigned long long* b, unsigned phase) {
-    basalt::gpu::mbar_wait(reinterpret_cast<uint64_t*>(b), phase);
-}
 __device__ __forceinline__ void tile_load(uint8_t* dst, unsigned long long* bar, const uint8_t* src, unsigned bytes) {
     const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
     uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);

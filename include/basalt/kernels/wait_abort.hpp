@@ -28,8 +28,6 @@ unsigned long long wait_abort_code();
 std::string wait_abort_text(unsigned long long code);
 /// Set the word (unless a wait already did): every bounded wait falls through once it has waited kWaitPollNs.
 void wait_abort_release();
-/// Tests only: clear the word.
-void wait_abort_clear();
 
 }  // namespace basalt::kernels
 

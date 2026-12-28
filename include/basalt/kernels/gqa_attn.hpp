@@ -44,9 +44,6 @@ struct KvInt8 {
     /// one range, a position's cells side by side (core::PooledKv). 0: each buffer holds its cells alone.
     int64_t cs = 0;
 };
-/// Bytes of a run of `values` cache values' codes, and of their scales, in either quantized format.
-constexpr size_t kv_code_bytes(size_t values, bool fp4) { return fp4 ? values / 2 : values; }
-constexpr size_t kv_scale_bytes(size_t values, bool fp4) { return fp4 ? values / 16 : values / 64 * 2; }
 
 /// A cache in two places: cells from `at` on are in these buffers instead (cell c at row c - at there, the same layout:
 /// fp16 `k`, `v`, or the int8 `q8`), cells below `at` in the main ones.  A cache streamed from page-locked host memory
@@ -143,9 +140,6 @@ struct GqaWindowSeg {
 void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, const GqaWindowSeg* segs, int n_seg,
                           float* scratch, int64_t scratch_cells, float* out, void* stream, bool wide = false,
                           uint16_t* out16 = nullptr);
-/// The device whose SM count plans the int8 prompt attention's launch (its key splits, so its rounding); -1 (the default):
-/// the current one.  A card that reads some of the main card's layers plans as the main card, so its rows are the main card's.
-void gqa_prompt_plan_device(int device);
 /// Opt in dynamic shared-memory limits for decode attention kernels on the current device ahead of graph capture.
 void gqa_warmup();
 /// The first `cells` cells of an NVFP4 cache `f4` (every KV head, K and V) into the int8 buffers `out`: the decoded

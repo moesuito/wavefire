@@ -184,28 +184,6 @@ void silu_inplace(float* x, int64_t n, void* stream) {
     sync_if_needed(stream, "silu_inplace");
 }
 
-__global__ void doorbell_wait_kernel(const volatile uint32_t* flag, const volatile uint32_t* seq) {
-    const uint32_t want = *seq;
-    while (doorbell_load_acquire((const uint32_t*) flag) != want) spin_pause();
-    __threadfence_system();
-}
-
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream) {
-    if (d_flag == nullptr || d_seq == nullptr) return;
-    doorbell_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq);
-    check_launch("doorbell_wait");
-}
-
-__global__ void doorbell_abort_wait_kernel(const uint32_t* flag, const uint32_t* seq, const uint32_t* abort) {
-    doorbell_spin(flag, *seq, abort, 1);
-}
-
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, void* stream) {
-    if (d_flag == nullptr || d_seq == nullptr) return;
-    doorbell_abort_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq, d_abort);
-    check_launch("doorbell_wait");
-}
-
 __global__ void wait_word_kernel(const volatile uint32_t* word, uint32_t value) {
     while (doorbell_load_acquire((const uint32_t*) word) != value) spin_pause();
     __threadfence_system();
@@ -362,22 +340,6 @@ __global__ void doorbell_publish_res_kernel(const float* __restrict__ x, const i
     }
 }
 
-// The same publish, but the ring is STORED (the step's own number, known at
-// capture) instead of read-modify-written over PCIe - one store, no read of host memory from the GPU.
-__global__ void doorbell_publish_value_kernel(const float* __restrict__ x, const int32_t* __restrict__ ids,
-                                              const float* __restrict__ w, int n, int k, float* x_out, int32_t* ids_out,
-                                              float* w_out, uint32_t* seq, uint32_t value) {
-    for (int i = threadIdx.x; i < n; i += blockDim.x) x_out[i] = x[i];
-    for (int i = threadIdx.x; i < k; i += blockDim.x) { ids_out[i] = ids[i]; w_out[i] = w[i]; }
-    __threadfence_system();
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        __threadfence_system();
-        *(volatile uint32_t*) seq = value;
-        __threadfence_system();
-    }
-}
-
 void doorbell_publish(const float* x, const int32_t* ids, const float* weights, int64_t n, int64_t k, float* x_out,
                       int32_t* ids_out, float* weights_out, uint32_t* d_seq, void* stream) {
     doorbell_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, ids, weights, (int) n, (int) k, x_out, ids_out,
@@ -451,30 +413,6 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, (cudaStream_t) stream>>>(x, w, rows, cols, eps);
     check_launch("rms_norm_weighted");
     sync_if_needed(stream, "rms_norm_weighted");
-}
-
-__global__ void add_row_bias_kernel(float* __restrict__ x, const float* __restrict__ bias, int64_t n, int64_t cols) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] += bias[i % cols];
-}
-
-__global__ void add_row_bias_bf16_kernel(uint16_t* __restrict__ x, const float* __restrict__ bias, int64_t n, int64_t cols) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] = bf16_from_f32(f32_from_bf16(x[i]) + bias[i % cols]);
-}
-
-void add_row_bias(float* x, const float* bias, int64_t rows, int64_t cols, void* stream) {
-    if (!bias || rows <= 0 || cols <= 0) return;
-    const int64_t n = rows * cols;
-    add_row_bias_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
-    check_launch("add_row_bias");
-}
-
-void add_row_bias_bf16(uint16_t* x, const float* bias, int64_t rows, int64_t cols, void* stream) {
-    if (!bias || rows <= 0 || cols <= 0) return;
-    const int64_t n = rows * cols;
-    add_row_bias_bf16_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
-    check_launch("add_row_bias_bf16");
 }
 
 }  // namespace basalt::kernels

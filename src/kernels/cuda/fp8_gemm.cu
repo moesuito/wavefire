@@ -14,192 +14,16 @@
 namespace basalt::kernels {
 namespace {
 
-__device__ __forceinline__ float fp8_warp_max(float v) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFFu, v, off));
-    return v;
-}
-
-template <class In>
-__device__ __forceinline__ float2 fp8_load_pair(const In* x, std::int64_t pair) {
-    if constexpr (std::is_same_v<In, float>)
-        return reinterpret_cast<const float2*>(x)[pair];
-    else {
-        const std::uint32_t bits = reinterpret_cast<const std::uint32_t*>(x)[pair];
-        return make_float2(f32_from_bf16(static_cast<std::uint16_t>(bits & 0xFFFFu)),
-                           f32_from_bf16(static_cast<std::uint16_t>(bits >> 16)));
-    }
-}
-
-template <class In>
-__device__ __forceinline__ float4 fp8_load_quad(const In* x, std::int64_t quad) {
-    if constexpr (std::is_same_v<In, float>)
-        return reinterpret_cast<const float4*>(x)[quad];
-    else {
-        const uint2 bits = reinterpret_cast<const uint2*>(x)[quad];
-        return make_float4(f32_from_bf16(static_cast<std::uint16_t>(bits.x & 0xFFFFu)),
-                           f32_from_bf16(static_cast<std::uint16_t>(bits.x >> 16)),
-                           f32_from_bf16(static_cast<std::uint16_t>(bits.y & 0xFFFFu)),
-                           f32_from_bf16(static_cast<std::uint16_t>(bits.y >> 16)));
-    }
-}
-
-__device__ __forceinline__ std::uint32_t fp8_pack_quad(float4 v, float inv) {
-    const float a0 = fmaxf(-448.0F, fminf(448.0F, v.x * inv));
-    const float a1 = fmaxf(-448.0F, fminf(448.0F, v.y * inv));
-    const float a2 = fmaxf(-448.0F, fminf(448.0F, v.z * inv));
-    const float a3 = fmaxf(-448.0F, fminf(448.0F, v.w * inv));
-    std::uint32_t packed = __builtin_amdgcn_cvt_pk_fp8_f32(a0, a1, 0u, false);
-    return __builtin_amdgcn_cvt_pk_fp8_f32(a2, a3, packed, true);
-}
-
-template <class In, int Threads>
-__global__ __launch_bounds__(Threads) void fp8_a8_quantize_hip_kernel(const In* __restrict__ input, int k,
-                                                                      std::uint8_t* __restrict__ codes,
-                                                                      float* __restrict__ scales) {
-    constexpr int warps = Threads / 32;
-    __shared__ float warp_maxima[warps];
-    __shared__ float token_scale;
-    const int token = static_cast<int>(blockIdx.x);
-    const int tid = static_cast<int>(threadIdx.x);
-    const int lane = tid & 31;
-    const int warp = tid >> 5;
-    float maximum = 0.0F;
-    if ((k & 3) == 0) {
-        const int quads_per_token = k >> 2;
-        const std::int64_t qbase = static_cast<std::int64_t>(token) * quads_per_token;
-        for (int q = tid; q < quads_per_token; q += Threads) {
-            const float4 v = fp8_load_quad(input, qbase + q);
-            maximum = fmaxf(maximum, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
-        }
-    } else {
-        const int pairs_per_token = k / 2;
-        const std::int64_t base = static_cast<std::int64_t>(token) * pairs_per_token;
-        for (int pair = tid; pair < pairs_per_token; pair += Threads) {
-            const float2 v = fp8_load_pair(input, base + pair);
-            maximum = fmaxf(maximum, fmaxf(fabsf(v.x), fabsf(v.y)));
-        }
-    }
-    maximum = fp8_warp_max(maximum);
-    if (lane == 0) warp_maxima[warp] = maximum;
-    __syncthreads();
-    if (warp == 0) {
-        maximum = lane < warps ? warp_maxima[lane] : 0.0F;
-        maximum = fp8_warp_max(maximum);
-        if (lane == 0) token_scale = maximum > 0.0F ? maximum / 448.0F : 0.0F;
-    }
-    __syncthreads();
-    const float scale = token_scale;
-    const float inverse = scale > 0.0F ? 1.0F / scale : 0.0F;
-    if ((k & 3) == 0) {
-        const int quads_per_token = k >> 2;
-        const std::int64_t qbase = static_cast<std::int64_t>(token) * quads_per_token;
-        auto* output_quads = reinterpret_cast<std::uint32_t*>(codes + static_cast<std::int64_t>(token) * k);
-        for (int q = tid; q < quads_per_token; q += Threads) {
-            const float4 v = fp8_load_quad(input, qbase + q);
-            output_quads[q] = fp8_pack_quad(v, inverse);
-        }
-    } else {
-        const int pairs_per_token = k / 2;
-        const std::int64_t base = static_cast<std::int64_t>(token) * pairs_per_token;
-        auto* output_pairs = reinterpret_cast<std::uint16_t*>(codes + static_cast<std::int64_t>(token) * k);
-        for (int pair = tid; pair < pairs_per_token; pair += Threads) {
-            const float2 v = fp8_load_pair(input, base + pair);
-            output_pairs[pair] = __nv_cvt_float2_to_fp8x2(make_float2(v.x * inverse, v.y * inverse), __NV_SATFINITE, __NV_E4M3);
-        }
-    }
-    if (tid == 0) scales[token] = scale;
-}
-
-__device__ __forceinline__ float e4m3_to_f32(uint8_t b) {
-    const uint32_t sign = (uint32_t(b) & 0x80u) << 24;
-    const uint32_t exp = (uint32_t(b) >> 3) & 0xFu;
-    const uint32_t mant = uint32_t(b) & 0x7u;
-    if (exp == 0u) {
-        if (mant == 0u) return __uint_as_float(sign);
-        const float v = static_cast<float>(mant) * (1.0f / 512.0f);
-        return sign ? -v : v;
-    }
-    if (exp == 15u && mant == 7u) return __uint_as_float(sign | 0x7FC00000u);
-    return __uint_as_float(sign | ((exp + 120u) << 23) | (mant << 20));
-}
-
-// Tiled Wave32 FP8 GEMM: each block computes 16 tokens x 16 rows (or 16x16 gate+up for SwiGLU)
-template <int Mode>  // 0=bf16, 1=f32, 2=swiglu_bf16, 3=shared_down_f32
-__global__ __launch_bounds__(256) void fp8_a8_gemm_hip_kernel(
-    const uint8_t* __restrict__ x, const float* __restrict__ xs,
-    const uint8_t* __restrict__ w, const uint16_t* __restrict__ ws,
-    int rows, int k, int tokens,
-    void* __restrict__ y, const float* __restrict__ beta, const float* __restrict__ routed) {
-    const int tx = threadIdx.x;  // 0..15 -> col (row index)
-    const int ty = threadIdx.y;  // 0..15 -> token index
-    const int t = blockIdx.y * 16 + ty;
-    const int r = blockIdx.x * 16 + tx;
-    const int out_rows = (Mode == 2) ? (rows / 2) : rows;
-
-    __shared__ float sx[16][32];
-    __shared__ float sw0[16][32];
-    __shared__ float sw1[16][32];
-
-    float acc0 = 0.0f;
-    float acc1 = 0.0f;
-    const int lin = ty * 16 + tx;  // 0..255
-    for (int k0 = 0; k0 < k; k0 += 32) {
-        for (int i = lin; i < 16 * 32; i += 256) {
-            const int lt = i >> 5, lk = i & 31;
-            const int gt = blockIdx.y * 16 + lt;
-            const int gr = blockIdx.x * 16 + lt;
-            sx[lt][lk] = (gt < tokens) ? e4m3_to_f32(x[(int64_t) gt * k + k0 + lk]) : 0.0f;
-            sw0[lt][lk] = (gr < out_rows) ? e4m3_to_f32(w[(int64_t) gr * k + k0 + lk]) : 0.0f;
-            if constexpr (Mode == 2) {
-                sw1[lt][lk] = (gr < out_rows) ? e4m3_to_f32(w[(int64_t) (gr + out_rows) * k + k0 + lk]) : 0.0f;
-            }
-        }
-        __syncthreads();
-#pragma unroll
-        for (int kk = 0; kk < 32; ++kk) {
-            const float xv = sx[ty][kk];
-            acc0 = fmaf(xv, sw0[tx][kk], acc0);
-            if constexpr (Mode == 2) acc1 = fmaf(xv, sw1[tx][kk], acc1);
-        }
-        __syncthreads();
-    }
-    if (t >= tokens || r >= out_rows) return;
-    const float sc_x = xs[t];
-    const float sc_w0 = f32_from_bf16(ws[r]);
-    const float v0 = acc0 * sc_x * sc_w0;
-    const int64_t idx = (int64_t) t * out_rows + r;
-    if constexpr (Mode == 0) {
-        reinterpret_cast<uint16_t*>(y)[idx] = bf16_from_f32(v0);
-    } else if constexpr (Mode == 1) {
-        reinterpret_cast<float*>(y)[idx] = v0;
-    } else if constexpr (Mode == 2) {
-        const float sc_w1 = f32_from_bf16(ws[r + out_rows]);
-        const float v1 = acc1 * sc_x * sc_w1;
-        reinterpret_cast<uint16_t*>(y)[idx] = bf16_from_f32((v0 / (1.0f + expf(-v0))) * v1);
-    } else if constexpr (Mode == 3) {
-        const float loc = routed ? routed[idx] : 0.0f;
-        reinterpret_cast<float*>(y)[idx] = fmaf(beta[t], v0, loc);
-    }
-}
-
-
 using fp8_v2i32 = int __attribute__((ext_vector_type(2)));
 using fp8_v8f32 = float __attribute__((ext_vector_type(8)));
 
 
-static __device__ __forceinline__ void lds_barrier_fp8_gfx11() {
-    __syncthreads();
-}
-
-#if defined(__gfx1200__) || defined(__gfx1201__)
 __device__ __forceinline__ void lds_sync_fp8_gfx12() {
     asm volatile("s_wait_dscnt 0" ::: "memory");
     __builtin_amdgcn_s_barrier_signal(-1);
     __builtin_amdgcn_s_barrier_wait(-1);
     asm volatile("" ::: "memory");
 }
-#endif
 
 // Native RDNA4 (gfx12) 128x128x64 (Mode 0/1/3) and 128x64-pair x 64 (Mode 2 SwiGLU) double-buffered
 // FP8 WMMA kernel: 256 threads (4x2 warps), 16 KiB XOR-swizzled LDS (4 WGs/CU, zero bank conflicts),
@@ -429,44 +253,8 @@ __global__ __launch_bounds__(256, 4) void fp8_a8_gemm_wmma_gfx12_kernel(
     }
 }
 
-bool fp8_is_gfx12() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
-        (void) cudaGetDevice(&dev);
-        cudaDeviceProp prop{};
-        cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    }
-    return cached != 0;
-}
-
-static bool fp8_is_gfx11() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
-        (void) cudaGetDevice(&dev);
-        cudaDeviceProp prop{};
-        cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
-    }
-    return cached != 0;
-}
-
-static bool fp8_has_wmma() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
-    int dev = 0;
-    (void) cudaGetDevice(&dev);
-    cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
-    return cached != 0;
-}
-
 template <int Mode>
-#if defined(__gfx1200__) || defined(__gfx1201__)
 __global__ __launch_bounds__(128) void fp8_a8_gemm_wmma_kernel(
-#else
-__global__ __launch_bounds__(256, 2) void fp8_a8_gemm_wmma_kernel(
-#endif
     const uint8_t* __restrict__ x, const float* __restrict__ xs,
     const uint8_t* __restrict__ w, const uint16_t* __restrict__ ws,
     int rows, int k, int tokens,
@@ -629,14 +417,6 @@ __global__ __launch_bounds__(256, 2) void fp8_a8_gemm_wmma_kernel(
     }
 }
 
-template <int Mode>
-__global__ __launch_bounds__(256, 3) void fp8_a8_gemm_wmma_gfx11_128_kernel(
-    const uint8_t* __restrict__ x, const float* __restrict__ xs,
-    const uint8_t* __restrict__ w, const uint16_t* __restrict__ ws,
-    int rows, int k, int tokens,
-    void* __restrict__ y, const float* __restrict__ beta, const float* __restrict__ routed) {
-}
-
 void check_hip(const Fp8A8Gemm& g) {
     if (g.x == nullptr || g.x_scales == nullptr || g.w == nullptr || g.w_scales == nullptr || g.tokens <= 0 ||
         g.k % 32 != 0 || g.rows <= 0) {
@@ -647,103 +427,19 @@ void check_hip(const Fp8A8Gemm& g) {
 
 }  // namespace
 
-void fp8_a8_quantize_bf16(const std::uint16_t* x, int k, int tokens, std::uint8_t* codes, float* scales, void* stream) {
-    fp8_a8_quantize_hip_kernel<__nv_bfloat16, 256><<<tokens, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(x), k, codes, scales);
-    if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_quantize_bf16 failed"); std::abort(); }
-}
-
-void fp8_a8_quantize_f32(const float* x, int k, int tokens, std::uint8_t* codes, float* scales, void* stream) {
-    fp8_a8_quantize_hip_kernel<float, 256><<<tokens, 256, 0, (cudaStream_t) stream>>>(x, k, codes, scales);
-    if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_quantize_f32 failed"); std::abort(); }
-}
-
-void fp8_a8_gemm_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
-    check_hip(g);
-    if (fp8_is_gfx12() && g.tokens >= 64 && g.rows >= 64) {
-        const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx12_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
-        const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx11_128_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else if (fp8_has_wmma()) {
-        const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
-        const int block = fp8_is_gfx11() ? 256 : 128;
-        fp8_a8_gemm_wmma_kernel<0><<<grid, block, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else {
-        const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
-        fp8_a8_gemm_hip_kernel<0><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    }
-    if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_gemm_bf16 failed"); std::abort(); }
-}
-
 void fp8_a8_gemm_f32(const Fp8A8Gemm& g, float* y, void* stream) {
     check_hip(g);
-    if (fp8_is_gfx12() && g.tokens >= 64 && g.rows >= 64) {
+    if (g.tokens >= 64 && g.rows >= 64) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx12_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
-        const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx11_128_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else if (fp8_has_wmma()) {
-        const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
-        const int block = fp8_is_gfx11() ? 256 : 128;
-        fp8_a8_gemm_wmma_kernel<1><<<grid, block, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
     } else {
-        const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
-        fp8_a8_gemm_hip_kernel<1><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
+        const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
+        const int block = 128;
+        fp8_a8_gemm_wmma_kernel<1><<<grid, block, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
     }
     if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_gemm_f32 failed"); std::abort(); }
-}
-
-void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
-    check_hip(g);
-    if (fp8_is_gfx12() && g.tokens >= 64 && (g.rows / 2) >= 64) {
-        const dim3 grid((g.rows / 2 + 63) / 64, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx12_kernel<2><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else if (fp8_has_wmma()) {
-        const dim3 grid((g.rows / 2 + 31) / 32, (g.tokens + 63) / 64);
-        const int block = fp8_is_gfx11() ? 256 : 128;
-        fp8_a8_gemm_wmma_kernel<2><<<grid, block, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    } else {
-        const dim3 grid((g.rows / 2 + 15) / 16, (g.tokens + 15) / 16);
-        fp8_a8_gemm_hip_kernel<2><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
-    }
-    if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_swiglu_bf16 failed"); std::abort(); }
-}
-
-void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* routed, float* y, void* stream) {
-    check_hip(g);
-    if (fp8_is_gfx12() && g.tokens >= 64 && g.rows >= 64) {
-        const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx12_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
-    } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
-        const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
-        fp8_a8_gemm_wmma_gfx11_128_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
-    } else if (fp8_has_wmma()) {
-        const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
-        const int block = fp8_is_gfx11() ? 256 : 128;
-        fp8_a8_gemm_wmma_kernel<3><<<grid, block, 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
-    } else {
-        const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
-        fp8_a8_gemm_hip_kernel<3><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
-            g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
-    }
-    if (cudaGetLastError() != cudaSuccess) { basalt::log::error("basalt", "fp8_a8_shared_down_f32 failed"); std::abort(); }
 }
 
 }  // namespace basalt::kernels

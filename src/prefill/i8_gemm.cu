@@ -676,82 +676,6 @@ __global__ __launch_bounds__(128) void i8_gemm_wmma_16x64_kernel(
     }
 }
 
-__global__ __launch_bounds__(256) void i8_gemm_hip_fallback_kernel(
-    const void* __restrict__ w_raw, const float* __restrict__ w_scales, int64_t w_rows, int64_t w_cols, bool planes,
-    const int8_t* __restrict__ a, const float* __restrict__ a_scales, int64_t tokens,
-    void* __restrict__ dst, int64_t ld_dst, int epi) {
-    const int tx = threadIdx.x, ty = threadIdx.y;
-    const int64_t r = (int64_t) blockIdx.x * 16 + tx;
-    const int64_t t = (int64_t) blockIdx.y * 16 + ty;
-    const auto* w = static_cast<const int8_t*>(w_raw);
-    const auto* wb = static_cast<const uint8_t*>(w_raw);
-
-    __shared__ int sa[16][8];
-    __shared__ int sw[16][8];
-
-    int acc = 0;
-    const int lin = ty * 16 + tx;
-    for (int64_t k0 = 0; k0 < w_cols; k0 += 32) {
-        if (lin < 128) {
-            const int lt = lin >> 3, lk = lin & 7;
-            const int64_t gt = (int64_t) blockIdx.y * 16 + lt;
-            sa[lt][lk] = (gt < tokens) ? reinterpret_cast<const int*>(a + gt * w_cols + k0)[lk] : 0;
-        }
-        if (!planes) {
-            if (lin < 128) {
-                const int lt = lin >> 3, lk = lin & 7;
-                const int64_t gr = (int64_t) blockIdx.x * 16 + lt;
-                sw[lt][lk] = (gr < w_rows) ? reinterpret_cast<const int*>(w + gr * w_cols + k0)[lk] : 0;
-            }
-        } else {
-            if (lin < 16) {
-                const int64_t gr = (int64_t) blockIdx.x * 16 + lin;
-                if (gr < w_rows) {
-                    const int b = (int)(k0 / 32);
-                    const uint8_t* rowp = wb + gr * basalt::kernels::i8p::kRowBytes;
-                    basalt::kernels::i8p::Block blk;
-                    blk.hi4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::hi4_at(b, gr));
-                    blk.lo4 = *reinterpret_cast<const uint4*>(rowp + basalt::kernels::i8p::lo4_at(b, gr));
-                    uint32_t q[8];
-                    basalt::kernels::i8p::codes(blk, q);
-#pragma unroll
-                    for (int lk = 0; lk < 8; ++lk) sw[lin][lk] = (int) q[lk];
-                } else {
-#pragma unroll
-                    for (int lk = 0; lk < 8; ++lk) sw[lin][lk] = 0;
-                }
-            }
-        }
-        __syncthreads();
-#pragma unroll
-        for (int kk = 0; kk < 8; ++kk) acc = DP4A(sa[ty][kk], sw[tx][kk], acc);
-        __syncthreads();
-    }
-    if (t >= tokens || r >= w_rows) return;
-    const float v = (float) acc * a_scales[t] * w_scales[r];
-    store_epilogue(dst, ld_dst, epi, t, r, v);
-}
-
-int rdna_i8_device_tier() {
-    static int cached = -1;
-    if (cached >= 0) return cached;
-    int dev = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
-        if (prop.major == 12) {
-            cached = 2;
-        } else if (prop.major == 11 || (prop.major == 10 && prop.minor >= 3)) {
-            cached = 1;
-        } else {
-            cached = 0;
-        }
-    } else {
-        cached = 0;
-    }
-    return cached;
-}
-
 }  // namespace
 
 size_t plane_bytes(int64_t rows, int64_t cols) {
@@ -777,54 +701,42 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     if (tokens <= 0) return;
     const auto* a = static_cast<const int8_t*>(act);
     const auto* as = reinterpret_cast<const float*>(static_cast<const uint8_t*>(act) + pad16((size_t) tokens * (size_t) w_cols));
-    const int tier = rdna_i8_device_tier();
-    const bool has_rdna = tier >= 1;
-    const bool is_gfx12 = tier >= 2;
     for (int i = 0; i < nseg; ++i) {
         if (seg[i].rows <= 0) continue;
         const float* ws = seg[i].scales ? seg[i].scales
             : reinterpret_cast<const float*>(static_cast<const uint8_t*>(seg[i].w) + pad16((size_t) seg[i].rows * (size_t) w_cols));
-        if (has_rdna) {
-            if (tokens <= 16) {
-                dim3 grid((unsigned)((seg[i].rows + 63) / 64), (unsigned)((tokens + 15) / 16));
-                if (seg[i].planes)
-                    i8_gemm_wmma_16x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                else
-                    i8_gemm_wmma_16x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-            } else if (tokens >= 128 && seg[i].rows >= 128 && (((seg[i].rows + 127) / 128) * ((tokens + 127) / 128) >= 128)) {
-                if (seg[i].planes) {
-                    dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
-                    i8_gemm_wmma_128x128_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                } else if (is_gfx12 && (w_cols & 15) == 0) {
-                    const unsigned total_tiles = (unsigned)(((seg[i].rows + 127) / 128) * ((tokens + 127) / 128));
-                    i8_gemm_wmma_128x128_gfx12_kernel<<<total_tiles, 256, 0, (cudaStream_t) stream>>>(
-                        static_cast<const int8_t*>(seg[i].w), ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                } else {
-                    dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
-                    i8_gemm_wmma_128x128_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                }
+        if (tokens <= 16) {
+            dim3 grid((unsigned)((seg[i].rows + 63) / 64), (unsigned)((tokens + 15) / 16));
+            if (seg[i].planes)
+                i8_gemm_wmma_16x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+            else
+                i8_gemm_wmma_16x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+        } else if (tokens >= 128 && seg[i].rows >= 128 && (((seg[i].rows + 127) / 128) * ((tokens + 127) / 128) >= 128)) {
+            if (seg[i].planes) {
+                dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
+                i8_gemm_wmma_128x128_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+            } else if ((w_cols & 15) == 0) {
+                const unsigned total_tiles = (unsigned)(((seg[i].rows + 127) / 128) * ((tokens + 127) / 128));
+                i8_gemm_wmma_128x128_gfx12_kernel<<<total_tiles, 256, 0, (cudaStream_t) stream>>>(
+                    static_cast<const int8_t*>(seg[i].w), ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
             } else {
-                dim3 grid((unsigned)((seg[i].rows + 63) / 64), (unsigned)((tokens + 63) / 64));
-                if (seg[i].planes)
-                    i8_gemm_wmma_64x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                else
-                    i8_gemm_wmma_64x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
-                        seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
+                i8_gemm_wmma_128x128_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
             }
         } else {
-            dim3 grid((unsigned)((seg[i].rows + 15) / 16), (unsigned)((tokens + 15) / 16));
-            i8_gemm_hip_fallback_kernel<<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
-                seg[i].w, ws, seg[i].rows, w_cols, seg[i].planes, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+            dim3 grid((unsigned)((seg[i].rows + 63) / 64), (unsigned)((tokens + 63) / 64));
+            if (seg[i].planes)
+                i8_gemm_wmma_64x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+            else
+                i8_gemm_wmma_64x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
+                    seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
         }
     }
-}
-void gemv_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64_t tokens, Epilogue epi, void* stream) {
-    gemm_segmented(seg, nseg, w_cols, act, tokens, epi, stream);
 }
 void gemm(const void* w, int64_t w_rows, int64_t w_cols, const void* act, int64_t tokens, float* dst, int64_t ld_dst,
           Epilogue epi, void* stream) {
