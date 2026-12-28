@@ -434,6 +434,73 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
     }
 }
 
+#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+// bf16_gemv_fp32_mmvf_pair for 2048 inputs on RDNA 4, the one-row call's bits at every width: a block keeps its tile's NT
+// tokens in registers (four pairs a thread) for all of its RB rows, so an activation is read once for RB rows and a weight
+// once a tile, streamed straight to registers.  Rows go 32 / NT at a time; their 32 sums leave a warp together.
+template <int NT, int RB>
+__global__ void __launch_bounds__(256, 2) bf16_f32_mmvf_pair_x2048_kernel(const float* x, int64_t ldx, const uint16_t* __restrict__ w0,
+                                                                          float* __restrict__ y0, int64_t ldy0, int n0,
+                                                                          const uint16_t* __restrict__ w1, float* __restrict__ y1,
+                                                                          int64_t ldy1, int n1, int n_tok) {
+    constexpr int PPT = 4, BS = 256, N_IN = 2048, RG = 32 / NT, NG = RB / RG;
+    static_assert(32 % NT == 0 && RB % RG == 0);
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5, rbase = blockIdx.x * RB, n_out = n0 + n1, k0 = blockIdx.y * NT;
+    x += (size_t) k0 * ldx;
+    y0 += (size_t) k0 * ldy0;
+    y1 += (size_t) k0 * ldy1;
+    n_tok = min(n_tok - k0, NT);
+    const auto load = [&](int g, uint32_t (&wd)[RG][PPT]) {
+#pragma unroll
+        for (int r = 0; r < RG; ++r) {
+            const int row = min(rbase + g * RG + r, n_out - 1);
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(row < n0 ? w0 + (size_t) row * N_IN : w1 + (size_t) (row - n0) * N_IN) + t;
+#pragma unroll
+            for (int s = 0; s < PPT; ++s) wd[r][s] = __builtin_nontemporal_load(p + s * BS);
+        }
+    };
+    float2 in[PPT][NT];
+#pragma unroll
+    for (int s = 0; s < PPT; ++s)
+#pragma unroll
+        for (int k = 0; k < NT; ++k)
+            in[s][k] = k < n_tok ? reinterpret_cast<const float2*>(x + (size_t) k * ldx)[t + s * BS] : make_float2(0.f, 0.f);
+    __shared__ float partials[2][32][9];   // [group parity][item][warp], a row of nine: no bank conflicts either way
+#pragma unroll 1
+    for (int g = 0; g < NG; ++g) {
+        uint32_t wd[RG][PPT];
+        load(g, wd);
+        float acc[32];
+#pragma unroll
+        for (int r = 0; r < RG; ++r)
+#pragma unroll
+            for (int k = 0; k < NT; ++k) {
+                float a = 0.0f;
+#pragma unroll
+                for (int s = 0; s < PPT; ++s) {
+                    a = __fmaf_rn(f32_from_bf16((uint16_t) wd[r][s]), in[s][k].x, a);
+                    a = __fmaf_rn(f32_from_bf16((uint16_t) (wd[r][s] >> 16)), in[s][k].y, a);
+                }
+                acc[r * NT + k] = a;
+            }
+        float* const pb = &partials[g & 1][0][0];
+        pb[lane * 9 + warp] = mmvf_reduce_scatter<32>(acc, lane);   // lane l: item l's total over this warp
+        __syncthreads();
+        if (warp == 0) {
+            float q[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) q[i] = pb[lane * 9 + i] + 0.0f;
+            const float e = ((q[0] + q[4]) + (q[2] + q[6])) + ((q[1] + q[5]) + (q[3] + q[7]));
+            const int row = rbase + g * RG + lane / NT, k = lane % NT;
+            if (k < n_tok && row < n_out) {
+                if (row < n0) y0[(size_t) k * ldy0 + row] = e;
+                else y1[(size_t) k * ldy1 + (row - n0)] = e;
+            }
+        }
+    }
+}
+#endif
+
 int sm_count() {
     static int sms[64] = {};
     int dev = 0;
@@ -563,6 +630,18 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_pair: even n_in/ldx, aligned pointers, rows in both");
     const cudaStream_t st = (cudaStream_t) stream;
     const int n_out = (int) (n0 + n1);
+#if defined(BASALT_BACKEND_HIP)
+    if (n_in == 2048 && !is_gfx11()) {
+        constexpr int RB = 8;
+        const dim3 g((unsigned) ((n_out + RB - 1) / RB), (unsigned) ((n_tok + 15) / 16));
+        if (n_tok <= 4) launch_pdl(bf16_f32_mmvf_pair_x2048_kernel<4, RB>, g, dim3(256), 0, st, x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_tok);
+        else if (n_tok <= 8) launch_pdl(bf16_f32_mmvf_pair_x2048_kernel<8, RB>, g, dim3(256), 0, st, x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_tok);
+        else launch_pdl(bf16_f32_mmvf_pair_x2048_kernel<16, RB>, g, dim3(256), 0, st, x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_tok);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_pair launch: ") + cudaGetErrorString(e));
+        return;
+    }
+#endif
     const unsigned tiles = (unsigned) ((n_tok + 7) / 8);
     // one tile: as few rows a block as keep the launch to one wave; wider windows: the multi kernel's choice
     const int sms = sm_count();
