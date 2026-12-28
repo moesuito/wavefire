@@ -125,6 +125,14 @@ void run(const std::string& pack, const char* kv, bool drafter) {
         check(restore(s, state, at), "restore after testing the previous offer" + at_kv);
     }
     const std::vector<int32_t> first = greedy(s, lead.back(), at, 24);
+    if (drafter) {   // a reply's rows and a rewind to the checkpoint, as a next turn starts: the same window of context
+        check(restore(s, state, at), "the conversation goes back to its checkpoint in place" + at_kv);
+        int32_t again[32] = {};
+        int n_again = 0;
+        need(s.draft_begin(lead.back(), at, 15), "draft_begin after a rewind");
+        need(s.draft_end(again, conf, 15, n_again, {}), "draft_end after a rewind");
+        check(n_again == nd && std::equal(ids, ids + nd, again), "after a rewind in place the drafter offers the same drafts" + at_kv);
+    }
     check(restore(s, state, at), "the wrapped state goes back" + at_kv);
     check(save(s, at) == state, "saved again it has the same bytes" + at_kv);
     check(greedy(s, lead.back(), at, 24) == first, "the same greedy tokens after restoring the wrapped rings" + at_kv);
