@@ -40,15 +40,7 @@
 
 #include <errno.h>
 
-#if defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/runtime.hpp"
-#elif defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP)
-#include <hip/hip_runtime.h>
-#if defined(__GNUC__) && !defined(__HIPCC__)
-#undef __noinline__
-#undef __forceinline__
-#endif
-#endif
 
 #ifndef BASALT_BENCH_ENGINE
 #define BASALT_BENCH_ENGINE ""
@@ -151,7 +143,6 @@ public:
                                           // maximum width is the card's, not the slot's
     };
 
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
     bool open() {
         int n = 0;
         if (hipGetDeviceCount(&n) != hipSuccess || n <= 0) return false;
@@ -316,101 +307,6 @@ private:
             break;
         }
     }
-#else
-    bool open() {
-        lib_ = basalt::platform::DynLib::open_nvml();
-        if (!lib_) return false;
-        init_ = lib_.sym<int (*)()>("nvmlInit_v2");
-        shut_ = lib_.sym<int (*)()>("nvmlShutdown");
-        drv_ = lib_.sym<int (*)(char*, unsigned)>("nvmlSystemGetDriverVersion");
-        cuda_ = lib_.sym<int (*)(int*)>("nvmlSystemGetCudaDriverVersion");
-        count_ = lib_.sym<int (*)(unsigned*)>("nvmlDeviceGetCount_v2");
-        handle_ = lib_.sym<int (*)(unsigned, void**)>("nvmlDeviceGetHandleByIndex_v2");
-        name_ = lib_.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetName");
-        plim_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetPowerManagementLimit");
-        pcon_ = lib_.sym<int (*)(void*, unsigned*, unsigned*)>("nvmlDeviceGetPowerManagementLimitConstraints");
-        clk_ = lib_.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetClockInfo");
-        enf_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetEnforcedPowerLimit");
-        mem_ = lib_.sym<int (*)(void*, MemInfo*)>("nvmlDeviceGetMemoryInfo");
-        bus_ = lib_.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
-        maxgen_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
-        maxwid_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
-        if (!init_ || !count_ || !handle_ || init_() != 0) return false;
-        unsigned n = 0;
-        if (count_(&n) != 0) return false;
-        for (unsigned i = 0; i < n; ++i) {
-            void* d = nullptr;
-            if (handle_(i, &d) == 0) dev_.push_back(d);
-        }
-        ok_ = true;
-        return true;
-    }
-    ~Nvml() {
-        if (ok_ && shut_) shut_();
-    }
-    bool ok() const { return ok_; }
-    size_t count() const { return dev_.size(); }
-    std::string driver() const {
-        char b[96] = {0};
-        if (ok_ && drv_ && drv_(b, sizeof b) == 0) return b;
-        return "unknown";
-    }
-    std::string cuda_driver() const {
-        int v = 0;
-        if (ok_ && cuda_ && cuda_(&v) == 0) return fmt("%d.%d", v / 1000, (v % 1000) / 10);
-        return "unknown";
-    }
-    Snap snap(size_t i) const { return i < dev_.size() ? snap_of(dev_[i]) : Snap{}; }
-    /// The card at a PCI bus id (as the CUDA runtime prints it); false when NVML does not know it.
-    bool snap_bus(const std::string& id, Snap& out) const {
-        void* h = nullptr;
-        if (!ok_ || !bus_ || bus_(id.c_str(), &h) != 0) return false;
-        out = snap_of(h);
-        return true;
-    }
-
-private:
-    struct MemInfo {
-        unsigned long long total, free, used;
-    };
-    Snap snap_of(void* h) const {
-        Snap s;
-        if (!ok_ || h == nullptr) return s;
-        char nm[128] = {0};
-        if (name_ && name_(h, nm, sizeof nm) == 0) s.name = nm;
-        unsigned mw = 0, lo = 0, hi = 0;
-        if (plim_ && plim_(h, &mw) == 0) s.power_limit_w = mw / 1000.0;
-        if (pcon_ && pcon_(h, &lo, &hi) == 0) s.power_max_w = hi / 1000.0;
-        s.power_enforced_w = s.power_limit_w;
-        if (enf_ && enf_(h, &mw) == 0) s.power_enforced_w = mw / 1000.0;
-        MemInfo mi{};
-        if (mem_ && mem_(h, &mi) == 0) s.vram_gib = (double) mi.total / (double) (1ull << 30);
-        unsigned c = 0;
-        if (clk_ && clk_(h, 1, &c) == 0) s.sm_mhz = (int) c;    // NVML_CLOCK_SM
-        if (clk_ && clk_(h, 2, &c) == 0) s.mem_mhz = (int) c;   // NVML_CLOCK_MEM
-        if (maxgen_ && maxgen_(h, &c) == 0) s.pcie_gen = (int) c;
-        if (maxwid_ && maxwid_(h, &c) == 0) s.pcie_width = (int) c;
-        return s;
-    }
-    basalt::platform::DynLib lib_;
-    bool ok_ = false;
-    std::vector<void*> dev_;
-    int (*enf_)(void*, unsigned*) = nullptr;
-    int (*mem_)(void*, MemInfo*) = nullptr;
-    int (*bus_)(const char*, void**) = nullptr;
-    int (*maxgen_)(void*, unsigned*) = nullptr;
-    int (*maxwid_)(void*, unsigned*) = nullptr;
-    int (*init_)() = nullptr;
-    int (*shut_)() = nullptr;
-    int (*drv_)(char*, unsigned) = nullptr;
-    int (*cuda_)(int*) = nullptr;
-    int (*count_)(unsigned*) = nullptr;
-    int (*handle_)(unsigned, void**) = nullptr;
-    int (*name_)(void*, char*, unsigned) = nullptr;
-    int (*plim_)(void*, unsigned*) = nullptr;
-    int (*pcon_)(void*, unsigned*, unsigned*) = nullptr;
-    int (*clk_)(void*, int, unsigned*) = nullptr;
-#endif
 };
 
 // ---------------------------------------------------------------------------------------------- options
@@ -971,11 +867,7 @@ int main(int argc, char** argv) {
 
     if (o.hardware) {
         Nvml nvml;
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
         if (!nvml.open()) basalt::log::warn("basalt-bench", "HIP/sysfs is unavailable: PCIe links are NOT recorded");
-#else
-        if (!nvml.open()) basalt::log::warn("basalt-bench", "NVML is unavailable: PCIe links are NOT recorded");
-#endif
         const Hardware hw = measure_hardware();
         std::vector<std::pair<std::string, Nvml::Snap>> cards;
         for (const auto& x : hw.h2d) {
@@ -1196,21 +1088,12 @@ int main(int argc, char** argv) {
 
     Nvml nvml;
     const bool have_nvml = nvml.open();
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
     if (!have_nvml) basalt::log::warn("basalt-bench", "HIP/sysfs is unavailable: power limits and clocks are NOT recorded");
     if (o.community && (!have_nvml || nvml.count() == 0)) {
         basalt::log::error("basalt-bench", "--community needs HIP/sysfs to read the GPU names, "
                              "VRAM and power limits for the row; no GPU was found");
         return 1;
     }
-#else
-    if (!have_nvml) basalt::log::warn("basalt-bench", "NVML is unavailable: power limits and clocks are NOT recorded");
-    if (o.community && (!have_nvml || nvml.count() == 0)) {
-        basalt::log::error("basalt-bench", "--community needs NVML (the NVIDIA driver's management library) to read the GPU names, "
-                             "VRAM and enforced power limits for the row; it could not be loaded");
-        return 1;
-    }
-#endif
     if (o.community && std::string(BASALT_BENCH_GIT).find_first_not_of("0123456789abcdef") != std::string::npos) {
         basalt::log::error("basalt-bench", "--community needs a build from a git checkout: the row records the commit");
         return 1;
@@ -1629,13 +1512,6 @@ int main(int argc, char** argv) {
         power = fmt("%.0f W", primary.effective_power_limit_w());
     } else if (primary_bus.empty() && !gpus_start.empty() && gpus_start[0].effective_power_limit_w() > 0) {
         power = fmt("%.0f W", gpus_start[0].effective_power_limit_w());
-#if !defined(__HIP_PLATFORM_AMD__) && !defined(BASALT_HIP) && !defined(BASALT_BACKEND_HIP)
-    } else if (const auto smi = basalt::platform::capture_output(
-                   {"nvidia-smi", "-i", primary_bus.empty() ? "0" : primary_bus,
-                    "--query-gpu=power.limit,enforced.power.limit", "--format=csv,noheader,nounits"}, false);
-               smi) {
-        if (const double w = first_positive_csv(*smi); w > 0) power = fmt("%.0f W", w);
-#endif
     }
     // an integrated GPU has no power limit NVML reads (the system's is not the GPU's): no warning, the table says unknown.
     // Under --community a discrete GPU cannot use --power-label; the community-row check below reports any unread limit.

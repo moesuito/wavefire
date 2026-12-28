@@ -10,12 +10,7 @@
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/dp4a.hpp"
-#if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#endif
 
 #include <algorithm>
 #include <cassert>
@@ -30,9 +25,6 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "basalt/ggml/ggml_common.h"
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
-#error "the MMQ kernels are built for compute capability 8.0 / 8.6 / 8.9 (an older peer) and 12.0 only"
-#endif
 
 #define WARP_SIZE 32
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
@@ -58,19 +50,7 @@ int ggml_cuda_get_device();
 // Loads kernel `symbol` into the current context now (the driver's cuFuncLoad).
 void ggml_cuda_func_load(const void * symbol);
 
-#if defined(BASALT_BACKEND_HIP)
 #define CUDA_SET_SHARED_MEMORY_LIMIT(kernel, nbytes) do { (void)(kernel); (void)(nbytes); } while (0)
-#else
-#define CUDA_SET_SHARED_MEMORY_LIMIT(kernel, nbytes)                                                       \
-    do {                                                                                                   \
-        static bool shared_memory_limit_raised[GGML_CUDA_MAX_DEVICES] = { false };                         \
-        const int   id                                                = ggml_cuda_get_device();            \
-        if (!shared_memory_limit_raised[id]) {                                                             \
-            CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes)); \
-            shared_memory_limit_raised[id] = true;                                                         \
-        }                                                                                                  \
-    } while (0)
-#endif
 
 static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
     return 32;
@@ -90,15 +70,9 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
 // Below sm_90 (an Ada peer tier) the intrinsics lower to griddepcontrol, which does not exist there: both
 // become no-ops and the host side launches these kernels the plain way.
 static __device__ __forceinline__ void ggml_cuda_pdl_sync() {
-#if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaGridDependencySynchronize();
-#endif
 }
 
 static __device__ __forceinline__ void ggml_cuda_pdl_lc() {
-#if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaTriggerProgrammaticLaunchCompletion();
-#endif
 }
 
 // Kernels that use programmatic dependent launch take no __restrict__ pointers.

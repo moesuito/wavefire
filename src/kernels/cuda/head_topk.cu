@@ -10,20 +10,11 @@
 #include "basalt/kernels/q80p.cuh"
 #include "basalt/kernels/pdl.hpp"
 
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include <hipcub/block/block_merge_sort.hpp>
 #include <hipcub/warp/warp_merge_sort.hpp>
 namespace cub = hipcub;
-#else
-#include <cub/block/block_merge_sort.cuh>
-#include <cub/warp/warp_merge_sort.cuh>
-#endif
 #include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#endif
 
 #include <climits>
 #include <cstdint>
@@ -39,7 +30,6 @@ constexpr int kMaxChunk = 128;
 constexpr int kMergeThreads = 256, kMergeItems = 2;
 
 __device__ __forceinline__ int swizzle_xor_64(int row, int col) { return col ^ ((row & 7) << 3); }
-#if defined(__HIPCC__)
 __device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int bytes) {
     basalt::gpu::cp_sync_masked_16(dst, src, bytes);
 }
@@ -58,32 +48,6 @@ __device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1
                                          unsigned b1) {
     basalt::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
-#else
-__device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
-__device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int bytes) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
-}
-__device__ __forceinline__ void cp_async_cg(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-__device__ __forceinline__ void cp_wait_all() { asm volatile("cp.async.wait_group 0;\n" ::); }
-__device__ __forceinline__ void ldmatrix_x4(unsigned& a, unsigned& b, unsigned& c, unsigned& d, const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(a), "=r"(b), "=r"(c), "=r"(d)
-                 : "r"(smem_addr(p)));
-}
-__device__ __forceinline__ void ldmatrix_x2(unsigned& a, unsigned& b, const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(a), "=r"(b) : "r"(smem_addr(p)));
-}
-__device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
-                                         unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
-                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-}
-#endif
 
 // larger scores win, ties prefer lower ids; key 0 is below every score/id pair
 struct Greater {
@@ -393,12 +357,8 @@ constexpr int kSlicedBlockK = kSlicedWarps * kSlicedTileK;
 using PairSort = cub::WarpMergeSort<uint64_t, 1, 32>;
 
 template <int Capacity>
-#if defined(__HIPCC__)
 // RDNA3/4 has 64 KiB LDS/CU; topk_sliced_kernel uses 36-46 KiB LDS (1 block/CU max), so minBlocks=3 only forced 342 VGPR spills.
 __global__ __launch_bounds__(kSlicedWarps * 32, 1) void topk_sliced_kernel(const __nv_bfloat16* __restrict__ hidden, Map map,
-#else
-__global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const __nv_bfloat16* __restrict__ hidden, Map map,
-#endif
                                                                          const uint8_t* __restrict__ weight_codes,
                                                                          const float* __restrict__ row_scales,
                                                                          const int32_t* __restrict__ row_ids, int valid_rows,
@@ -487,17 +447,9 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const
         __syncthreads();
         decode_codes();
         __syncthreads();
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
         for (int group_index = 0; group_index < kGroups; ++group_index) {
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
             for (int k_step = 0; k_step < kTileK / 16; ++k_step) {
                 const int code_col = k_step * 16 + lid * 2;
                 const auto load_pair = [&](int local_row, int col) {
@@ -615,7 +567,6 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 // The same producer for RDNA 4 and up to 16 columns: its codes go from memory to registers, a warp's 256 of K against 32 rows
 // at a time, and the window's activations stay in registers across the rows.
 template <int Capacity>
@@ -625,7 +576,6 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel
                                                                                 const int32_t* __restrict__ row_ids, int valid_rows,
                                                                                 uint64_t* __restrict__ partial_keys,
                                                                                 int producer_groups, int columns) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32 = float __attribute__((ext_vector_type(8)));
@@ -741,10 +691,6 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel
         const int column = p / kTop, rank = p - column * kTop;
         partial_keys[((int64_t) column * producer_groups + blockIdx.x) * kTop + rank] = sm.top[column][rank];
     }
-#else
-    (void) hidden; (void) map; (void) weight_codes; (void) row_scales; (void) row_ids; (void) valid_rows; (void) partial_keys;
-    (void) producer_groups; (void) columns;
-#endif
 }
 
 bool is_gfx12() {
@@ -757,12 +703,10 @@ bool is_gfx12() {
     }
     return cached[dev] == 2;
 }
-#endif
 
 template <int Capacity>
 void launch_sliced(const uint16_t* x, Map map, int columns, const uint8_t* codes, const float* scales, const int32_t* ids,
                    int rows, uint64_t* partial, int producers, cudaStream_t s) {
-#if defined(BASALT_BACKEND_HIP)
     if constexpr (Capacity <= 16) {
         if (is_gfx12()) {
             launch_pdl(topk_stream_gfx12_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s, x, map, codes,
@@ -770,7 +714,6 @@ void launch_sliced(const uint16_t* x, Map map, int columns, const uint8_t* codes
             return;
         }
     }
-#endif
     launch_pdl(topk_sliced_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s,
                reinterpret_cast<const __nv_bfloat16*>(x), map, codes, scales, ids, rows,
                partial, producers, columns);
@@ -934,7 +877,6 @@ __global__ void __launch_bounds__(256) draft_best_kernel(const int32_t* __restri
 }
 
 bool draft_screen(int64_t rows, int columns) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     static const bool on = [] {
         const char* e = std::getenv("BASALT_HEAD_TOPK_DRAFT");
         int dev = 0;
@@ -943,9 +885,6 @@ bool draft_screen(int64_t rows, int columns) {
                hipGetDeviceProperties(&prop, dev) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
     }();
     return on && columns <= kDraftCols && rows >= 16384 && rows < (1 << 24);
-#else
-    return false;
-#endif
 }
 size_t draft_scratch(int64_t rows) { return ((sizeof(DraftScratch) + 255) & ~(size_t) 255) + (size_t) rows * kDraftCols * sizeof(float); }
 

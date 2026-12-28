@@ -1,9 +1,6 @@
 # src/models/museglimmer/museglimmer.cmake - the Muse Glimmer model: its kernels, its library and its tests.
 basalt_mark_hip_sources(src/models/museglimmer/kernels/stq_prompt_mxfp8.cu)
 add_library(museglimmer_stq_mxfp8 STATIC src/models/museglimmer/kernels/stq_prompt_mxfp8.cu)
-if(NOT BASALT_BACKEND STREQUAL "HIP")
-  set_target_properties(museglimmer_stq_mxfp8 PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # block-scaled mxf8f6f4 mma
-endif()
 target_include_directories(museglimmer_stq_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
 target_link_libraries(museglimmer_stq_mxfp8 PUBLIC ${_gpu_runtime_target})
 set(_museglimmer_kernel_cu_srcs src/models/museglimmer/kernels/attn.cu src/models/museglimmer/kernels/attn_mma.cu

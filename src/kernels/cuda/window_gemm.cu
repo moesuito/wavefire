@@ -4,9 +4,6 @@
 #include "window_gemm_kernels.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -248,9 +245,6 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-#if !defined(BASALT_BACKEND_HIP)
-            cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-#endif
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem);
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);

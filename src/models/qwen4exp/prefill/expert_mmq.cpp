@@ -50,7 +50,6 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
         }
     } else {
         m.fp8_acts = false;
-#if defined(BASALT_BACKEND_HIP)
         if (m.Xs_q != nullptr && m.Hh_q != nullptr && lay.native && (N % 128) == 0 && (FF % 128) == 0) {
             static int cached_dev = -1;
             static bool cached_g12 = false;
@@ -78,7 +77,6 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
                 }
             }
         }
-#endif
         if (!m.fp8_acts)
             gather_rows16(m.mixed_h, m.src_dev, m.Xs, T * K, N, m.cs);
     }

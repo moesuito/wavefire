@@ -14,9 +14,6 @@
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 #include <cstdint>
 
 namespace basalt::prefill::i8 {

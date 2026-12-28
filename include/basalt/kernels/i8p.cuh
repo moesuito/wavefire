@@ -24,10 +24,6 @@ __host__ __device__ constexpr int hi4_at(int b) { return 16 * b; }
 __host__ __device__ constexpr int lo4_at(int b) { return 1024 + 16 * b; }
 __device__ __forceinline__ int hi4_at(int b, int64_t) { return hi4_at(b); }
 __device__ __forceinline__ int lo4_at(int b, int64_t) { return lo4_at(b); }
-#elif defined(BASALT_HIP_GFX11)
-// gfx11: each nibble plane is 1 KB in one piece, and odd rows hold theirs in the other order so the screen hits all channels.
-__device__ __forceinline__ int hi4_at(int b, int64_t row) { return 16 * b + (int) (row & 1) * 1024; }
-__device__ __forceinline__ int lo4_at(int b, int64_t row) { return 16 * b + (int) (~row & 1) * 1024; }
 #else
 __host__ __device__ constexpr int hi4_at(int b) { return kTile * (b / 4) + 16 * (b % 4); }
 __host__ __device__ constexpr int lo4_at(int b) { return kTile * (b / 4) + 64 + 16 * (b % 4); }

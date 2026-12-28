@@ -38,9 +38,7 @@
 
 #include <array>
 #include <atomic>
-#if defined(BASALT_BACKEND_HIP)
 #include <thread>
-#endif
 #include <chrono>
 #include <map>
 #include <cstdint>
@@ -742,14 +740,12 @@ private:
     bool ple_side_[2] = {};          // the window's graph computes them there (the host raises h_flag_[8] with the rows), per graph variant (exec_, exec_nr_)
     cudaGraphExec_t exec_[basalt::kernels::kVerifySoloMaxT + 1] = {};
     cudaGraphExec_t exec_nr_[basalt::kernels::kVerifySoloMaxT + 1] = {};   // the doorbell variant of a stage that is all-resident otherwise
-#if defined(BASALT_BACKEND_HIP)
     // On Windows WDDM HIP, hipGraphLaunch on a 1,700+ node graph can block mid-submission waiting for
     // command-buffer space while Layer 0's wait_flag_ge kernel spins for serve_poll() on the host thread.
     // Launching the graph on a helper thread breaks the deadlock; run_end() and ~Verifier() join it.
     std::thread hip_launch_thr_;
     std::atomic<int> hip_launch_err_{0};
     std::atomic<bool> hip_launch_done_{true};
-#endif
     cudaGraphExec_t commit_exec_[2] = {};   // the commit by its form: every GDN layer, or the first with the later ones lazy (lazy_on)
     struct SoloGraphs {
         cudaGraphExec_t exec[basalt::kernels::kVerifySoloMaxT + 1] = {}, exec_nr[basalt::kernels::kVerifySoloMaxT + 1] = {}, commit[2] = {};

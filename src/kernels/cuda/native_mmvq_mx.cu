@@ -34,24 +34,7 @@ __host__ __device__ constexpr int64_t row_bytes(int n_in) {
 int device_sms(cudaStream_t stream) {
     static std::atomic<int> known[64];
     int dev = -1;
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12080 && !defined(__HIPCC__)
-    if (stream != nullptr && stream != cudaStreamLegacy && stream != cudaStreamPerThread) {
-        // cudaStreamGetDevice is disallowed on a capturing stream (even under Relaxed mode) and invalidates the
-        // capture; fall through to cudaGetDevice while capturing.
-        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-        const cudaError_t ce = cudaStreamIsCapturing(stream, &cap);
-        if (ce == cudaSuccess && cap == cudaStreamCaptureStatusNone) {
-            if (cudaStreamGetDevice(stream, &dev) != cudaSuccess) {
-                (void) cudaGetLastError();
-                dev = -1;
-            }
-        } else if (ce != cudaSuccess) {
-            (void) cudaGetLastError();
-        }
-    }
-#else
     (void) stream;
-#endif
     if (dev < 0 && cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
         return 0;
@@ -71,7 +54,6 @@ int device_sms(cudaStream_t stream) {
     return v > 0 ? v : 0;
 }
 
-#if defined(__HIPCC__)
 __device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
     return *reinterpret_cast<const uint4*>(p);
 }
@@ -80,28 +62,6 @@ template <int WPB>
 __device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
     return __ldg(reinterpret_cast<const uint32_t*>(p));
 }
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-__device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
-    uint4 v;
-    asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
-    return v;
-}
-
-// Read-only weight load for MXFP8: wide blocks (16 or 32 warps, >= 4 superblocks per step) add a 256B L2 prefetch
-// hint on the read-only path (without evict_first, so resident L2 data for adjacent kernels is not displaced); 8-warp
-// blocks keep plain __ldg to avoid L2 over-fetching across high concurrent row counts.
-template <int WPB>
-__device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
-    if constexpr (WPB >= 16) {
-        uint32_t v;
-        asm volatile("ld.global.nc.L2::256B.b32 %0, [%1];\n" : "=r"(v) : "l"(p));
-        return v;
-    } else {
-        return __ldg(reinterpret_cast<const uint32_t*>(p));
-    }
-}
-#endif
 
 /// Stage: rows [row0, row0 + RPB) of `w_base` times columns [col0, col0 + 8 CT) of `x_base` (column c at
 /// `x_base + c * x_col_words`), written to `y_base + (col0 + col) * y_col_stride + row0 + row`.
@@ -113,7 +73,6 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
                                               float* __restrict__ y_base, int n_in, int ncols, int64_t x_col_words,
                                               int64_t y_col_stride, int row0, int col0, int tid, float* s_part,
                                               const int* __restrict__ gather = nullptr) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     static_assert(WPB == 8 || WPB == 16 || WPB == 32);
     static_assert(RPB == 8 || RPB == 16);
     constexpr int kThreads = 32 * WPB;
@@ -288,11 +247,6 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
             y_base[(int64_t) (col0 + 8 * ct + col) * y_col_stride + row0 + row] = __fadd_rn(r0, r1);
         }
     }
-#else
-    (void) w_base; (void) x_base; (void) y_base; (void) n_in; (void) ncols;
-    (void) x_col_words; (void) y_col_stride; (void) row0; (void) col0; (void) tid; (void) s_part; (void) gather;
-    __trap();
-#endif
 }
 
 /// Rows [RPB * blockIdx.x, + RPB) times columns [8 CT blockIdx.y, + 8 CT) of the Q8_1 activations X (column c's blocks at

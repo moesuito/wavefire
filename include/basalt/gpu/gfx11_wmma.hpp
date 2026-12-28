@@ -1,6 +1,5 @@
 #pragma once
 // include/basalt/gpu/gfx11_wmma.hpp - whether this device runs the kernels written for gfx11's matrix units.
-#if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/runtime.hpp"
 
 #include <string>
@@ -15,4 +14,3 @@ inline bool has_gfx11_wmma() {
     return yes;
 }
 }  // namespace basalt::gpu
-#endif

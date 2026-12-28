@@ -32,18 +32,6 @@ int sources(Context& context) {
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
         basalt::log::info("basalt generate", "GPU %d: %s, compute capability %d.%d", dev, name,
                      p.major, p.minor);
-#if !defined(BASALT_BACKEND_HIP)
-        {   // a build whose libcudart is older than its headers (a CUDA 13 kit with a dangling libcudart.so that
-            // CMake resolved to the system's CUDA 12 one) reads cudaDeviceProp shifted - silently, and slowly
-            int rt = 0;
-            if (cudaRuntimeGetVersion(&rt) == cudaSuccess && rt / 1000 != CUDART_VERSION / 1000)
-                basalt::log::warn("basalt generate", "this engine was compiled with CUDA %d.%d headers but "
-                                     "loaded a CUDA %d.%d runtime (libcudart): GPU properties can read wrong and some "
-                                     "kernels go unused. Rebuild it against one toolkit (cmake -DCUDAToolkit_ROOT=<the "
-                                     "toolkit>, with its libcudart.so present)",
-                             CUDART_VERSION / 1000, CUDART_VERSION % 1000 / 10, rt / 1000, rt % 1000 / 10);
-        }
-#endif
         const std::string e = basalt::core::device_code_error();
         if (!e.empty()) {
             basalt::log::error("basalt generate", "this engine has no code for %s (sm_%d%d): %s - rebuild it for this "

@@ -25,13 +25,7 @@
 #include "kernels/cuda/fp4_cvt.cuh"   // e2m1x8_f16x2 / e4m3x4_f16x2, shared with the v3 prompt attention
 
 #include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
 
 #include <cstdint>
 #include <type_traits>
@@ -46,11 +40,7 @@ constexpr int kMaxGroups = 256;      ///< groups (experts) a call has at most
 /// The tile shape of a call: work items of ROWS weight rows x TT entries, NS stages.
 template<int TY, int K, int TT_, int ROWS_, int NS_>
 struct Cfg {
-#if defined(__HIPCC__)
     static constexpr int TT = TT_, ROWS = ROWS_, NS = (NS_ > 2 ? 2 : NS_), NT = 2 * ROWS_;
-#else
-    static constexpr int TT = TT_, ROWS = ROWS_, NS = NS_, NT = 2 * ROWS_;
-#endif
     static constexpr int ROWB = TY == kNvfp4 ? K / 64 * 36 : K / 128 * 132;   ///< bytes of a weight row
     static constexpr int CB = TY == kNvfp4 ? 72 : 132;                         ///< bytes of a row's chunk
     static constexpr int WSZ = TY == kNvfp4 ? 72 : 136;  ///< bytes staged a row a chunk: 8-byte pieces from the 8-aligned byte at or before it
@@ -65,7 +55,6 @@ struct Cfg {
 
 // ---- device helpers -------------------------------------------------------------------------------------------------
 
-#if defined(__HIPCC__)
 __device__ __forceinline__ uint64_t evict_first_policy() { return 0; }
 __device__ __forceinline__ void cp_async8(void* dst, const void* src, uint64_t pol) {
     (void) pol;
@@ -83,38 +72,6 @@ __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], 
     else
         basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
-#else
-__device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
-
-__device__ __forceinline__ uint64_t evict_first_policy() {
-    uint64_t p;
-    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
-    return p;
-}
-// (the 8-byte copy takes no L2 cache hint: the hinted form traps on sm_120)
-__device__ __forceinline__ void cp_async8(void* dst, const void* src, uint64_t pol) {
-    (void) pol;
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
-}
-__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
-template<int N>
-__device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }
-
-template<bool BF>
-__device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    if constexpr (BF)
-        asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
-                     : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                     : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-    else
-        asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
-                     : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                     : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-}
-#endif
 
 // e2m1x8_f16x2 and e4m3x4_f16x2 live in kernels/cuda/fp4_cvt.cuh (namespace basalt::kernels, visible from xt)
 // NVFP4's UE4M3 sub-block scale, whole, in both halves of an f16 pair (bit 7 ignored, 0x7F as 0): the value the other
@@ -122,24 +79,12 @@ __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], 
 // Branch free: the byte converts in both halves, its magnitude kept (bit 7 is E4M3's sign), and 0x7F's NaN becomes 0 in
 // the max with 0 (max takes the other operand of a NaN).
 __device__ __forceinline__ uint32_t ue4m3_f16x2(uint32_t x) {
-#if defined(__HIPCC__) && (defined(__gfx1200__) || defined(__gfx1201__))
     const uint32_t b = x & 0x7Fu;
     if (b == 0x7Fu) return 0u;
     using f32x2 = float __attribute__((ext_vector_type(2)));
     const f32x2 f = __builtin_amdgcn_cvt_pk_f32_fp8(b | (b << 8), false);
     const __half2 h = __floats2half2_rn(f[0], f[1]);
     return *reinterpret_cast<const uint32_t*>(&h) & 0x7FFF7FFFu;
-#elif defined(__HIPCC__)
-    const uint32_t b = x & 0x7Fu;
-    if (b == 0x7Fu) return 0u;
-    const uint32_t h = basalt::gpu::e4m3x2_to_f16x2_bits(b | (b << 8));
-    return h & 0x7FFF7FFFu;
-#else
-    uint32_t d;
-    asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
-        " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(x));
-    return d;
-#endif
 }
 // MXFP8's UE8M0 block scale (0xFF as 0, 0 as 2^-127)
 __device__ __forceinline__ float ue8m0_f32(uint32_t u) {
@@ -265,13 +210,7 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
     // a thread's copies of every chunk, worked out once: weight piece id = tid + NT k (row id / WP, piece id % WP) at its
     // row's offset from the first row's 8-aligned start, activation piece id = tid + NT k (entry id / 16, piece id % 16)
     constexpr int WS = (C::ROWS * C::WP + C::NT - 1) / C::NT, AS = (C::TT * 16 + C::NT - 1) / C::NT;
-#if defined(BASALT_HIP_GFX11)
-    constexpr bool kDirectW = (TY == kNvfp4 || TY == kMxfp8);
-#elif defined(__HIPCC__) && (defined(__gfx1200__) || defined(__gfx1201__))
     constexpr bool kDirectW = true;
-#else
-    constexpr bool kDirectW = false;
-#endif
     const uint8_t* const wbase =
         reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(rowp[0]) & ~(uintptr_t) 7);
     uint32_t woff[kDirectW ? 1 : WS], wdst[kDirectW ? 1 : WS];
@@ -315,7 +254,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
         load_a(q, q);
         cp_commit();
     }
-#if defined(__HIPCC__) && (defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__))
     (void) ra;
     (void) rb;
     constexpr int NP = (NB + 1) / 2;
@@ -331,180 +269,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
 #pragma unroll
         for (int m = 0; m < 4; ++m) wacc[np][m] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 
-#if defined(BASALT_HIP_GFX11)
-    if constexpr (TY == kNvfp4) {
-        // Direct HBM NVFP4 weight loads per lane + LDS E2M1/UE4M3 LUTs (1.5 KB total, bitwise identical):
-        // replaces 16 VALU e2m1x2_byte_to_f16x2 + 2 VALU ue4m3_f16x2 per half-chunk with single-cycle ds_read_b32.
-        __shared__ uint32_t s_e2m1_lut[256];
-        __shared__ uint32_t s_ue4m3_lut[128];
-        for (int i = tid; i < 256; i += C::NT) {
-            s_e2m1_lut[i] = basalt::gpu::e2m1x2_byte_to_f16x2(static_cast<uint32_t>(i));
-        }
-        if (tid < 128) {
-            s_ue4m3_lut[tid] = ue4m3_f16x2(static_cast<uint32_t>(tid));
-        }
-        const uint8_t* const my_row = rowp[r_row];
-        struct Nvfp4Half {
-            uint16_t sc;
-            uint32_t u0, u1, u2, u3;
-        };
-        auto load_nvfp4_half = [&](int q_idx, int h_idx) -> Nvfp4Half {
-            const uint8_t* blk = my_row + (size_t) q_idx * 72 + h_idx * 36;
-            const uint32_t* up = reinterpret_cast<const uint32_t*>(blk + 4 + 16 * l_h);
-            return {*reinterpret_cast<const uint16_t*>(blk + 2 * l_h), up[0], up[1], up[2], up[3]};
-        };
-        Nvfp4Half cur = load_nvfp4_half(0, 0);
-        __syncthreads();
-#pragma unroll 1
-        for (int q = 0; q < C::KC; ++q) {
-            const int q_nxt = q + C::NS - 1;
-            const bool has_nxt = (q_nxt < C::KC);
-            if (has_nxt) load_a(q_nxt, q_nxt % C::NS);
-            const uint8_t* A = smem + (q % C::NS) * C::SLOT + C::W_SLOT;
-#pragma unroll 1
-            for (int h = 0; h < 2; ++h) {
-                Nvfp4Half nxt;
-                const bool has_w_nxt = (h == 0) || (q + 1 < C::KC);
-                if (has_w_nxt) nxt = load_nvfp4_half(h == 0 ? q : q + 1, h ^ 1);
-                const uint32_t s0 = s_ue4m3_lut[cur.sc & 0x7Fu];
-                const uint32_t s1 = s_ue4m3_lut[(cur.sc >> 8) & 0x7Fu];
-#pragma unroll
-                for (int m = 0; m < 4; ++m) {
-                    const uint32_t w0_m = (m < 2) ? cur.u0 : cur.u1;
-                    const uint32_t w1_m = (m < 2) ? cur.u2 : cur.u3;
-                    const int sh = (m & 1) ? 16 : 0;
-                    const uint32_t e0 = hmul2_u(s_e2m1_lut[(w0_m >> sh) & 0xFFu], s0);
-                    const uint32_t o0 = hmul2_u(s_e2m1_lut[(w0_m >> (sh + 8)) & 0xFFu], s0);
-                    const uint32_t e1 = hmul2_u(s_e2m1_lut[(w1_m >> sh) & 0xFFu], s1);
-                    const uint32_t o1 = hmul2_u(s_e2m1_lut[(w1_m >> (sh + 8)) & 0xFFu], s1);
-                    const uint32_t pe0 = __shfl_xor(e0, 16, 32);
-                    const uint32_t pe1 = __shfl_xor(e1, 16, 32);
-                    const uint32_t po0 = __shfl_xor(o0, 16, 32);
-                    const uint32_t po1 = __shfl_xor(o1, 16, 32);
-                    uint32_t au[8];
-                    au[0] = l_h ? pe0 : e0;
-                    au[1] = l_h ? pe1 : e1;
-                    au[2] = l_h ? e0 : pe0;
-                    au[3] = l_h ? e1 : pe1;
-                    au[4] = l_h ? po0 : o0;
-                    au[5] = l_h ? po1 : o1;
-                    au[6] = l_h ? o0 : po0;
-                    au[7] = l_h ? o1 : po1;
-#pragma unroll
-                    for (int np = 0; np < NP; ++np) {
-                        const int nb0 = 2 * np;
-                        const bool has_pair = (nb0 + 1 < NB);
-                        const int t_col = has_pair ? (nb0 * 8 + l_r) : (nb0 * 8 + (l_r & 7));
-                        const uint8_t* ar = A + t_col * C::AST + 128 * h + 8 * m;
-                        uint32_t bu[8];
-#pragma unroll
-                        for (int s_i = 0; s_i < 4; ++s_i) {
-                            const uint2 b2 = *reinterpret_cast<const uint2*>(ar + 32 * s_i);
-                            bu[s_i] = b2.x;
-                            bu[4 + s_i] = b2.y;
-                        }
-                        basalt::gpu::wmma_v16f16 va, vb;
-                        __builtin_memcpy(&va, au, 32);
-                        __builtin_memcpy(&vb, bu, 32);
-                        wacc[np][m] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(va, vb, wacc[np][m]);
-                    }
-                }
-                if (has_w_nxt) cur = nxt;
-            }
-            if (has_nxt) __syncthreads();
-        }
-    } else {
-        __shared__ float s_e4m3_lut[256];
-        for (int i = tid; i < 256; i += C::NT) {
-            const uint32_t h2 = basalt::gpu::e4m3x2_to_f16x2_bits(static_cast<uint32_t>(i));
-            s_e4m3_lut[i] = __half2float(*reinterpret_cast<const __half*>(&h2));
-        }
-        // Direct HBM MXFP8 weight loads per lane: each warp owns 16 disjoint weight rows.
-        // Pipeline 1 half-chunk (1 scale byte + 32 code bytes = 9 VGPRs) ahead to overlap HBM latency with WMMA.
-        const uint8_t* const my_row = rowp[r_row];
-        struct Mxfp8Half {
-            uint8_t sc;
-            uint32_t u[8];
-        };
-        auto load_mxfp8_half = [&](int q_idx, int h_idx) -> Mxfp8Half {
-            const uint8_t* blk = my_row + (size_t) q_idx * 132;
-            const uint32_t* up = reinterpret_cast<const uint32_t*>(blk + 4 + 64 * h_idx + 32 * l_h);
-            Mxfp8Half r;
-            r.sc = blk[2 * h_idx + l_h];
-#pragma unroll
-            for (int j = 0; j < 8; ++j) r.u[j] = up[j];
-            return r;
-        };
-        Mxfp8Half cur = load_mxfp8_half(0, 0);
-        __syncthreads();
-#pragma unroll 1
-        for (int q = 0; q < C::KC; ++q) {
-            const int q_nxt = q + C::NS - 1;
-            const bool has_nxt = (q_nxt < C::KC);
-            if (has_nxt) load_a(q_nxt, q_nxt % C::NS);
-            const uint8_t* A = smem + (q % C::NS) * C::SLOT + C::W_SLOT;
-#pragma unroll 1
-            for (int h = 0; h < 2; ++h) {
-                Mxfp8Half nxt;
-                const bool has_w_nxt = (h == 0) || (q + 1 < C::KC);
-                if (has_w_nxt) nxt = load_mxfp8_half(h == 0 ? q : q + 1, h ^ 1);
-                const float s = ue8m0_f32(cur.sc);
-#pragma unroll
-                for (int m = 0; m < 4; ++m) {
-                    const uint32_t perm = (m & 1) ? 0x7362u : 0x5140u;
-                    const int wi = (m < 2) ? 0 : 1;
-                    const uint32_t v0 = __byte_perm(cur.u[wi], cur.u[wi + 2], perm);
-                    const uint32_t v1 = __byte_perm(cur.u[4 + wi], cur.u[6 + wi], perm);
-                    const __nv_bfloat162 b0e =
-                        __floats2bfloat162_rn(s_e4m3_lut[v0 & 0xFFu] * s, s_e4m3_lut[(v0 >> 8) & 0xFFu] * s);
-                    const __nv_bfloat162 b0o =
-                        __floats2bfloat162_rn(s_e4m3_lut[(v0 >> 16) & 0xFFu] * s, s_e4m3_lut[v0 >> 24] * s);
-                    const __nv_bfloat162 b1e =
-                        __floats2bfloat162_rn(s_e4m3_lut[v1 & 0xFFu] * s, s_e4m3_lut[(v1 >> 8) & 0xFFu] * s);
-                    const __nv_bfloat162 b1o =
-                        __floats2bfloat162_rn(s_e4m3_lut[(v1 >> 16) & 0xFFu] * s, s_e4m3_lut[v1 >> 24] * s);
-                    const uint32_t e0 = *reinterpret_cast<const uint32_t*>(&b0e);
-                    const uint32_t o0 = *reinterpret_cast<const uint32_t*>(&b0o);
-                    const uint32_t e1 = *reinterpret_cast<const uint32_t*>(&b1e);
-                    const uint32_t o1 = *reinterpret_cast<const uint32_t*>(&b1o);
-                    const uint32_t pe0 = __shfl_xor(e0, 16, 32);
-                    const uint32_t pe1 = __shfl_xor(e1, 16, 32);
-                    const uint32_t po0 = __shfl_xor(o0, 16, 32);
-                    const uint32_t po1 = __shfl_xor(o1, 16, 32);
-                    uint32_t au[8];
-                    au[0] = l_h ? pe0 : e0;
-                    au[1] = l_h ? pe1 : e1;
-                    au[2] = l_h ? e0 : pe0;
-                    au[3] = l_h ? e1 : pe1;
-                    au[4] = l_h ? po0 : o0;
-                    au[5] = l_h ? po1 : o1;
-                    au[6] = l_h ? o0 : po0;
-                    au[7] = l_h ? o1 : po1;
-#pragma unroll
-                    for (int np = 0; np < NP; ++np) {
-                        const int nb0 = 2 * np;
-                        const bool has_pair = (nb0 + 1 < NB);
-                        const int t_col = has_pair ? (nb0 * 8 + l_r) : (nb0 * 8 + (l_r & 7));
-                        const uint8_t* ar = A + t_col * C::AST + 128 * h + 8 * m;
-                        uint32_t bu[8];
-#pragma unroll
-                        for (int s_i = 0; s_i < 4; ++s_i) {
-                            const uint2 b2 = *reinterpret_cast<const uint2*>(ar + 32 * s_i);
-                            bu[s_i] = b2.x;
-                            bu[4 + s_i] = b2.y;
-                        }
-                        basalt::gpu::wmma_v16bf16 va, vb;
-                        __builtin_memcpy(&va, au, 32);
-                        __builtin_memcpy(&vb, bu, 32);
-                        wacc[np][m] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(va, vb, wacc[np][m]);
-                    }
-                }
-                if (has_w_nxt) cur = nxt;
-            }
-            if (has_nxt) __syncthreads();
-        }
-    }
-#else
     // Direct-HBM weight streaming with 1-half-chunk software pipelining on gfx12 (zero LDS weight staging).
     (void) o_row;
     using XtGBytePtr = const uint8_t __attribute__((address_space(1)))*;
@@ -629,7 +393,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
             cur_w = nxt_w;
         }
     }
-#endif
     auto unpack_pair = [&](auto np_c) {
         constexpr int np_i = decltype(np_c)::value;
         constexpr int nb0 = 2 * np_i;
@@ -638,17 +401,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
         for (int i = 0; i < 8; ++i)
             sum[i] = __fadd_rn(__fadd_rn(wacc[np_i][0][i], wacc[np_i][1][i]),
                                __fadd_rn(wacc[np_i][2][i], wacc[np_i][3][i]));
-#if defined(BASALT_HIP_GFX11)
-        if constexpr (nb0 + 1 < NB) {
-            basalt::gpu::wmma_unpack_f32_m16n16_gfx11(
-                sum,
-                acc[nb0][0][0], acc[nb0][0][1], acc[nb0][0][2], acc[nb0][0][3],
-                acc[nb0 + 1][0][0], acc[nb0 + 1][0][1], acc[nb0 + 1][0][2], acc[nb0 + 1][0][3]);
-        } else {
-            basalt::gpu::wmma_unpack_f32_m16n8_gfx11(
-                sum, acc[nb0][0][0], acc[nb0][0][1], acc[nb0][0][2], acc[nb0][0][3]);
-        }
-#else
         if constexpr (nb0 + 1 < NB) {
             basalt::gpu::wmma_unpack_f32_m16n16(
                 sum,
@@ -658,7 +410,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
             basalt::gpu::wmma_unpack_f32_m16n8(
                 sum, acc[nb0][0][0], acc[nb0][0][1], acc[nb0][0][2], acc[nb0][0][3]);
         }
-#endif
     };
 #pragma unroll
     for (int nb = 0; nb < NB; ++nb)
@@ -666,52 +417,6 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
         for (int m = 0; m < 4; ++m) acc[nb][m][0] = acc[nb][m][1] = acc[nb][m][2] = acc[nb][m][3] = 0.0f;
     unpack_pair(std::integral_constant<int, 0>{});
     if constexpr (NP > 1) unpack_pair(std::integral_constant<int, 1>{});
-#else
-#pragma unroll
-    for (int nb = 0; nb < NB; ++nb)
-#pragma unroll
-        for (int m = 0; m < 4; ++m) acc[nb][m][0] = acc[nb][m][1] = acc[nb][m][2] = acc[nb][m][3] = 0.0f;
-    const int oa = TY == kMxfp8 ? (int) (reinterpret_cast<uintptr_t>(rowp[ra]) & 7) : 0;
-    const int ob = TY == kMxfp8 ? (int) (reinterpret_cast<uintptr_t>(rowp[rb]) & 7) : 0;
-#pragma unroll 1
-    for (int q = 0; q < C::KC; ++q) {
-        cp_wait<C::NS - 2>();
-        __syncthreads();   // chunk q is in, and every thread is done with the slot chunk q + NS - 1 takes
-        if (q + C::NS - 1 < C::KC) {
-            load_w(q + C::NS - 1, (q + C::NS - 1) % C::NS);
-            load_a(q + C::NS - 1, (q + C::NS - 1) % C::NS);
-        }
-        cp_commit();
-        const uint8_t* W = smem + (q % C::NS) * C::SLOT;
-        const uint8_t* A = W + C::W_SLOT;
-        // MXFP8: the chunk's offset in a staged row (the row's start plus q blocks of 132 bytes, mod 8)
-        const int qa = TY == kMxfp8 ? ((oa + 4 * q) & 7) : 0, qb = TY == kMxfp8 ? ((ob + 4 * q) & 7) : 0;
-#pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            uint32_t pa[8], pb[8];
-            decode_row<TY>(W + ra * C::WSZ, qa, h, c, pa);
-            decode_row<TY>(W + rb * C::WSZ, qb, h, c, pb);
-            uint4 b[NB][2];
-#pragma unroll
-            for (int nb = 0; nb < NB; ++nb) {
-                const uint8_t* ar = A + (nb * 8 + g) * C::AST + 128 * h + 32 * c;
-                b[nb][0] = *reinterpret_cast<const uint4*>(ar);
-                b[nb][1] = *reinterpret_cast<const uint4*>(ar + 16);
-            }
-#pragma unroll
-            for (int m = 0; m < 4; ++m) {
-                const uint32_t a[4] = {pa[2 * m], pb[2 * m], pa[2 * m + 1], pb[2 * m + 1]};
-#pragma unroll
-                for (int nb = 0; nb < NB; ++nb) {
-                    const uint4& bb = b[nb][m >> 1];
-                    if (m & 1) mma16816<BF>(acc[nb][m], a, bb.z, bb.w);
-                    else mma16816<BF>(acc[nb][m], a, bb.x, bb.y);
-                }
-            }
-        }
-    }
-    cp_wait<0>();
-#endif
 }
 
 __device__ __forceinline__ float chains(const float (&a)[4][4], int i) {
@@ -779,15 +484,10 @@ __device__ __forceinline__ void gate_up_item(const Plan& P, const NativeExpertLa
 template<int TY, int K, class C>
 __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900)
     extern __shared__ __align__(128) uint8_t smem[];
     const int nblk = 2 * (int) L.n_ff / C::ROWS;
     const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
     gate_up_item<TY, K, C, true>(P, L, X, H, smem, tile, rblk);
-#else
-    (void) P; (void) L; (void) X; (void) H;
-    __trap();
-#endif
 }
 
 /// What down_kernel's finish reads beside the plan. F provides, on the device:
@@ -829,18 +529,6 @@ __device__ __forceinline__ void down_item(const Plan& P, const NativeExpertLayou
     if (tid < C::TT) s_arow[tid] = e0 + tid;
     __syncthreads();
     const uint64_t pol = evict_first_policy();
-#if !(defined(__HIPCC__) && (defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)))
-    // the first chunks' weights before the wait (constant data)
-    for (int q = 0; q < C::NS - 1; ++q) {
-        uint8_t* ws = smem + q * C::SLOT;
-        for (int id = tid; id < C::ROWS * C::WP; id += C::NT) {
-            const int r = id / C::WP, p = id - r * C::WP;
-            const uint8_t* a = s_rowp[r] + q * C::CB;
-            const uint8_t* a8 = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(a) & ~(uintptr_t) 7);
-            cp_async8(ws + r * C::WSZ + 8 * p, a8 + 8 * p, pol);
-        }
-    }
-#endif
     if constexpr (PDL) {
         pdl_wait();   // gate/up's h
         pdl_launch_dependents();
@@ -906,15 +594,10 @@ __device__ __forceinline__ void down_item(const Plan& P, const NativeExpertLayou
 template<int TY, int K, class C, class F>
 __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900)
     extern __shared__ __align__(128) uint8_t smem[];
     const int nblk = (int) L.n_embd / C::ROWS;
     const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
     down_item<TY, K, C, F, true>(P, L, H, out, f, fin, smem, tile, rblk);
-#else
-    (void) P; (void) L; (void) H; (void) out; (void) f; (void) fin;
-    __trap();
-#endif
 }
 
 /// Tiles a call of `pairs` entries over at most `groups` groups can have.

@@ -12,7 +12,7 @@
 
 #include "basalt/platform/memory.hpp"
 
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
 
 #include <hip/hip_runtime.h>
 

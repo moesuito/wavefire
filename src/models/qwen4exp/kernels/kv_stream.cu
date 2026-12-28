@@ -393,64 +393,33 @@ KvStreamCounters kv_stream_counters(const KvStreamMap& m) {
 namespace {
 
 __device__ __forceinline__ unsigned long long disk_gtimer_ticks() {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
 
 __device__ __forceinline__ unsigned long long disk_elapsed_ns(unsigned long long t0, unsigned long long wall_clock_khz) {
     const unsigned long long dt = disk_gtimer_ticks() - t0;
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     const unsigned long long khz = wall_clock_khz > 0 ? wall_clock_khz : 100000ull;
     return (dt / khz) * 1000000ull + ((dt % khz) * 1000000ull) / khz;
-#else
-    (void) wall_clock_khz;
-    return dt;
-#endif
 }
 
 __device__ __forceinline__ uint32_t disk_ld_sys_u32(const volatile uint32_t* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return __hip_atomic_load(const_cast<uint32_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM);
-#else
-    return *p;
-#endif
 }
 
 __device__ __forceinline__ uint64_t disk_ld_sys_u64(const volatile uint64_t* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return __hip_atomic_load(const_cast<uint64_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM);
-#else
-    return *p;
-#endif
 }
 
 __device__ __forceinline__ int64_t disk_ld_sys_i64(const volatile int64_t* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return __hip_atomic_load(const_cast<int64_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM);
-#else
-    return *p;
-#endif
 }
 
 __device__ __forceinline__ void disk_st_sys_u32(volatile uint32_t* p, uint32_t v) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     __hip_atomic_store(const_cast<uint32_t*>(p), v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
-#else
-    *p = v;
-#endif
 }
 
 __device__ __forceinline__ void disk_st_sys_u64(volatile uint64_t* p, uint64_t v) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     __hip_atomic_store(const_cast<uint64_t*>(p), v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
-#else
-    *p = v;
-#endif
 }
 
 __device__ __forceinline__ void copy_vec16(void* dst, const void* src, int bytes, int lane, int stride) {
@@ -689,7 +658,6 @@ void kv_stream_resolve_disk(KvStreamMap m, const QsaAttnPools& slots, const KvHo
     disk_copy_ring_kernel<<<96, 128, 0, cs>>>(m, slots, host, disk);
     check("disk copy ring");
     unsigned long long wall_clock_khz = 100000ull;
-#if defined(BASALT_BACKEND_HIP)
     {
         int dev = 0;
         if (cudaGetDevice(&dev) == cudaSuccess) {
@@ -719,7 +687,6 @@ void kv_stream_resolve_disk(KvStreamMap m, const QsaAttnPools& slots, const KvHo
             (void) cudaGetLastError();
         }
     }
-#endif
     disk_wait_kernel<<<1, 1, 0, cs>>>(m, disk.doorbell, abort_word, (unsigned long long) kKvDiskWaitTimeoutNs, wall_clock_khz);
     check("disk wait");
     disk_copy_staging_kernel<<<96, 128, 0, cs>>>(m, slots, disk);

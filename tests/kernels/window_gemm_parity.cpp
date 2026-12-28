@@ -14,18 +14,8 @@
 #include "basalt/kernels/window_gemm.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if defined(BASALT_BACKEND_HIP)
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include <hip/hip_fp16.h>
-#else
-#include <cuda_fp16.h>
-#endif
 #include "basalt/gpu/hip_shim/cuda_fp8.h"
-#else
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -59,15 +49,11 @@ float bf16f(uint16_t b) {
     return f;
 }
 uint16_t bf16_of(float v) {
-#if defined(BASALT_BACKEND_HIP)
     uint32_t u;
     std::memcpy(&u, &v, 4);
     if ((u & 0x7fffffffu) > 0x7f800000u) return static_cast<uint16_t>((u >> 16) | 0x0040u);
     u += 0x7fffu + ((u >> 16) & 1u);
     return static_cast<uint16_t>(u >> 16);
-#else
-    return __bfloat16_as_ushort(__float2bfloat16_rn(v));
-#endif
 }
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;

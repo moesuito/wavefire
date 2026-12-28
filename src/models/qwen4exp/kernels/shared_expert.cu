@@ -29,9 +29,6 @@
 #include "basalt/kernels/pdl.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -102,7 +99,6 @@ __global__ void sigmoid_scale_rows_kernel(float* __restrict__ out, const float* 
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 struct HipShQ81Block {
     __half2 ds;
     int8_t qs[32];
@@ -135,13 +131,9 @@ __global__ void __launch_bounds__(128) hip_i8row_swiglu_down_scale_kernel(
     if (steps == 1) {
         uint4 wq0;
         if (b < nb) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
             using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
             const v4u32 pv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(wr));
             wq0 = make_uint4(pv[0], pv[1], pv[2], pv[3]);
-#else
-            wq0 = *reinterpret_cast<const uint4*>(wr);
-#endif
         }
         pdl_launch_dependents();
         pdl_wait();
@@ -197,14 +189,10 @@ __global__ void __launch_bounds__(128) hip_i8row_swiglu_down_scale_kernel(
 #pragma unroll
         for (int i = 0; i < B; ++i) {
             if (s0 + i < steps && (s0 + i) * 16 + b < nb) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
                 using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
                 const v4u32 pv = __builtin_nontemporal_load(
                     reinterpret_cast<const v4u32*>(wr + (size_t) (s0 + i) * 512));
                 wq[i] = make_uint4(pv[0], pv[1], pv[2], pv[3]);
-#else
-                wq[i] = *reinterpret_cast<const uint4*>(wr + (size_t) (s0 + i) * 512);
-#endif
             }
         }
         if (s0 == 0) {
@@ -348,13 +336,9 @@ __global__ void __launch_bounds__(128, 8) hip_i8row_down_q8_scale_kernel(
     if (steps == 1) {
         uint4 wq0;
         if (b < nb) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
             using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
             const v4u32 pv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(wr));
             wq0 = make_uint4(pv[0], pv[1], pv[2], pv[3]);
-#else
-            wq0 = *reinterpret_cast<const uint4*>(wr);
-#endif
         }
         pdl_wait();
         if (b < nb) {
@@ -376,14 +360,10 @@ __global__ void __launch_bounds__(128, 8) hip_i8row_down_q8_scale_kernel(
 #pragma unroll
             for (int i = 0; i < B; ++i) {
                 if (s0 + i < steps && (s0 + i) * 16 + b < nb) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
                     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
                     const v4u32 pv = __builtin_nontemporal_load(
                         reinterpret_cast<const v4u32*>(wr + (size_t) (s0 + i) * 512));
                     wq[i] = make_uint4(pv[0], pv[1], pv[2], pv[3]);
-#else
-                    wq[i] = *reinterpret_cast<const uint4*>(wr + (size_t) (s0 + i) * 512);
-#endif
                 }
             }
             if (s0 == 0) pdl_wait();
@@ -495,13 +475,9 @@ static bool hip_shexp_is_gfx11() {
 }
 
 __device__ __forceinline__ uint4 hip_shexp_load16(const uint8_t* p) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     const v4u32 pv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(p));
     return make_uint4(pv[0], pv[1], pv[2], pv[3]);
-#else
-    return *reinterpret_cast<const uint4*>(p);
-#endif
 }
 
 // Persistent single-launch T == 1 shared expert (gate + up + SwiGLU + q8_1 + down + sigmoid_scale) for gfx11.
@@ -758,7 +734,6 @@ bool try_launch_hip_i8row_shexp_t1(const NativeSharedWeights& nw, const void* x_
         static_cast<const HipShQ81Block*>(x_q8_1), wg, sg, wu, su, wd, sd, gate, up, g, out, n_embd, n_ff);
     return true;
 }
-#endif
 
 constexpr bool fused_swiglu_q81_enabled() { return true; }
 // rows a shared_expert_multi call runs at once (the products' column cap); a chunk's down input takes its own rows of
@@ -801,14 +776,12 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
     }
     if (!nw.x_q8_ready) native_quantize_q8_1(x, nw.q8_1, (int) n_embd, n_tok, stream);
     const void* x_q8_1 = nw.q8_1;
-#if defined(BASALT_BACKEND_HIP)
     if (n_tok == 1 && gate_inp_bf16 == nullptr && g_ready == nullptr &&
         try_launch_hip_i8row_shexp_t1(nw, x_q8_1, gate, up, g, out, (int) n_embd, (int) n_ff, cs)) {
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + cudaGetErrorString(e));
         return;
     }
-#endif
     if (nw.gate_type == kNativeI8Row && nw.up_type == kNativeI8Row) {   // gate and up in one launch
         const I8RowMat m[2] = {{nw.gate_data, gate, (int) n_ff}, {nw.up_data, up, (int) n_ff}};
         native_i8row_mmvq_multi(m, 2, x_q8_1, (int) n_embd, n_tok, stream);
@@ -816,11 +789,9 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         native_mmvq(nw.gate_type, nw.gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
         native_mmvq(nw.up_type, nw.up_data, x_q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
-#if defined(BASALT_BACKEND_HIP)
     if (gate_inp_bf16 == nullptr && g_ready == nullptr && hip_i8row_swiglu_down_scale_ok(nw, (int) n_ff, n_tok)) {
         launch_hip_i8row_swiglu_down_scale(nw, gate, up, g, out, (int) n_ff, (int) n_embd, n_tok, cs);
     } else
-#endif
     {
         swiglu_down(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
         if (gate_inp_bf16 == nullptr && g_ready != nullptr) cudaStreamWaitEvent(cs, (cudaEvent_t) g_ready, 0);

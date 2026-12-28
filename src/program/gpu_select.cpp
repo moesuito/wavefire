@@ -13,9 +13,7 @@
 #include <cmath>
 #include <cstring>
 
-#if defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/runtime.hpp"
-#endif
 
 namespace basalt::program {
 
@@ -70,7 +68,6 @@ struct NvmlCards {
     bool ok = false;
 };
 
-#if defined(BASALT_BACKEND_HIP)
 NvmlCards read_hip() {
     NvmlCards out;
     int n = 0;
@@ -101,56 +98,6 @@ NvmlCards read_hip() {
     out.ok = true;
     return out;
 }
-#else
-NvmlCards read_nvml() {
-    NvmlCards out;
-    const basalt::platform::DynLib lib = basalt::platform::DynLib::open_nvml();
-    if (!lib) return out;
-    struct MemInfo { unsigned long long total, free, used; };
-    const auto init = lib.sym<int (*)()>("nvmlInit_v2");
-    const auto shut = lib.sym<int (*)()>("nvmlShutdown");
-    const auto count = lib.sym<int (*)(unsigned*)>("nvmlDeviceGetCount_v2");
-    const auto handle = lib.sym<int (*)(unsigned, void**)>("nvmlDeviceGetHandleByIndex_v2");
-    const auto name = lib.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetName");
-    const auto uuid = lib.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetUUID");
-    const auto cc = lib.sym<int (*)(void*, int*, int*)>("nvmlDeviceGetCudaComputeCapability");
-    const auto mem = lib.sym<int (*)(void*, MemInfo*)>("nvmlDeviceGetMemoryInfo");
-    const auto bus = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMemoryBusWidth");
-    const auto clk = lib.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetMaxClockInfo");
-    if (!init || !count || !handle || init() != 0) return out;
-    unsigned n = 0;
-    if (count(&n) == 0) {
-        for (unsigned i = 0; i < n; ++i) {
-            GpuCard c;
-            c.token = std::to_string(i);
-            c.smi = (int) i;
-            std::string id;
-            void* h = nullptr;
-            if (handle(i, &h) == 0) {
-                char b[128] = {0};
-                if (name && name(h, b, sizeof b) == 0) c.name = short_name(b);
-                char u[96] = {0};
-                if (uuid && uuid(h, u, sizeof u) == 0) id = u;
-                int ma = 0, mi = 0;
-                const int got = cc ? cc(h, &ma, &mi) : -1;
-                if (got == 3) continue;   // NVML_ERROR_NOT_SUPPORTED: no compute capability, not a CUDA card (an NPU)
-                if (got == 0) { c.cc_major = ma; c.cc_minor = mi; }
-                MemInfo m{};
-                if (mem && mem(h, &m) == 0) c.vram = m.total;
-                unsigned width = 0, mhz = 0;
-                // the memory clock NVML reports is half the data rate (two transfers per clock)
-                if (bus && clk && bus(h, &width) == 0 && clk(h, 2 /* NVML_CLOCK_MEM */, &mhz) == 0)
-                    c.mem_gbps = (double) mhz * (double) width / 4000.0;
-            }
-            out.cards.push_back(c);
-            out.uuids.push_back(id);
-        }
-        out.ok = true;
-    }
-    if (shut) shut();
-    return out;
-}
-#endif
 
 }  // namespace
 
@@ -205,9 +152,7 @@ bool parse_shares(const std::string& text, size_t n, std::vector<double>& out) {
 }
 
 std::string arch_name(const GpuCard& c) {
-#if defined(BASALT_BACKEND_HIP)
     if (c.cc_major >= 10) return "gfx" + std::to_string(c.cc_major) + std::to_string(c.cc_minor);
-#endif
     return "sm_" + std::to_string(c.cc_major) + std::to_string(c.cc_minor);
 }
 
@@ -223,12 +168,6 @@ bool gpu_main_supported(const GpuCard& c) { return c.cc_major == 0 || core::cuda
 // rather than failing later with 'no kernel image' at the first peer launch.
 bool gpu_peer_supported(const GpuCard& c) {
     if (c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor)) return true;
-#if defined(BASALT_PEER_ADA)
-    if (c.cc_major == 8 && c.cc_minor == 9) return true;
-#endif
-#if defined(BASALT_PEER_AMPERE)
-    if (c.cc_major == 8 && (c.cc_minor == 6 || c.cc_minor == 0)) return true;
-#endif
     return false;
 }
 
@@ -359,15 +298,11 @@ std::string check_gpu_modes(const GpuChoice& c, const std::string& model, const 
 namespace {
 // the variable that names the visible cards: HIP reads its own first
 const char* visible_variable() {
-#if defined(BASALT_BACKEND_HIP)
     const char* own = std::getenv("HIP_VISIBLE_DEVICES");
     if (own != nullptr && *own != '\0') return "HIP_VISIBLE_DEVICES";
     const char* rocr = std::getenv("ROCR_VISIBLE_DEVICES");
     if (rocr != nullptr && *rocr != '\0') return "ROCR_VISIBLE_DEVICES";
     return "HIP_VISIBLE_DEVICES";
-#else
-    return "CUDA_VISIBLE_DEVICES";
-#endif
 }
 
 // `cards` as that variable spells them
@@ -383,7 +318,6 @@ std::string visible_list(const std::vector<GpuCard>& visible, const std::vector<
 
 std::vector<GpuCard> visible_gpus(bool& known) {
     const char* env = std::getenv(visible_variable());
-#if defined(BASALT_BACKEND_HIP)
     NvmlCards nv = read_hip();   // the visible ones already, in the variable's order
     known = nv.ok;
     if (env != nullptr) {
@@ -391,51 +325,14 @@ std::vector<GpuCard> visible_gpus(bool& known) {
         for (size_t i = 0; i < nv.cards.size() && i < given.size(); ++i) nv.cards[i].token = given[i];
     }
     return nv.cards;
-#else
-    const NvmlCards nv = read_nvml();
-    if (env == nullptr) {
-        known = nv.ok;
-        return nv.cards;
-    }
-    known = true;
-    std::vector<GpuCard> out;
-    // CUDA reads the list up to the first entry it cannot use; "-1" or an empty list hides every card
-    for (const std::string& w : split_commas(env)) {
-        if (w.empty() || w == "-1") break;
-        GpuCard c;
-        c.token = w;
-        if (all_digits(w)) {
-            const size_t i = (size_t) std::atoi(w.c_str());
-            if (i < nv.cards.size()) c = nv.cards[i];
-            else c.smi = (int) i;
-            c.token = w;
-        } else {
-            for (size_t i = 0; i < nv.uuids.size(); ++i)
-                if (!nv.uuids[i].empty() && nv.uuids[i].rfind(w, 0) == 0) {
-                    c = nv.cards[i];
-                    c.token = w;
-                    break;
-                }
-        }
-        out.push_back(c);
-    }
-    return out;
-#endif
 }
 
 void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& cards) {
     const std::string list = visible_list(visible, cards);
-#if defined(BASALT_BACKEND_HIP)
     basalt::platform::set_env("HIP_VISIBLE_DEVICES", list);
-#else
-    // numbers are nvidia-smi's, which is the PCI bus order; CUDA's own default order differs
-    basalt::platform::set_env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-    basalt::platform::set_env("CUDA_VISIBLE_DEVICES", list);
-#endif
 }
 
 std::string check_fixed_view(const std::vector<GpuCard>& visible, const std::vector<int>& cards) {
-#if defined(BASALT_BACKEND_HIP)
     for (size_t i = 0; i < cards.size(); ++i)
         if (cards[i] != (int) i) {
             std::string asked;
@@ -443,10 +340,6 @@ std::string check_fixed_view(const std::vector<GpuCard>& visible, const std::vec
             return "gpu " + asked + ": this process runs the first visible cards in order; start it with " + visible_variable() + "=" +
                    visible_list(visible, cards) + " and gpu " + gpu_identity(cards.size());
         }
-#else
-    (void) visible;
-    (void) cards;
-#endif
     return {};
 }
 

@@ -49,7 +49,6 @@ __device__ __forceinline__ void load_row(const uint8_t* __restrict__ w, int64_t 
         const uint4* h = reinterpret_cast<const uint4*>(row + i8p::hi4_at(blk, row_idx));
         const uint4* l = reinterpret_cast<const uint4*>(row + i8p::lo4_at(blk, row_idx));
         if constexpr (Stream) {
-#if defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX11)
             using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
             const v4u32 hv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(h));
             b[i].hi4 = make_uint4(hv[0], hv[1], hv[2], hv[3]);
@@ -57,19 +56,6 @@ __device__ __forceinline__ void load_row(const uint8_t* __restrict__ w, int64_t 
                 const v4u32 lv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(l));
                 b[i].lo4 = make_uint4(lv[0], lv[1], lv[2], lv[3]);
             }
-#elif defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-            const uint32_t* h32 = reinterpret_cast<const uint32_t*>(h);
-            b[i].hi4 = make_uint4(__builtin_nontemporal_load(h32 + 0), __builtin_nontemporal_load(h32 + 1),
-                                  __builtin_nontemporal_load(h32 + 2), __builtin_nontemporal_load(h32 + 3));
-            if constexpr (Low) {
-                const uint32_t* l32 = reinterpret_cast<const uint32_t*>(l);
-                b[i].lo4 = make_uint4(__builtin_nontemporal_load(l32 + 0), __builtin_nontemporal_load(l32 + 1),
-                                      __builtin_nontemporal_load(l32 + 2), __builtin_nontemporal_load(l32 + 3));
-            }
-#else
-            b[i].hi4 = __ldcs(h);
-            if constexpr (Low) b[i].lo4 = __ldcs(l);
-#endif
         } else {
             b[i].hi4 = __ldg(h);
             if constexpr (Low) b[i].lo4 = __ldg(l);
@@ -139,11 +125,7 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
         if (ids == nullptr && row0 < n_rows) load_row<true, true>(w, row0, lane, cur);
         pdl_wait();
         if (ids != nullptr && row0 < n_rows)
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
             load_row<true, true>(w, max(ids[row0], 0), lane, cur);
-#else
-            load_row<true, false>(w, max(ids[row0], 0), lane, cur);
-#endif
         load_x<NC>(x, sx);
         if (tid < NC) sa[tid] = xs[tid];
         __syncthreads();
@@ -151,11 +133,7 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
             const int r = ids != nullptr ? max(ids[i], 0) : i;
             if (i + stride < n_rows) {
                 const int rn = ids != nullptr ? max(ids[i + stride], 0) : i + stride;
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
                 if (ids != nullptr) load_row<true, true>(w, rn, lane, nxt);
-#else
-                if (ids != nullptr) load_row<true, false>(w, rn, lane, nxt);
-#endif
                 else load_row<true, true>(w, rn, lane, nxt);
             }
             int s[NC];
@@ -189,18 +167,10 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
     }
     __syncthreads();
     const int n = cnt;
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
     if (warp < n) load_row<true, true>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
-#else
-    if (warp < n) load_row<true, false>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
-#endif
     for (int i = warp; i < n; i += WPB) {
         if (i + WPB < n)
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
             load_row<true, true>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
-#else
-            load_row<true, false>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
-#endif
         int s[NC];
         row_sums<NC>(cur, sx, lane, s);
         const uint32_t e = list[i];
@@ -371,13 +341,11 @@ void grids(int& screen, int& rows, int& arch_flag) {
             g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
             g[dev][1] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             int g12 = 0;
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
             hipDeviceProp_t prop{};
             if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
                 if (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) g12 = 1;
                 else if (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) g12 = 2;
             }
-#endif
             g[dev][2] = g12;
             set[dev].store(true, std::memory_order_release);
         }
@@ -481,7 +449,6 @@ __global__ void __launch_bounds__(NT) i8p_pack_kernel(uint8_t* __restrict__ w, i
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 // Windows past eight columns on RDNA 4: 16 columns a block of the grid's second axis, 32 rows a block of its first.  A warp
 // takes 256 of K, its planes from memory to registers and its codes through the int8 tensor cores; the sums are exact, so a
 // column's bits are the warp-a-row kernels'.
@@ -490,7 +457,6 @@ constexpr int kWideTo = 32;   // past two passes over the weights the product be
 __global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
                                                              const int8_t* __restrict__ x, const float* __restrict__ xs,
                                                              float* __restrict__ y, int n_rows, int ncols) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     using v2i32 = int __attribute__((ext_vector_type(2)));
     using v8i32 = int __attribute__((ext_vector_type(8)));
@@ -549,16 +515,12 @@ __global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __
         const int r = row0 + t * 16 + rr;
         if (r < n_rows) y[(size_t) (col0 + c) * n_rows + r] = i8_value(v, xs[col0 + c], sw[r]);
     }
-#else
-    (void) w; (void) sw; (void) x; (void) xs; (void) y; (void) n_rows; (void) ncols;
-#endif
 }
 bool is_gfx12() {
     int screen = 0, rows = 0, arch = 0;
     grids<8>(screen, rows, arch);
     return arch == 1;
 }
-#endif
 
 void need(bool ok, const char* who, int n_in, int n_out, int ncols) {
     if (!ok) {
@@ -584,11 +546,9 @@ void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int nc
     if (ncols <= kCols)
         launch_cols((const uint8_t*) planes, row_scales(planes, n_out), x, y, n_out, n_out, nullptr, ncols, nullptr, nullptr,
                     (cudaStream_t) stream);
-#if defined(BASALT_BACKEND_HIP)
     else if (ncols <= kWideTo && is_gfx12())
         launch_pdl(i8p_wide_gfx12_kernel, dim3((unsigned) ((n_out + kWideRows - 1) / kWideRows), (unsigned) ((ncols + kWideCols - 1) / kWideCols)),
                    dim3(NT), 0, (cudaStream_t) stream, (const uint8_t*) planes, row_scales(planes, n_out), x.codes, x.scales, y, n_out, ncols);
-#endif
     else {   // a wider window on the int8 tensor cores: prefill/i8_gemm's product, its stages decoded from the planes
         const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
         basalt::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,
@@ -614,7 +574,6 @@ void i8p_vhead(const void* planes, int n_in, int n_out, const void* x_key, int n
     need(i8p_supported(n_in) && n_out > 0 && ncols >= 1 && ncols <= kCols && planes && y &&
              k && scratch,
          "i8p_vhead", n_in, n_out, ncols);
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     static int gfx11_cache = -1;
     if (gfx11_cache < 0) {
         int dev = 0;
@@ -632,7 +591,6 @@ void i8p_vhead(const void* planes, int n_in, int n_out, const void* x_key, int n
         check("i8p_vhead");
         return;
     }
-#endif
     launch_cols((const uint8_t*) planes, row_scales(planes, n_out), act_of(x_key, n_in, ncols), y, n_out, n_out, nullptr,
                 ncols, k, (VScratch*) scratch, (cudaStream_t) stream);
     check("i8p_vhead");

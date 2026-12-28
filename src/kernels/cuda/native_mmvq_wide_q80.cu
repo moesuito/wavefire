@@ -31,8 +31,6 @@ template <int NTILES>
 __global__ void __launch_bounds__(256, NTILES <= 2 ? 2 : 1)
 native_q80_mma_wide_kernel(const WideQ80Block* __restrict__ w, const WideQ81Block* __restrict__ x,
                            float* __restrict__ y, int n_in, int n_out, int ncols) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
-
     constexpr int SLOTS = 128 * NTILES;
     extern __shared__ float s_part[];   // [32][SLOTS]
     const int wp = int(threadIdx.x >> 5), lane = int(threadIdx.x & 31), g = lane >> 2, t = lane & 3;
@@ -124,9 +122,6 @@ native_q80_mma_wide_kernel(const WideQ80Block* __restrict__ w, const WideQ81Bloc
     }
     __syncthreads();
     wide_reduce_epilogue<NTILES, 256>(s_part, y, row0, c0, nc, n_out, std::size_t(n_out));
-#elif defined(__CUDA_ARCH__)
-    __trap();
-#endif
 }
 
 std::mutex& q80_wide_mutex() {

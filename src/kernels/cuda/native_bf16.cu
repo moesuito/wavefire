@@ -133,11 +133,7 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* __restrict__ x, int64_t 
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             if (r0 + r >= n_out) break;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
             const uint32_t weight = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(w + (size_t) (r0 + r) * n_in) + pair);
-#else
-            const uint32_t weight = reinterpret_cast<const uint32_t*>(w + (size_t) (r0 + r) * n_in)[pair];
-#endif
             const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
 #pragma unroll
             for (int k = 0; k < NT; ++k) {
@@ -277,7 +273,6 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
     // the weights are constant data: each row's first pair is staged and the rest are pulled into L2 before pdl_wait, so
     // the rows' bytes arrive during the previous kernel's tail
     const int npairs = n_in / 2;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
     __shared__ float partials[R][NT][32];
     if constexpr (BLOCK_SIZE > 32) {
         if (t < 32)
@@ -363,49 +358,6 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
             }
         }
     }
-#else
-    uint32_t first_weight[R];
-#pragma unroll
-    for (int r = 0; r < R; ++r) {
-        first_weight[r] = t < npairs ? wr[r][t] : 0u;
-#if !defined(__HIPCC__)
-        for (int pair = t + BLOCK_SIZE; pair < npairs; pair += BLOCK_SIZE)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(wr[r] + pair));
-#endif
-    }
-    pdl_wait();
-    __shared__ float partials[R][NT][32];
-    if constexpr (BLOCK_SIZE > 32) {
-        if (t < 32)
-#pragma unroll
-            for (int r = 0; r < R; ++r)
-#pragma unroll
-                for (int k = 0; k < NT; ++k) partials[r][k][t] = 0.0f;
-        __syncthreads();
-    }
-    float acc[R][NT];
-#pragma unroll
-    for (int r = 0; r < R; ++r)
-#pragma unroll
-        for (int k = 0; k < NT; ++k) acc[r][k] = 0.0f;
-    for (int pair = t; pair < npairs; pair += BLOCK_SIZE) {
-        float2 in[NT];
-#pragma unroll
-        for (int k = 0; k < NT; ++k)
-            in[k] = k < n_tok ? reinterpret_cast<const float2*>(x + (size_t) k * ldx)[pair] : make_float2(0.f, 0.f);
-#pragma unroll
-        for (int r = 0; r < R; ++r) {
-            if (r0 + r >= n_out) break;
-            const uint32_t weight = pair == t ? first_weight[r] : wr[r][pair];
-            const float a = f32_from_bf16((uint16_t) weight), b = f32_from_bf16((uint16_t) (weight >> 16));
-#pragma unroll
-            for (int k = 0; k < NT; ++k) {
-                acc[r][k] = __fmaf_rn(a, in[k].x, acc[r][k]);
-                acc[r][k] = __fmaf_rn(b, in[k].y, acc[r][k]);
-            }
-        }
-    }
-#endif
     constexpr int P = R * NT;
     static_assert(P <= 32 && (P & (P - 1)) == 0, "the items of a block reduce as one warp's scatter");
     float p_acc[P];
@@ -448,7 +400,6 @@ int sm_count() {
 }
 
 bool is_gfx11() {
-#if defined(BASALT_BACKEND_HIP)
     static int cached[64] = {};
     int dev = 0;
     if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return false;
@@ -459,9 +410,6 @@ bool is_gfx11() {
               (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0);
     cached[dev] = ok ? 1 : -1;
     return ok;
-#else
-    return false;
-#endif
 }
 
 }  // namespace

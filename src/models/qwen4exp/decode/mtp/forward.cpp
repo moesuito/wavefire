@@ -64,11 +64,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
     const int32_t* pos = pos_ + row0 * NH;
     const bool kv_fused = st_.kv_int8 && !st_.kv_q4 && !st_.kv_rot &&
                           qsa_dec_fused_supported(s);
-#if defined(BASALT_BACKEND_HIP)
     constexpr bool xstream = false;   // avoid WDDM cross-stream event sync stalls on HIP
-#else
-    const bool xstream = par_;
-#endif
     const bool kv_par = xstream && full && !reuse_row && kv_fused;
     // chain-step kernels that start while the one before them still runs (the paths below all use the fused kernels)
     const bool pdl_ok = kv_par && !st_.kv_rot && qsa_dec_fused_supported(s) &&

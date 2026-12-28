@@ -5,9 +5,7 @@
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/pdl.hpp"
-#if defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/hip_mma.cuh"
-#endif
 
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -303,7 +301,6 @@ void softcap_rows(const float* in, int64_t ld_in, int rows, int64_t n, float mul
     check("softcap_rows");
 }
 
-#if defined(BASALT_BACKEND_HIP)
 namespace {
 // Tile: BM=64 tokens x BN=64 output cols x BK=32 K, 256 threads (8 warps: 2 token halves x 4 col quarters).
 // Each warp computes 2x1 WMMA tiles (32 tok x 16 cols) using native gfx12 BF16 WMMA with 0 shuffles in K-loop.
@@ -311,7 +308,6 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_gfx12_kernel(
     int M, int N, int K, const float* __restrict__ scale_ptr,
     const uint16_t* __restrict__ w, const uint16_t* __restrict__ act,
     float* __restrict__ y, int64_t ld) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     constexpr int BM = 64, BN = 64, BK = 32;
     alignas(16) __shared__ uint16_t as[BM][BK];  // 4 KiB
     alignas(16) __shared__ uint16_t bs[BN][BK];  // 4 KiB
@@ -377,7 +373,6 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_gfx12_kernel(
             if (gm1 + r < M) y[(size_t) (gm1 + r) * (size_t) ld + (size_t) gn] = sc * acc1[r];
         }
     }
-#endif
 }
 __device__ __forceinline__ float ue4m3_f32_g(uint8_t b) {
     const uint32_t u = uint32_t(b) & 0x7Fu;
@@ -392,7 +387,6 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_nvfp4_gfx12_kernel(
     int M, int N, int K, const float* __restrict__ scale_ptr,
     const uint8_t* __restrict__ w_planes, const uint16_t* __restrict__ act,
     float* __restrict__ y, int64_t ld) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     constexpr int BM = 64, BN = 64, BK = 32;
     alignas(16) __shared__ uint16_t as[BM][BK];  // 4 KiB
     alignas(16) __shared__ uint16_t bs[BN][BK];  // 4 KiB
@@ -467,13 +461,10 @@ __global__ void __launch_bounds__(256) bf16_gemm_scaled_nvfp4_gfx12_kernel(
             if (gm1 + r < M) y[(size_t) (gm1 + r) * (size_t) ld + (size_t) gn] = sc * acc1[r];
         }
     }
-#endif
 }
 }  // namespace
-#endif
 
 bool bf16_gemm_scaled_supported() {
-#if defined(BASALT_BACKEND_HIP)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
@@ -493,13 +484,9 @@ bool bf16_gemm_scaled_supported() {
     (void) hipGetLastError();
     if (dev >= 0 && dev < 64) cache[dev].store(ok ? 2 : 1, std::memory_order_relaxed);
     return ok;
-#else
-    return false;
-#endif
 }
 
 bool bf16_gemm_scaled(int rows, int cols, int K, const float* scale, const void* w, const void* act, float* y, int64_t ld, void* stream) {
-#if defined(BASALT_BACKEND_HIP)
     if (!bf16_gemm_scaled_supported()) return false;
     if (rows <= 0 || cols <= 0 || K <= 0) return true;
     const dim3 grd((unsigned) ((cols + 63) / 64), (unsigned) ((rows + 63) / 64));
@@ -507,14 +494,9 @@ bool bf16_gemm_scaled(int rows, int cols, int K, const float* scale, const void*
         rows, cols, K, scale, static_cast<const uint16_t*>(w), static_cast<const uint16_t*>(act), y, ld);
     check("bf16_gemm_scaled");
     return true;
-#else
-    (void) rows; (void) cols; (void) K; (void) scale; (void) w; (void) act; (void) y; (void) ld; (void) stream;
-    return false;
-#endif
 }
 
 bool bf16_gemm_scaled_nvfp4(int rows, int cols, int K, const float* scale, const uint8_t* w_planes, const void* act, float* y, int64_t ld, void* stream) {
-#if defined(BASALT_BACKEND_HIP)
     if (!bf16_gemm_scaled_supported()) return false;
     if (rows <= 0 || cols <= 0 || K <= 0) return true;
     if (!bk::nvfp4p::fits(cols, K)) return false;
@@ -523,10 +505,6 @@ bool bf16_gemm_scaled_nvfp4(int rows, int cols, int K, const float* scale, const
         rows, cols, K, scale, w_planes, static_cast<const uint16_t*>(act), y, ld);
     check("bf16_gemm_scaled_nvfp4");
     return true;
-#else
-    (void) rows; (void) cols; (void) K; (void) scale; (void) w_planes; (void) act; (void) y; (void) ld; (void) stream;
-    return false;
-#endif
 }
 
 }  // namespace basalt::models::museglimmer

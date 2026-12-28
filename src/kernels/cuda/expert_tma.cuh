@@ -42,32 +42,11 @@ struct TmaCfg {
 
 namespace tma {
 
-#if defined(__HIPCC__)
 __device__ __forceinline__ void bar_init(uint64_t* b, uint32_t n) { basalt::gpu::mbar_init(b, n); }
 __device__ __forceinline__ void bar_wait(uint64_t* b, uint32_t phase) { basalt::gpu::mbar_wait(b, phase); }
 __device__ __forceinline__ void bar_arrive(uint64_t* b) { basalt::gpu::mbar_arrive(b); }
 __device__ __forceinline__ void cp_arrive(uint64_t* b) { basalt::gpu::mbar_arrive(b); }
 __device__ __forceinline__ void fence_reads() { __threadfence_block(); }
-#else
-__device__ __forceinline__ void bar_init(uint64_t* b, uint32_t n) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_u32(b)), "r"(n) : "memory");
-}
-__device__ __forceinline__ void bar_wait(uint64_t* b, uint32_t phase) {
-    asm volatile("{\n.reg .pred done;\nwait_%=:\n"
-                 "mbarrier.try_wait.parity.shared::cta.b64 done, [%0], %1, %2;\n"
-                 "@done bra end_%=;\nbra wait_%=;\nend_%=:\n}\n" ::"r"(smem_u32(b)), "r"(phase), "r"(0x989680u)
-                 : "memory");
-}
-__device__ __forceinline__ void bar_arrive(uint64_t* b) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_u32(b)) : "memory");
-}
-// the barrier's arrival once every cp.async this thread issued has landed (counted in the barrier's arrivals)
-__device__ __forceinline__ void cp_arrive(uint64_t* b) {
-    asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_u32(b)) : "memory");
-}
-// a stage's generic-proxy reads ordered before its async-proxy refill
-__device__ __forceinline__ void fence_reads() { asm volatile("fence.proxy.async.shared::cta;" ::: "memory"); }
-#endif
 
 /// One consumer warp's products of one item: acc over the item's KC stages (from stage s), freeing each stage.
 /// GU: smem rows [0, ROWS / 2) are gate rows, the rest the same up rows; A rows g and g + 8 are gate and up row 8 w + g.
@@ -272,9 +251,6 @@ __device__ __forceinline__ void init_bars(uint64_t* full, uint64_t* empty) {
             bar_init(full + s, 32 * C::PW + 1);   // the producer lanes' copies and the header
             bar_init(empty + s, C::CW);
         }
-#if !defined(__HIPCC__)
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
-#endif
     }
 }
 
@@ -286,27 +262,8 @@ __device__ __forceinline__ void init_bars(uint64_t* full, uint64_t* empty) {
 template<int K, class C>
 __global__ void __launch_bounds__(C::NT, 1) gate_up_tma(Plan P, NativeExpertLayout L, const void* __restrict__ X,
                                                         uint16_t* __restrict__ H) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    extern __shared__ __align__(128) uint8_t smem[];
-    uint64_t* full = reinterpret_cast<uint64_t*>(smem + C::NS * C::SLOT);
-    uint64_t* empty = full + C::NS;
-    const int nblk = 2 * (int) L.n_ff / C::ROWS;
-    tma::init_bars<C>(full, empty);
-    pdl_wait();   // the plan
-    pdl_launch_dependents();
-    __syncthreads();
-    if ((int) (threadIdx.x >> 5) >= C::CW) {
-        tma::produce<true, C>(smem, full, empty, P, L, X, nblk, false);
-        return;
-    }
-    int s = 0;
-    uint32_t ph = 0;
-    for (int item = blockIdx.x;; item += gridDim.x)
-        if (tma::consume_item<true, C>(smem, full, empty, P, L, item % nblk, s, ph, H, nullptr) < 0) break;
-#else
     (void) P; (void) L; (void) X; (void) H;
     __trap();
-#endif
 }
 
 /// Down on the pipeline: writes rows dst[e] [n_embd] (fp32) of the entries as down_kernel (no finish). A programmatic
@@ -314,28 +271,8 @@ __global__ void __launch_bounds__(C::NT, 1) gate_up_tma(Plan P, NativeExpertLayo
 template<int K, class C>
 __global__ void __launch_bounds__(C::NT, 1) down_tma(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                      float* __restrict__ out) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    extern __shared__ __align__(128) uint8_t smem[];
-    uint64_t* full = reinterpret_cast<uint64_t*>(smem + C::NS * C::SLOT);
-    uint64_t* empty = full + C::NS;
-    const int nblk = (int) L.n_embd / C::ROWS;
-    tma::init_bars<C>(full, empty);   // the plan came before gate/up
-    __syncthreads();
-    if ((int) (threadIdx.x >> 5) >= C::CW) {
-        tma::produce<false, C>(smem, full, empty, P, L, H, nblk, true);
-        pdl_launch_dependents();
-        return;
-    }
-    pdl_wait();   // before any write
-    pdl_launch_dependents();
-    int s = 0;
-    uint32_t ph = 0;
-    for (int item = blockIdx.x;; item += gridDim.x)
-        if (tma::consume_item<false, C>(smem, full, empty, P, L, item % nblk, s, ph, nullptr, out) < 0) break;
-#else
     (void) P; (void) L; (void) H; (void) out;
     __trap();
-#endif
 }
 
 }  // namespace basalt::kernels::xt

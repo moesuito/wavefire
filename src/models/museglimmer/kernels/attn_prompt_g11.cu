@@ -17,7 +17,6 @@
 
 namespace basalt::models::museglimmer {
 
-#if defined(BASALT_BACKEND_HIP)
 namespace {
 
 constexpr int HD = 128, HT = HD / 16, kWaves = 8, kT = 16, kTile = kT * kT, G = 2;   // G tiles loaded ahead
@@ -56,128 +55,8 @@ __global__ void __launch_bounds__(256) tiles_k(const Args a) {
     }
 }
 
-#if defined(BASALT_HIP_GFX11)
-typedef _Float16 v16h __attribute__((ext_vector_type(16)));
-typedef float v8f __attribute__((ext_vector_type(8)));
-using v4u = unsigned __attribute__((ext_vector_type(4), aligned(4)));
-using gv4 = const __attribute__((address_space(1))) v4u;
-__device__ __forceinline__ v16h row16(const uint16_t* p) {
-    v4u a[2];
-    a[0] = *(gv4*) (uintptr_t) p;
-    a[1] = *(gv4*) (uintptr_t) (p + 8);
-    v16h r;
-    __builtin_memcpy(&r, a, 32);
-    return r;
-}
-__device__ __forceinline__ uint32_t pack_half(float lo, float hi) {
-    const __half2 p = __floats2half2_rn(lo, hi);
-    return *reinterpret_cast<const uint32_t*>(&p);
-}
-__device__ __forceinline__ float other_half(float v) {   // the lane 16 away
-    const uint32_t u = __float_as_uint(v);
-    return __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
-}
-#endif
 
 __global__ void __launch_bounds__(kWaves * 32) attn_prompt_g11_k(const Args a) {
-#if defined(BASALT_HIP_GFX11)
-    const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x >> 5), lane = threadIdx.x & 31, r = lane & 15, half = lane >> 4;
-    const int per = a.n_head / a.n_kv / kWaves, first = (int) blockIdx.x / per * kT, last = min(first + kT, a.rows) - 1;
-    const int hk = blockIdx.y, head = (a.h0 + hk) * (a.n_head / a.n_kv) + (int) blockIdx.x % per * kWaves + wave;
-    const int row = min(first + r, last);
-    const int64_t hi = a.pos0 + row, lo = a.window > 0 ? max((int64_t) 0, hi - a.window + 1) : 0;
-    const int64_t all_hi = a.pos0 + first, all_lo = a.window > 0 ? max((int64_t) 0, a.pos0 + last - a.window + 1) : 0;   // keys of every row
-    const int c0 = (int) ((a.window > 0 ? max((int64_t) 0, all_hi - a.window + 1) : 0) >> 4), c1 = (int) ((a.pos0 + last) >> 4) + 1;
-    const size_t base = (size_t) hk * a.chunks * HT * kTile;
-    const uint16_t *kp = a.kt + base + r * kT, *vp = a.vt + base + r * kT;
-    v16h q[HT];
-    v8f o[HT];
-    const float* qr = a.q + ((size_t) row * a.n_head + head) * HD;
-#pragma unroll
-    for (int t = 0; t < HT; ++t) {
-        uint32_t w[8];
-#pragma unroll
-        for (int u = 0; u < 4; ++u) {
-            const float4 x = *reinterpret_cast<const float4*>(qr + t * 16 + 4 * u);
-            w[2 * u] = pack_half(x.x, x.y), w[2 * u + 1] = pack_half(x.z, x.w);
-        }
-        __builtin_memcpy(&q[t], w, 32);
-        o[t] = {0, 0, 0, 0, 0, 0, 0, 0};
-    }
-    float mo = -1e30f, sum = 0.f;   // finite: a window's last rows have no key of their own in the first step
-    const auto load = [&](int c, int t0, v16h* d) {   // tiles t0.. of chunk c: its keys' HT, then its values'
-        const size_t at = (size_t) (c - a.c0) * HT * kTile;
-#pragma unroll
-        for (int i = 0; i < G; ++i) {
-            const int t = t0 + i;
-            if (t >= HT) d[i] = row16(vp + at + (t - HT) * kTile);
-            else d[i] = row16(kp + at + t * kTile);
-        }
-        asm volatile("" ::: "memory");
-        __builtin_amdgcn_sched_barrier(0);   // else the scheduler moves the loads down to their product and every one waits
-    };
-    v16h cur[G];
-    load(c0, 0, cur);
-#pragma unroll 1
-    for (int c = c0; c < c1; ++c) {
-        const bool edge = (int64_t) c * kT + kT - 1 > all_hi || (int64_t) c * kT < all_lo;   // not every row's own keys
-        v8f s = {0, 0, 0, 0, 0, 0, 0, 0};
-        v16h p;
-#pragma unroll
-        for (int t0 = 0; t0 < 2 * HT; t0 += G) {
-            v16h nxt[G];
-            if (t0 + G < 2 * HT) load(c, t0 + G, nxt);
-            else load(c + 1 < c1 ? c + 1 : c, 0, nxt);
-            if (t0 == HT) {   // the scores are in: this lane has its row's keys 2 m + half
-                if (edge) {
-#pragma unroll
-                    for (int m = 0; m < 8; ++m) {
-                        const int64_t key = (int64_t) c * kT + 2 * m + half;
-                        s[m] = key >= lo && key <= hi ? s[m] : -INFINITY;
-                    }
-                }
-                float mx = s[0];
-#pragma unroll
-                for (int m = 1; m < 8; ++m) mx = fmaxf(mx, s[m]);
-                mx = fmaxf(mx, other_half(mx));
-                if (mx > mo) {
-                    const float f = __expf(mo - mx);
-#pragma unroll
-                    for (int t = 0; t < HT; ++t) o[t] *= f;
-                    sum *= f, mo = mx;
-                }
-                uint32_t w[8];
-#pragma unroll
-                for (int m = 0; m < 8; ++m) {
-                    const float e = __expf(s[m] - mo), b = other_half(e);
-                    sum += e;
-                    w[m] = half ? pack_half(b, e) : pack_half(e, b);
-                }
-                __builtin_memcpy(&p, w, 32);
-            }
-#pragma unroll
-            for (int i = 0; i < G; ++i) {
-                const int t = t0 + i;
-                if (t < HT) s = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(cur[i], q[t], s);
-                else o[t - HT] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(cur[i], p, o[t - HT]);
-            }
-            __builtin_amdgcn_sched_barrier(0);
-#pragma unroll
-            for (int i = 0; i < G; ++i) cur[i] = nxt[i];
-        }
-    }
-    const float inv = 1.f / (sum + other_half(sum));
-    if (first + r > last) return;
-    float* y = a.out + ((size_t) row * a.n_head + head) * HD;
-    const float* g = a.gate + (size_t) row * a.ld_gate + (size_t) head * HD;
-#pragma unroll
-    for (int t = 0; t < HT; ++t)
-#pragma unroll
-        for (int m = 0; m < 8; ++m) {
-            const int d = t * kT + 2 * m + half;
-            y[d] = o[t][m] * inv * (1.f / (1.f + expf(-g[d])));
-        }
-#endif
 }
 
 void go(const Args& a, cudaStream_t s) {
@@ -214,9 +93,6 @@ bool attn_prompt_g11(const AttnPrompt& p, int rows, void* room, size_t room_byte
         throw std::runtime_error(std::string("museglimmer attn_prompt_g11: ") + cudaGetErrorString(e));
     return true;
 }
-#else
-bool attn_prompt_g11(const AttnPrompt&, int, void*, size_t, void*) { return false; }
-#endif
 
 }  // namespace basalt::models::museglimmer
 

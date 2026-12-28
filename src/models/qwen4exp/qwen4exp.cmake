@@ -138,24 +138,15 @@ add_library(model_qwen4exp_kernels STATIC
 # src is added to its includes for the shared fp4_cvt.cuh.
 add_library(model_qwen4exp_prompt_attn STATIC src/models/qwen4exp/kernels/qsa_prompt_attn.cu
             src/models/qwen4exp/kernels/qsa_dec_attn.cu)
-if(BASALT_BACKEND STREQUAL "CUDA")
-  set_target_properties(model_qwen4exp_prompt_attn PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
-endif()
 target_include_directories(model_qwen4exp_prompt_attn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(model_qwen4exp_prompt_attn PUBLIC kernels kernels_cpu)
 # the peer window kernel on the tensor-core experts: the a-variant architecture, its E2M1 codes convert with cvt.rn.f16x2.e2m1x2
 add_library(model_qwen4exp_peer_tiles STATIC src/models/qwen4exp/kernels/dec_moe_peer_t_m0.cu
             src/models/qwen4exp/kernels/dec_moe_peer_t_m1.cu)
-if(BASALT_BACKEND STREQUAL "CUDA")
-  set_target_properties(model_qwen4exp_peer_tiles PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
-endif()
 target_include_directories(model_qwen4exp_peer_tiles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(model_qwen4exp_peer_tiles PUBLIC kernels kernels_cpu)
 # the 2048-wide hyper-connection read as NInfer's FP8 mix chain (FP8 block-scaled mma: the a-variant)
 add_library(model_qwen4exp_hc_fp8_mix STATIC src/models/qwen4exp/kernels/hc_fp8_mix.cu)
-if(BASALT_BACKEND STREQUAL "CUDA")
-  set_target_properties(model_qwen4exp_hc_fp8_mix PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
-endif()
 target_include_directories(model_qwen4exp_hc_fp8_mix PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(model_qwen4exp_hc_fp8_mix PUBLIC fp8_tma $<LINK_ONLY:kernels>)   # native_quantize_q8_1 (not its compile flags)
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu model_qwen4exp_hc_fp8_mix prefill_i8
@@ -245,11 +236,5 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
-if(BASALT_BACKEND STREQUAL "HIP")
-  set_source_files_properties(src/models/qwen4exp/decode/verify/cpu_warm.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-endif()
-if(BASALT_BACKEND STREQUAL "HIP")
-  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 ${_gpu_blas_target} ${_gpu_runtime_target})
-else()
-  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
-endif()
+set_source_files_properties(src/models/qwen4exp/decode/verify/cpu_warm.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 ${_gpu_blas_target} ${_gpu_runtime_target})

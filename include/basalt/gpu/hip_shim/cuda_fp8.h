@@ -9,7 +9,6 @@
 #pragma clang diagnostic pop
 #endif
 
-#if defined(BASALT_BACKEND_HIP)
 #ifndef __NV_SATFINITE
 #define __NV_SATFINITE __HIP_SATFINITE
 #endif
@@ -46,6 +45,5 @@ inline __half2_raw __nv_cvt_fp8x2_to_halfraw2(
     __nv_fp8x2_storage_t x, __hip_fp8_interpretation_t interp) {
     return __hip_cvt_fp8x2_to_halfraw2(x, interp);
 }
-#endif
 #endif
 

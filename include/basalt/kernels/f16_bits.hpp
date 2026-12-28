@@ -21,7 +21,7 @@
 #include <cstdint>
 #include <cstring>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 #define F16_HD __host__ __device__
 #else
 #define F16_HD

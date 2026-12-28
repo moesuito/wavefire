@@ -252,7 +252,6 @@ void Verifier::collect_profile() {
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
     // the derived columns read stamps the hc-read kernels write themselves or the next layer's first; a slot no kernel
     // stamped is 0, so a missing or out-of-order stamp contributes nothing instead of an unsigned wrap
-#if defined(BASALT_BACKEND_HIP)
     static double hip_ns_per_tick = 0.0;
     if (hip_ns_per_tick == 0.0) {
         int khz = 0;
@@ -262,9 +261,6 @@ void Verifier::collect_profile() {
             hip_ns_per_tick = 10.0;
     }
     const double tick_ns = hip_ns_per_tick;
-#else
-    const double tick_ns = 1.0;
-#endif
     const auto gap = [tick_ns](unsigned long long to, unsigned long long from) {
         return (from != 0 && to != 0 && to >= from) ? (double) (to - from) * tick_ns : 0.0;
     };

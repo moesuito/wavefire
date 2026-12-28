@@ -4,9 +4,7 @@
 #pragma once
 
 #include "basalt/kernels/pdl.hpp"
-#if defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/hip_mma.cuh"
-#endif
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -66,24 +64,12 @@ __device__ __forceinline__ uint32_t pair_bits_rot3(uint32_t cw, uint32_t mult, u
 }
 
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-#if defined(BASALT_BACKEND_HIP)
     basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-#else
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
-                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-#endif
 }
 
 // 2x GeForce sm_120 rate FP16-accumulate MMA (used for per-128-K-block partial sums folded into FP32 outer accum).
 __device__ __forceinline__ void mma16816_f16(uint32_t (&d)[2], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-#if defined(BASALT_BACKEND_HIP)
     basalt::gpu::mma_m16n8k16_f16_f16(d[0], d[1], a[0], a[1], a[2], a[3], b0, b1);
-#else
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
-                 : "+r"(d[0]), "+r"(d[1])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-#endif
 }
 
 // Fold one FP16 pair-accumulated 16x8 block into FP32 outer accumulators with identical rounding order in every
@@ -106,25 +92,14 @@ __device__ __forceinline__ void fold_f16_block(float (&rh0)[4], float (&rh1)[4],
 }
 
 __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
-#if defined(BASALT_BACKEND_HIP)
     basalt::gpu::cp_sync_16(smem_ptr, glob_ptr);
-#else
-    const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(smem_addr), "l"(glob_ptr));
-#endif
 }
 
 __device__ __forceinline__ void cp_async_commit() {
-#if !defined(BASALT_BACKEND_HIP)
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
-#endif
 }
 
 template<int N_WAIT>
 __device__ __forceinline__ void cp_async_wait() {
-#if !defined(BASALT_BACKEND_HIP)
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
-#endif
 }
 
 // Compile-time PAIR1 bit-window extractor for hot rates (n = 40, 48, 56, 64).
@@ -273,11 +248,7 @@ __device__ __forceinline__ void split128_hi(float v, float* smax, __half* hi, fl
     const float s = live ? __uint_as_float((uint32_t) (127 + 6 - ex) << 23) : 0.f;
     const size_t kt = (size_t) blk * 8u + (size_t) (tx >> 4);
     const size_t p = (((size_t) m * (size_t) (n >> 4) + kt) * (size_t) T + (size_t) t) * 16u +
-#if defined(BASALT_HIP_GFX12)
                      (size_t) (tx & 15u);
-#else
-                     (size_t) frag_pos((int) (tx & 15u));
-#endif
     hi[p] = __float2half_rn(v * s);
     if (tx == 0) {
         inv[((size_t) m * (size_t) (n / kHad) + (size_t) blk) * (size_t) T + (size_t) t] =

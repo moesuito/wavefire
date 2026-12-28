@@ -16,12 +16,7 @@
 #include "basalt/core/diag.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
@@ -66,7 +61,6 @@ __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
 }
 __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_t* table) {
     const uint32_t* table32 = (const uint32_t*) table;
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
     const uint32_t u = (uint32_t) q4;
     const uint32_t t0 = table32[0], t1 = table32[1], t2 = table32[2], t3 = table32[3];
     const uint32_t lo_sel = u & 0x07070707u;
@@ -79,18 +73,6 @@ __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_
     const uint32_t high1  = __builtin_amdgcn_perm(t3, t2, hi_sel);
     return make_int2((int) ((high0 & lo_m) | (low0 & ~lo_m)),
                      (int) ((high1 & hi_m) | (low1 & ~hi_m)));
-#else
-    uint32_t tmp[2];
-    const uint32_t low_high_selection_indices = (0x32103210 | ((q4 & 0x88888888) >> 1));
-#pragma unroll
-    for (uint32_t i = 0; i < 2; ++i) {
-        const uint32_t shift = 16 * i;
-        const uint32_t low = __byte_perm(table32[0], table32[1], q4 >> shift);
-        const uint32_t high = __byte_perm(table32[2], table32[3], q4 >> shift);
-        tmp[i] = __byte_perm(low, high, low_high_selection_indices >> shift);
-    }
-    return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
-#endif
 }
 #define ggml_cuda_dp4a(a, b, c) DP4A((a), (b), (c))
 
@@ -683,15 +665,8 @@ __device__ __forceinline__ float vec_dot_mxfp8_q8_1(const void* __restrict__ vbq
     for (int i = 0; i < 2; ++i) {
         const uint32_t q4 = *(const uint32_t*) (q + 4 * i);
         const int a4 = get_int_b4(y->qs, 2 * qtr + i);
-#if defined(BASALT_HIP_GFX11)
-        const uint32_t h0 = basalt::gpu::e4m3x2_to_f16x2_bits(q4 & 0xFFFFu);
-        const uint32_t h1 = basalt::gpu::e4m3x2_to_f16x2_bits(q4 >> 16);
-        const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&h0));
-        const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&h1));
-#else
         const float2 f0 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 & 0xFFFFu), __NV_E4M3));
         const float2 f1 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 >> 16), __NV_E4M3));
-#endif
         sumf = fmaf(f0.x, (float) (int8_t) (a4), sumf);
         sumf = fmaf(f0.y, (float) (int8_t) (a4 >> 8), sumf);
         sumf = fmaf(f1.x, (float) (int8_t) (a4 >> 16), sumf);
@@ -1475,22 +1450,10 @@ template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expe
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_nvfp4* b = (const block_nvfp4*) vbq + kbx;
         W r;
-#if defined(BASALT_HIP_GFX12)
         const uint2 q64 = *reinterpret_cast<const uint2*>(b->qs + 8 * iqs);
         r.v[0] = get_int_from_table_16((int) q64.x, kvalues_fp4);
         r.v[1] = get_int_from_table_16((int) q64.y, kvalues_fp4);
         r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#elif defined(BASALT_HIP_GFX11)
-        using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
-        const v2u32_a4 q64 = __builtin_nontemporal_load(reinterpret_cast<const v2u32_a4*>(b->qs + 8 * iqs));
-        r.v[0] = get_int_from_table_16((int) q64[0], kvalues_fp4);
-        r.v[1] = get_int_from_table_16((int) q64[1], kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(__builtin_nontemporal_load(&b->d[iqs]));
-#else
-#pragma unroll
-        for (int i = 0; i < 2; ++i) r.v[i] = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#endif
         return r;
     }
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
@@ -1513,20 +1476,6 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_mxfp8* b = (const block_mxfp8*) vbq + kbx;
         const uint8_t* q = b->qs + 8 * iqs;
-#if defined(BASALT_HIP_GFX11)
-        const uint32_t q0 = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(q + 0));
-        const uint32_t q1 = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(q + 4));
-        W r;
-        const uint32_t h0 = basalt::gpu::e4m3x2_to_f16x2_bits(q0 & 0xFFFFu);
-        const uint32_t h1 = basalt::gpu::e4m3x2_to_f16x2_bits(q0 >> 16);
-        const uint32_t h2 = basalt::gpu::e4m3x2_to_f16x2_bits(q1 & 0xFFFFu);
-        const uint32_t h3 = basalt::gpu::e4m3x2_to_f16x2_bits(q1 >> 16);
-        r.w[0] = __half22float2(*reinterpret_cast<const __half2*>(&h0));
-        r.w[1] = __half22float2(*reinterpret_cast<const __half2*>(&h1));
-        r.w[2] = __half22float2(*reinterpret_cast<const __half2*>(&h2));
-        r.w[3] = __half22float2(*reinterpret_cast<const __half2*>(&h3));
-        r.d = ue8m0_scale_dev(__builtin_nontemporal_load(&b->d[iqs >> 2]));
-#else
         const uint32_t q0 = *(const uint32_t*) (q + 0);
         const uint32_t q1 = *(const uint32_t*) (q + 4);
         W r;
@@ -1535,7 +1484,6 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
         r.w[2] = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q1 & 0xFFFFu), __NV_E4M3));
         r.w[3] = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q1 >> 16), __NV_E4M3));
         r.d = ue8m0_scale_dev(b->d[iqs >> 2]);
-#endif
         return r;
     }
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
@@ -1580,7 +1528,6 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
         for (int c = 0; c < NC; ++c)
             if (EXACT_N || c < n) s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
     };
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
     if constexpr (TY == 40 && KC == 128) {
         using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
         const int iqs = lane & 3;
@@ -1608,7 +1555,6 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
                 if (EXACT_N || c < n) s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
         }
     } else
-#endif
     if constexpr (KC > 0) {
 #pragma unroll
         for (int k = lane; k < KC; k += 32) call(k);
@@ -2055,8 +2001,6 @@ size_t gu_mma_smem(int64_t n_embd) {
            (size_t) kGmCols * (size_t) (9 * (n_embd / 32) + 4) * sizeof(uint32_t);
 }
 
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
-#if defined(__HIPCC__)
 __device__ __forceinline__ void gm_cp4(void* dst, const void* src) { basalt::gpu::cp_sync_4(dst, src); }
 __device__ __forceinline__ void gm_commit() {}
 template<int N> __device__ __forceinline__ void gm_wait() {}
@@ -2064,22 +2008,6 @@ __device__ __forceinline__ void gm_mma(int (&d)[4], const uint32_t (&a)[4], uint
     d[0] = d[1] = d[2] = d[3] = 0;
     basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
-#else
-__device__ __forceinline__ void gm_cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src)
-                 : "memory");
-}
-__device__ __forceinline__ void gm_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
-template<int N> __device__ __forceinline__ void gm_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
-}
-// d = A (16 x 32 s8, row) * B (32 x 8 s8, col), C = 0: the exact int32 dots
-__device__ __forceinline__ void gm_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
-}
-#endif
 // the 4 sign bits of grid word w (0..7) of a sub-block: group w / 2's 7 bits with their parity as bit 7
 // (unpack_ksigns), bits 4 (w & 1) .. 4 (w & 1) + 3
 __device__ __forceinline__ uint32_t gm_sign_nib(uint32_t aux, int w) {
@@ -2141,7 +2069,6 @@ __device__ __forceinline__ void gm_chunk(float (&acc)[2][4][4], const uint8_t* r
         }
     }
 }
-#endif
 
 __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                const int32_t* __restrict__ grp_start,
@@ -2149,7 +2076,6 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
                                                                const int32_t* __restrict__ ent_tok,
                                                                const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                float* __restrict__ gate, float* __restrict__ up) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     extern __shared__ __align__(16) uint8_t s_gm[];
@@ -2245,9 +2171,6 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
             __syncthreads();   // the ring and the entries are free for the next pass
         }
     }
-#elif defined(__CUDA_ARCH__)
-    __trap();   // the host launches it only where device code for the tensor-core instructions was built
-#endif
 }
 
 // ---------------------------------------------------------------- IQ3_S mmvq columns on int8 tensor cores
@@ -2277,14 +2200,8 @@ static_assert(M3Cfg<1>::SLOT % 16 == 0 && M3Cfg<2>::SLOT % 16 == 0 && M3Cfg<1>::
 static_assert(kGmCols * M3Cfg<1>::R * 9 * 4 <= M3Cfg<1>::RING && kGmCols * M3Cfg<2>::R * 9 * 4 <= M3Cfg<2>::RING,
               "the partial sums reuse the ring");
 
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
 __device__ __forceinline__ void gm_cp16(void* dst, const void* src) {
-#if defined(__HIPCC__)
     basalt::gpu::cp_sync_16(dst, src);
-#else
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src) : "memory");
-#endif
 }
 // Row `bp` (an IQ3_S block in shared memory, 2-byte aligned), sub-block ib: the signed grid words t and 4 + t (values
 // 4t..4t+3 and 16+4t..16+4t+3, the A fragment's; sign bit v of the sub-block's 32 is value v's), the integer scale
@@ -2337,13 +2254,11 @@ __device__ __forceinline__ void m3_slot(float (&acc)[MT][4][4], const uint8_t* s
         }
     }
 }
-#endif
 
 template<int MT>
 __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __restrict__ W, size_t rb,
                                                                const block_q8_1* __restrict__ X, float* __restrict__ y,
                                                                int n_in, int n_out, int ncols) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     using C = M3Cfg<MT>;
     __shared__ __align__(16) uint8_t s_m3[C::SMEM];
     uint32_t* s_grid = (uint32_t*) (s_m3 + C::RING);
@@ -2438,9 +2353,6 @@ __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __
             y[(size_t) col * n_out + row0 + row] = d0 + d1;
         }
     }
-#elif defined(__CUDA_ARCH__)
-    __trap();   // the host launches it only where device code for the tensor-core instructions was built
-#endif
 }
 
 __global__ void swiglu_entries_kernel(const float* __restrict__ gate, const float* __restrict__ up, float* __restrict__ h,
@@ -2515,10 +2427,6 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
         const int rows = L.n_ff == 640 ? (kDown40<TD> ? 32 : TD == 42 ? 16 : 8) : 8;
         const int r0 = blockIdx.x * rows, nr = min(rows, (int) L.n_embd - r0);
         const uint8_t* p = (const uint8_t*) grp_ptr[blockIdx.y] + L.down_off + (size_t) r0 * L.d_row;
-#if !defined(__HIPCC__)
-        for (int o = threadIdx.x * 128; o < nr * (int) L.d_row; o += 256 * 128)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
-#endif
         pdl_wait();
         pdl_launch_dependents();   // the tail wait may start polling the tiers once every block is past its wait
     }
@@ -2710,36 +2618,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
     using F = Fmt<TY>;
     using S = Split<TY>;
     float a[4][NC];
-#if defined(BASALT_HIP_GFX11)
-    if constexpr (TY == 40 && KC == 32) {
-        using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
-        const int iqs = t & 3;
-        const int kbx0 = t >> 2;
-        const bool d_leader = (iqs == 0);
-        const int shfl_src = (threadIdx.x & 31) & ~3;
-        const block_nvfp4* base = (const block_nvfp4*) row;
-        v2u32_a4 q64[4];
-        uint32_t d_pack[4];
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const block_nvfp4* b = base + (kbx0 + 2 * i);
-            q64[i] = __builtin_nontemporal_load(reinterpret_cast<const v2u32_a4*>(b->qs + 8 * iqs));
-            d_pack[i] = d_leader ? __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(b->d)) : 0u;
-        }
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const uint32_t dp = __shfl_sync(0xffffffffu, d_pack[i], shfl_src);
-            typename S::W w;
-            w.v[0] = get_int_from_table_16((int) q64[i][0], kvalues_fp4);
-            w.v[1] = get_int_from_table_16((int) q64[i][1], kvalues_fp4);
-            w.d4 = nvfp4_scale_dev((uint8_t) ((dp >> (8 * iqs)) & 0xFFu));
-            const int kbx = kbx0 + 2 * i;
-#pragma unroll
-            for (int c = 0; c < NC; ++c)
-                a[i][c] = (EXACT_N || c < n) ? __fadd_rn(0.0f, S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs)) : 0.0f;
-        }
-    } else
-#endif
     {
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
@@ -2753,7 +2631,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
                 if (EXACT_N || c < n) a[i][c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
         };
         if constexpr (KC > 0) {
-#if defined(BASALT_HIP_GFX12) || defined(BASALT_HIP_GFX11)
             if constexpr (NC > 2) {
 #pragma unroll 1
                 for (int k = t + 8 * i; k < KC; k += 32) call(k);
@@ -2761,10 +2638,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
 #pragma unroll
                 for (int k = t + 8 * i; k < KC; k += 32) call(k);
             }
-#else
-#pragma unroll
-            for (int k = t + 8 * i; k < KC; k += 32) call(k);
-#endif
         } else {
             for (int k = t + 8 * i; k < K; k += 32) call(k);
         }
@@ -2800,10 +2673,6 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
     if constexpr (DEP) {
         const int r0 = blockIdx.x * kDownSub8Rows, nr = min(kDownSub8Rows, (int) L.n_embd - r0);
         const uint8_t* p = (const uint8_t*) grp_ptr[blockIdx.y] + L.down_off + (size_t) r0 * L.d_row;
-#if !defined(__HIPCC__)
-        for (int o = threadIdx.x * 128; o < nr * (int) L.d_row; o += 256 * 128)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
-#endif
         pdl_wait();
         pdl_launch_dependents();
     }

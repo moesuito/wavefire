@@ -14,7 +14,6 @@ namespace basalt::prefill {
 
 namespace {
 bool prefill_is_gfx12() {
-#if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
     static int cached = -1;
     if (cached < 0) {
         int dev = 0;
@@ -26,13 +25,9 @@ bool prefill_is_gfx12() {
             cached = 0;
     }
     return cached == 1;
-#else
-    return false;
-#endif
 }
 
 bool prefill_is_gfx11() {
-#if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
     static int cached = -1;
     if (cached < 0) {
         int dev = 0;
@@ -44,9 +39,6 @@ bool prefill_is_gfx11() {
             cached = 0;
     }
     return cached == 1;
-#else
-    return false;
-#endif
 }
 }  // namespace
 using namespace detail;

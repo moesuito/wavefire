@@ -109,7 +109,6 @@ __device__ __forceinline__ void commit_layers_body(const GdnCommitLayers& a, int
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = per_layer * a.n_layers;
     const int step = gridDim.x;
     const bool states = a.conv_only == 0;
-#if defined(__HIPCC__)
     // Avoid double-buffered CommitPre<MAXT> cur, nxt (772 B private scratch spill on RDNA); keep s[32] in VGPRs
     // and stream k/v/g/b per token directly from L1/L2.
     __shared__ float sk[S];
@@ -159,27 +158,6 @@ __device__ __forceinline__ void commit_layers_body(const GdnCommitLayers& a, int
                               (j - per_state) * 32 * RG + tid);
         }
     }
-#else
-    CommitPre<MAXT> cur, nxt;
-    bool cur_state = states && (int) blockIdx.x < total && (int) blockIdx.x % per_layer < per_state;
-    if (cur_state) commit_pre_load(a, per_layer, n, blockIdx.x, cur);
-    for (int i = blockIdx.x; i < total; i += step) {
-        const int in = i + step;
-        const bool next_state = states && in < total && in % per_layer < per_state;
-        if (!states && i % per_layer < per_state) continue;   // the state was written by its window
-        if (next_state) commit_pre_load(a, per_layer, n, in, nxt);
-        if (cur_state) {
-            commit_pre_run(a, per_layer, n, i, cur);
-        } else {
-            const int l = i / per_layer, j = i - l * per_layer;
-            gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
-                              a.qkv + (size_t) l * a.h_stride, a.C, n,
-                              (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
-        }
-        cur_state = next_state;
-        if (next_state) cur = nxt;
-    }
-#endif
 }
 
 }  // namespace basalt::kernels::gdn_dev

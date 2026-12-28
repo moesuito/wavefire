@@ -16,21 +16,12 @@
 #include "basalt/kernels/q8_1_finite.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cooperative_groups.h>
-#include <cuda_fp16.h>
-#include <cuda_bf16.h>
-#endif
 
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-namespace cg = cooperative_groups;
-#endif
 
 namespace basalt::kernels {
 namespace {
@@ -45,13 +36,7 @@ struct Q81 {
 };
 
 __device__ __forceinline__ float div_approx_ftz(float a, float b) {
-#if defined(__HIPCC__)
     return a / b;
-#else
-    float r;
-    asm("div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
-    return r;
-#endif
 }
 
 // q8_1_quant with native_mmvq.cu's division
@@ -92,13 +77,7 @@ __device__ __forceinline__ float conv_silu_tree(const float (&hist)[3], const fl
 // per-phase %globaltimer of each block's thread 0 (a bench hook; null in the engine)
 __device__ __forceinline__ void stamp(const DecRecArgs& a, int i) {
     if (a.stamps == nullptr || threadIdx.x != 0) return;
-#if defined(__HIPCC__)
     a.stamps[blockIdx.x * 10 + i] = (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    a.stamps[blockIdx.x * 10 + i] = t;
-#endif
 }
 
 // the rows a kernel of MAXT rows keeps in shared memory: 8 up to 8 rows (one layout for every narrow window), else MAXT
@@ -142,11 +121,7 @@ __device__ __forceinline__ void ab_pair(const DecRecArgs& a, const uint4 (&w_sm)
                                         float sa, float& alpha, float& beta) {
     const float4* xt = reinterpret_cast<const float4*>(a.x + (size_t) t * a.n_embd);
     float u = 0.0f, v = 0.0f;
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
     for (int q = 0; q < NJ; ++q) {
         const int j = lane + 32 * q;
         const float4 xa = xt[2 * j], xb = xt[2 * j + 1];
@@ -219,23 +194,13 @@ __device__ __forceinline__ float sq32(float v) {
 // The block's barrier.  SUB: only threads [0, S) of a larger block run the head (named barrier 1).
 template<bool SUB>
 __device__ __forceinline__ void rec_sync() {
-#if defined(__HIPCC__)
     __syncthreads();
-#else
-    if (SUB) asm volatile("bar.sync 1, %0;" ::"n"(S) : "memory");
-    else __syncthreads();
-#endif
 }
 
 // Below sm_90 (a peer-tier build for an older card) or on HIP the cluster machinery does not exist: only the SPLIT
 // instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define DM_REC_NO_CLUSTERS 1
 using DmRecClusterPtr = void*;
-#else
-#define DM_REC_NO_CLUSTERS 0
-using DmRecClusterPtr = cg::cluster_group*;
-#endif
 
 // One block of a head's cluster.  `head` = the launch's value head (head_map), `rank` = its column group.  SPLIT: no cluster and no z; the
 // head's raw output goes to a.o for dec_gdn_rec_norm.
@@ -258,9 +223,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     const int cq = qh * S + tid, ck = qk + qh * S + tid, cv = 2 * qk + gh * S + col;
     const int lcq = hm.lq * S + tid, lck = hm.nkl * S + hm.lq * S + tid, lcv = 2 * hm.nkl * S + head * S + col;
     float wq[4], wk[4], wv[4], hq[3], hk[3], hv[3];
-#if defined(__HIPCC__)
     if constexpr (!SPLIT)
-#endif
     {
 #pragma unroll
         for (int r = 0; r < RPG; ++r) s[r] = base[r * row_stride];
@@ -272,16 +235,8 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     for (int i = tid; i < 2 * 32 * NJ; i += S) {   // the alpha/beta rows into shared memory
         const int r = i / (32 * NJ), k = i % (32 * NJ);
         const uint4* src = reinterpret_cast<const uint4*>((r ? a.w_beta : a.w_alpha) + (size_t) gh * a.n_embd) + k;
-#if defined(__HIPCC__)
         basalt::gpu::cp_sync_16(&sm.wab[r][k], src);
-#else
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((uint32_t) __cvta_generic_to_shared(&sm.wab[r][k])),
-                     "l"(src) : "memory");
-#endif
     }
-#if !defined(__HIPCC__)
-    asm volatile("cp.async.commit_group;" ::: "memory");
-#endif
     [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below sm_90 does not compile
     stamp(a, 1);
     if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights (a no-op below sm_90)
@@ -289,9 +244,6 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     // predecessor passed its own wait on the hc read), so they are computed while the projections still run
     {
         const float dt = a.dt[gh], sa = a.ssm_a[gh];
-#if !defined(__HIPCC__)
-        asm volatile("cp.async.wait_all;" ::: "memory");
-#endif
         rec_sync<SUB>();
         if constexpr (SPLIT) {   // a token per warp
             for (int t = rg; t < T; t += RG) {
@@ -362,7 +314,6 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
             float sum = v0 * w[0] + v1 * w[1] + v2 * w[2] + xs[t * stride] * w[3];
             return sum / (1.0f + __expf(-sum));
         };
-#if defined(__HIPCC__)
         {
             float wq_l[4], wk_l[4], hq_l[3], hk_l[3];
 #pragma unroll
@@ -394,25 +345,6 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
                 a.h[(size_t) t * C + cv] = yvt;
             }
         }
-#else
-        for (int t = T - 1; t >= 0; --t) {
-            const float yqt = conv_sm(hq, wq, &sm.qn[0][tid], S, t);
-            const float ykt = conv_sm(hk, wk, &sm.kn[0][tid], S, t);
-            sm.qn[t][tid] = yqt;
-            sm.kn[t][tid] = ykt;
-            float sq = yqt * yqt, sk = ykt * ykt;
-            for (int o = 16; o > 0; o >>= 1) {
-                sq += __shfl_xor_sync(0xffffffffu, sq, o);
-                sk += __shfl_xor_sync(0xffffffffu, sk, o);
-            }
-            if (lane == 0) { sm.part[0][t][rg] = sq; sm.part[1][t][rg] = sk; }
-            if (rg == 1) {
-                const float yvt = conv_sm(hv, wv, &sm.v[0][lane], 32, t);
-                sm.v[t][lane] = yvt;
-                a.h[(size_t) t * C + cv] = yvt;
-            }
-        }
-#endif
         rec_sync<SUB>();
         const bool write_qk = rank == 0 && head < hm.nkl;
         for (int t = 0; t < T; ++t) {
@@ -492,12 +424,10 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     rec_sync<SUB>();
     stamp(a, 5);
 
-#if defined(__HIPCC__)
     if constexpr (SPLIT) {
 #pragma unroll
         for (int r = 0; r < RPG; ++r) s[r] = base[r * row_stride];
     }
-#endif
     // ---- the recurrence: gdn_step_norm_multi_kernel's sums (or exact factorized tree recurrence)
     [[maybe_unused]] float wsum_t = 0.0f;   // lane t of warp 0: this rank's sum of squares of token t
     if (is_tree) {
@@ -726,17 +656,9 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
 
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
-#if defined(__HIPCC__)
     basalt::gpu::cp_sync_4(dst, src);
-#else
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
-#endif
 }
 __device__ __forceinline__ void cp_async_wait() {
-#if !defined(__HIPCC__)
-    asm volatile("cp.async.commit_group;" ::: "memory");
-    asm volatile("cp.async.wait_all;" ::: "memory");
-#endif
 }
 
 // dec_gdn_rec_seg_split's first kernel: every segment's conv1d + SiLU, once per channel, with the q/k L2 norm and
@@ -848,11 +770,7 @@ struct SegRecSmem {
     float g[MAXT], b[MAXT], gt[MAXT];
 };
 template<int MAXT>
-#if defined(__HIPCC__)
 __global__ void __launch_bounds__(S, 2) rec_split_seg_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
-#else
-__global__ void __launch_bounds__(S, 4) rec_split_seg_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
-#endif
                                                              const SegDst* dst, size_t off_c, size_t off_hv,
                                                              const float* gates, int n_tok) {
     const SegRow r = rows[blockIdx.y];

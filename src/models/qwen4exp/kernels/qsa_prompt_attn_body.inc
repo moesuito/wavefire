@@ -14,27 +14,15 @@ constexpr int QS = HD + 8;        // q row stride in halves (bank-conflict-free 
 
 // m16n8k16 with f16 inputs and FP32 accumulation.
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, const uint32_t* b) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     basalt::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[0], b[1]);
-#else
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
-                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
-#endif
 }
 
 __device__ __forceinline__ void mma161616(float* c0, float* c1, const uint32_t* a,
                                           const uint32_t* b0, const uint32_t* b1) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     basalt::gpu::mma_m16n16k16_f32_f16(c0[0], c0[1], c0[2], c0[3],
                                        c1[0], c1[1], c1[2], c1[3],
                                        a[0], a[1], a[2], a[3],
                                        b0[0], b0[1], b1[0], b1[1]);
-#else
-    mma16816(c0, a, b0);
-    mma16816(c1, a, b1);
-#endif
 }
 
 // Two int8 codes (low byte first) as an exact half2: 1024 + (c + 128) built in the mantissa, minus 1152.
@@ -354,11 +342,7 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
         for (int nt = 0; nt < CH / 32; ++nt) {
             const int cb = (warp + 4 * nt) * 8;
             float sc[4] = {0.f, 0.f, 0.f, 0.f};
-#if defined(BASALT_HIP_GFX103)
-#pragma unroll 1
-#else
 #pragma unroll
-#endif
             for (int g = 0; g < NG; ++g) {
                 float tg[4] = {0.f, 0.f, 0.f, 0.f};
 #pragma unroll
@@ -545,10 +529,6 @@ struct Smem3 {
     float qmax[NWARP];
     float mw[NWARP][16];
     float lw[NWARP][16];
-#if defined(BASALT_HIP_GFX103)
-    static constexpr int O_LDS_B = KIND == KV3_NVFP4 ? 8 : (KIND == KV3_INT8 ? 4 : 0);
-    alignas(16) float o_lds[O_LDS_B > 0 ? O_LDS_B : 1][2][4][THREADS];
-#endif
     // the merge's rows overlay the stages, a slice of the dims at a time. NVFP4's slot is only its raw tile plus
     // the scales, so it takes four passes to fit the rows under it.
     static constexpr int PASSES = KIND == KV3_FP16 ? 1 : KIND == KV3_NVFP4 ? 4 : 2;
@@ -568,7 +548,6 @@ static_assert(2 * 12 * (HD / Smem3<KV3_NVFP4>::PASSES) * 4 <= (int) sizeof(Smem3
 __device__ __forceinline__ int swz16(int row, int row_bytes, int chunk) {
     return row * row_bytes + ((chunk ^ (row & 7)) << 4);
 }
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 __device__ __forceinline__ const void* smem_addr(const void* p) { return p; }
 __device__ __forceinline__ void ldsm_x4(uint32_t* r, const void* a) {
     basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], a);
@@ -592,50 +571,8 @@ __device__ __forceinline__ void cp_async_zfill(void* smem, const void* gmem, boo
 __device__ __forceinline__ void cp_async_commit() {}
 __device__ __forceinline__ void cp_async_wait1() {}
 __device__ __forceinline__ void cp_async_wait0() {}
-#else
-__device__ __forceinline__ unsigned smem_addr(const void* p) {
-    return (unsigned) __cvta_generic_to_shared(p);
-}
-__device__ __forceinline__ void ldsm_x4(uint32_t* r, unsigned a) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"(a));
-}
-__device__ __forceinline__ void ldsm_x2(uint32_t* r, unsigned a) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r[0]), "=r"(r[1]) : "r"(a));
-}
-__device__ __forceinline__ void ldsm_x4_t(uint32_t* r, unsigned a) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"(a));
-}
-template <int BYTES>
-__device__ __forceinline__ void cp_async_zfill(void* smem, const void* gmem, bool valid) {
-    const unsigned sa = smem_addr(smem);
-    if constexpr (BYTES == 16) {
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 16 : 0));
-    } else {
-        asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 8 : 0));
-    }
-}
-__device__ __forceinline__ void cp_async_commit() {
-    asm volatile("cp.async.commit_group;\n" ::);
-}
-__device__ __forceinline__ void cp_async_wait1() {
-    asm volatile("cp.async.wait_group 1;\n" ::);
-}
-__device__ __forceinline__ void cp_async_wait0() {
-    asm volatile("cp.async.wait_group 0;\n" ::);
-}
-#endif
 __device__ __forceinline__ float ex2(float x) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return exp2f(x);
-#else
-    float y;
-    asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-#endif
 }
 
 // MMA k position {2t, 2t+1 | 2t+8, 2t+9} of a 16-wide step takes dims {4t..4t+3} of a code row (what one
@@ -721,12 +658,8 @@ __device__ __forceinline__ uint16_t gate_out(float x, float y) {
 // rotations itself - q's in its prologue, the output's right before the gate - so the gated entry takes NVFP4 too;
 // GATE is true for the fp16, int8 and NVFP4 kinds.
 template <int KIND, bool GATE>
-#if defined(__HIPCC__)
 // RDNA3/4: minBlocks=2 forced 576B/243 VGPR spills on prompt_attn_warp_kernel.
 __global__ void __launch_bounds__(THREADS, 1) prompt_attn_warp_kernel(const float* __restrict__ q, QsaAttnPools p,
-#else
-__global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const float* __restrict__ q, QsaAttnPools p,
-#endif
                                                                    const int32_t* __restrict__ ids,
                                                                    const int32_t* __restrict__ steps, int n_kv_heads,
                                                                    int page_size, float scale_log2,
@@ -753,31 +686,13 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
     // kernel. The same fwht256_regs and the same order, so the same bits.
     constexpr bool ROT = KIND == KV3_NVFP4 && GATE;
     constexpr int NQ = (G + NWARP - 1) / NWARP;   // this warp's q rows
-#if defined(BASALT_HIP_GFX103)
-    float* const qr_smem = reinterpret_cast<float*>(&S.stage[0][0][0]);
-#else
     float qr[ROT ? NQ : 1][8];
-#endif
     // q: power-of-two prescale over all 12 heads (keeps the FP16 products in range), then FP16 rows in k-step order;
     // rows 12..15 are zero. The max reads q in float4s (it is 16-byte aligned and G * HD is a multiple of 4, and the
     // max is order-independent, so the value is the same as the 4-byte loop's); ROT takes it over its rotated
     // registers, the values it stages.
     float qm = 0.0f;
     if constexpr (ROT) {
-#if defined(BASALT_HIP_GFX103)
-        for (int j = 0; j < NQ; ++j) {
-            const int r = warp + NWARP * j;   // rows G..15 are never staged from qr (they are zero)
-            float qr_row[8];
-#pragma unroll
-            for (int k = 0; k < HD / 32; ++k) qr_row[k] = r < G ? q[(size_t) r * HD + 32 * k + lane] : 0.0f;
-            fwht256_regs(qr_row, lane, 1.0f / 16.0f);
-#pragma unroll
-            for (int k = 0; k < HD / 32; ++k) {
-                qm = fmaxf(qm, fabsf(qr_row[k]));
-                if (r < G) qr_smem[(size_t) r * HD + 32 * k + lane] = qr_row[k];
-            }
-        }
-#else
 #pragma unroll
         for (int j = 0; j < NQ; ++j) {
             const int r = warp + NWARP * j;   // rows G..15 are never staged from qr (they are zero)
@@ -787,7 +702,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
 #pragma unroll
             for (int k = 0; k < HD / 32; ++k) qm = fmaxf(qm, fabsf(qr[j][k]));
         }
-#endif
     } else {
         const float4* const qv = reinterpret_cast<const float4*>(q);
 #pragma unroll
@@ -806,17 +720,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
     const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
     if constexpr (ROT) {   // the rotated rows from the registers; d = lane + 32 * k is the element qr[j][k] holds.
                            // Two loops so the pad rows G..15 never index past qr.
-#if defined(BASALT_HIP_GFX103)
-        for (int j = 0; j < NQ; ++j) {
-            const int r = warp + NWARP * j;
-#pragma unroll
-            for (int k = 0; k < HD / 32; ++k) {
-                const int d = lane + 32 * k, e = q_position(d);
-                const float v = r < G ? qr_smem[(size_t) r * HD + d] * qup : 0.0f;
-                *reinterpret_cast<__half*>(S.q + swz16(r, QROW, e >> 3) + 2 * (e & 7)) = __float2half_rn(v);
-            }
-        }
-#else
 #pragma unroll
         for (int j = 0; j < NQ; ++j) {
             const int r = warp + NWARP * j;
@@ -827,7 +730,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
                 *reinterpret_cast<__half*>(S.q + swz16(r, QROW, e >> 3) + 2 * (e & 7)) = __float2half_rn(v);
             }
         }
-#endif
 #pragma unroll
         for (int j = NQ; j < 16 / NWARP; ++j) {   // the pad rows: zeros
             const int r = warp + NWARP * j;
@@ -932,29 +834,11 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
         __syncwarp();
     };
 
-#if defined(BASALT_HIP_GFX103)
-    constexpr int REG_B = 16 - Smem3<KIND>::O_LDS_B;
-    float o[REG_B][2][4];
-#pragma unroll
-    for (int b = 0; b < REG_B; ++b)
-#pragma unroll
-        for (int h = 0; h < 2; ++h) o[b][h][0] = o[b][h][1] = o[b][h][2] = o[b][h][3] = 0.0f;
-#pragma unroll 1
-    for (int b = REG_B; b < 16; ++b)
-#pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            S.o_lds[b - REG_B][h][0][t] = 0.0f;
-            S.o_lds[b - REG_B][h][1][t] = 0.0f;
-            S.o_lds[b - REG_B][h][2][t] = 0.0f;
-            S.o_lds[b - REG_B][h][3][t] = 0.0f;
-        }
-#else
     float o[16][2][4];
 #pragma unroll
     for (int b = 0; b < 16; ++b)
 #pragma unroll
         for (int h = 0; h < 2; ++h) o[b][h][0] = o[b][h][1] = o[b][h][2] = o[b][h][3] = 0.0f;
-#endif
     float m0 = -INFINITY, m1 = -INFINITY, l0 = 0.0f, l1 = 0.0f;
 
     const int my_tiles = warp < n_tiles ? (n_tiles - warp + NWARP - 1) / NWARP : 0;
@@ -1021,11 +905,7 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
         for (int nt = 0; nt < 2; ++nt) score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0f;
         if constexpr (KIND == KV3_FP16) {   // K rows as stored: the B fragments of both 8-cell halves from one ldmatrix
             const int k_row = (lane & 7) + ((lane >> 4) << 3), k_half = (lane >> 3) & 1;
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12) || defined(BASALT_HIP_GFX103)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
             for (int kb = 0; kb < HD / 16; ++kb) {
                 uint32_t a[4], b[4];
                 ldsm_x4(a, smem_addr(S.q + swz16(a_row, QROW, 2 * kb + (a_mat >> 1))));
@@ -1033,11 +913,7 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
                 mma161616(score[0], score[1], a, b, b + 2);
             }
         } else if constexpr (KIND == KV3_INT8) {
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12) || defined(BASALT_HIP_GFX103)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
         for (int g = 0; g < 4; ++g) {
             float acc[2][4];
 #pragma unroll
@@ -1077,11 +953,7 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
             float score_odd[2][4];
 #pragma unroll
             for (int nt = 0; nt < 2; ++nt) score_odd[nt][0] = score_odd[nt][1] = score_odd[nt][2] = score_odd[nt][3] = 0.0f;
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12) || defined(BASALT_HIP_GFX103)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
             for (int b = 0; b < 8; ++b) {
                 const unsigned char* const rb = k_s + NV4_RAW_OFF + 18 * b + 2 + k_off;
                 const unsigned char* const r0 = rb + NV4_ROWB * k_row;
@@ -1144,26 +1016,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
         l0 = fmaf(l0, al0, bl0);
         l1 = fmaf(l1, al1, bl1);
         if (!__all_sync(0xffffffffu, al0 == 1.0f && al1 == 1.0f)) {
-#if defined(BASALT_HIP_GFX103)
-#pragma unroll
-            for (int b = 0; b < REG_B; ++b)
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    o[b][h][0] *= al0;
-                    o[b][h][1] *= al0;
-                    o[b][h][2] *= al1;
-                    o[b][h][3] *= al1;
-                }
-#pragma unroll 1
-            for (int b = REG_B; b < 16; ++b)
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    S.o_lds[b - REG_B][h][0][t] *= al0;
-                    S.o_lds[b - REG_B][h][1][t] *= al0;
-                    S.o_lds[b - REG_B][h][2][t] *= al1;
-                    S.o_lds[b - REG_B][h][3][t] *= al1;
-                }
-#else
 #pragma unroll
             for (int b = 0; b < 16; ++b)
 #pragma unroll
@@ -1173,7 +1025,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
                     o[b][h][2] *= al1;
                     o[b][h][3] *= al1;
                 }
-#endif
         }
 
         if constexpr (KIND == KV3_FP16) {   // p.v: p in FP16, V as stored (transposed ldmatrix gives the B fragments of two 8-dim blocks)
@@ -1259,39 +1110,12 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
                         decode_v_pair(r[2 * h + 1], s89, e1, o1);
                     }
                     const uint32_t be[2] = {e0, e1}, bo[2] = {o0, o1};
-#if defined(BASALT_HIP_GFX103)
-                    if constexpr (!TO_LDS) {
-                        mma161616(o[db + h][0], o[db + h][1], pa, be, bo);
-                    } else {
-                        float tmp0[4], tmp1[4];
-                        const int lb = (db + h) - REG_B;
-#pragma unroll
-                        for (int k = 0; k < 4; ++k) {
-                            tmp0[k] = S.o_lds[lb][0][k][t];
-                            tmp1[k] = S.o_lds[lb][1][k][t];
-                        }
-                        mma161616(tmp0, tmp1, pa, be, bo);
-#pragma unroll
-                        for (int k = 0; k < 4; ++k) {
-                            S.o_lds[lb][0][k][t] = tmp0[k];
-                            S.o_lds[lb][1][k][t] = tmp1[k];
-                        }
-                    }
-#else
                     (void) TO_LDS;
                     mma161616(o[db + h][0], o[db + h][1], pa, be, bo);
-#endif
                 }
             };
-#if defined(BASALT_HIP_GFX103)
-#pragma unroll
-            for (int db = 0; db < REG_B; db += 2) run_db(db, std::false_type{});
-#pragma unroll 1
-            for (int db = REG_B; db < 16; db += 2) run_db(db, std::true_type{});
-#else
 #pragma unroll
             for (int db = 0; db < 16; db += 2) run_db(db, std::false_type{});
-#endif
         }
         }
         __syncwarp();   // V is consumed: the next tile's V streams in while its q.k runs
@@ -1344,37 +1168,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
         for (int b = pass * PB; b < (pass + 1) * PB; ++b) {
             float* r0 = mrg + ((size_t) warp * G + gid) * OSTRIDE - pass * PD;
             float* r1 = mrg + ((size_t) warp * G + gid + 8) * OSTRIDE - pass * PD;
-#if defined(BASALT_HIP_GFX103)
-            float ob[2][4];
-            if (b < REG_B) {
-#pragma unroll
-                for (int h = 0; h < 2; ++h)
-#pragma unroll
-                    for (int k = 0; k < 4; ++k) ob[h][k] = o[b][h][k];
-            } else {
-                const int lb = b - REG_B;
-#pragma unroll
-                for (int h = 0; h < 2; ++h)
-#pragma unroll
-                    for (int k = 0; k < 4; ++k) ob[h][k] = S.o_lds[lb][h][k][t];
-            }
-            if constexpr (KIND == KV3_FP16) {   // o[b][h] holds dims 16 b + 8 h + 2 lid, +1
-                const int d = 16 * b + 2 * lid;
-                *reinterpret_cast<float2*>(r0 + d) = make_float2(ob[0][0] * f0, ob[0][1] * f0);
-                *reinterpret_cast<float2*>(r0 + d + 8) = make_float2(ob[1][0] * f0, ob[1][1] * f0);
-                if (gid + 8 < G) {
-                    *reinterpret_cast<float2*>(r1 + d) = make_float2(ob[0][2] * f1, ob[0][3] * f1);
-                    *reinterpret_cast<float2*>(r1 + d + 8) = make_float2(ob[1][2] * f1, ob[1][3] * f1);
-                }
-            } else {   // dims 16 b + 4 lid .. + 3: the K code order interleaves the two halves
-                const int d = 16 * b + 4 * lid;
-                *reinterpret_cast<float4*>(r0 + d) =
-                    make_float4(ob[0][0] * f0, ob[1][0] * f0, ob[0][1] * f0, ob[1][1] * f0);
-                if (gid + 8 < G)
-                    *reinterpret_cast<float4*>(r1 + d) =
-                        make_float4(ob[0][2] * f1, ob[1][2] * f1, ob[0][3] * f1, ob[1][3] * f1);
-            }
-#else
             if constexpr (KIND == KV3_FP16) {   // o[b][h] holds dims 16 b + 8 h + 2 lid, +1
                 const int d = 16 * b + 2 * lid;
                 *reinterpret_cast<float2*>(r0 + d) = make_float2(o[b][0][0] * f0, o[b][0][1] * f0);
@@ -1391,7 +1184,6 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
                     *reinterpret_cast<float4*>(r1 + d) =
                         make_float4(o[b][0][2] * f1, o[b][1][2] * f1, o[b][0][3] * f1, o[b][1][3] * f1);
             }
-#endif
         }
         __syncthreads();
         for (int i = t; i < G * PD / 4; i += THREADS) {

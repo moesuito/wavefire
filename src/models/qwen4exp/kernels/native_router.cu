@@ -652,7 +652,6 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
-#if defined(BASALT_BACKEND_HIP)
 namespace {
 __device__ unsigned int g_hip_route_pair_done = 0u;
 
@@ -713,11 +712,7 @@ __global__ void hip_router_bf16_pair_plan_t1_kernel(const float* __restrict__ x,
             if (r0 + r < n_out) {
 #pragma unroll
                 for (int s = 0; s < 4; ++s) {
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
                     wv[r][s] = __builtin_nontemporal_load(&wr[r][t + s * 256]);
-#else
-                    wv[r][s] = wr[r][t + s * 256];
-#endif
                 }
             } else {
 #pragma unroll
@@ -741,11 +736,7 @@ __global__ void hip_router_bf16_pair_plan_t1_kernel(const float* __restrict__ x,
 #pragma unroll
             for (int r = 0; r < R; ++r) {
                 if (r0 + r >= n_out) break;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
                 const uint32_t weight = __builtin_nontemporal_load(&wr[r][pair]);
-#else
-                const uint32_t weight = wr[r][pair];
-#endif
                 acc[r] = __fmaf_rn(router_f32_from_bf16((uint16_t) weight), in.x, acc[r]);
                 acc[r] = __fmaf_rn(router_f32_from_bf16((uint16_t) (weight >> 16)), in.y, acc[r]);
             }
@@ -850,11 +841,7 @@ __global__ void hip_router_bf16_pair_plan_multi_kernel(const float* __restrict__
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             if (r0 + r >= n_out) break;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
             const uint32_t weight = __builtin_nontemporal_load(&wr[r][pair]);
-#else
-            const uint32_t weight = wr[r][pair];
-#endif
             acc[r] = __fmaf_rn(router_f32_from_bf16((uint16_t) weight), in.x, acc[r]);
             acc[r] = __fmaf_rn(router_f32_from_bf16((uint16_t) (weight >> 16)), in.y, acc[r]);
         }
@@ -1011,7 +998,6 @@ __global__ void hip_router_bf16_pair_plan_multi_kernel(const float* __restrict__
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 static inline bool router_is_gfx11_or_12() {
     static int cached[16] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
     int dev = 0;
@@ -1225,7 +1211,6 @@ __global__ void hip_router_bf16_pair_plan_multi_gfx11_kernel(const float* __rest
         counts[2] = 0;
     }
 }
-#endif
 
 template <int REG, int KT, bool NORM>
 void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float* y0, int n0,
@@ -1233,7 +1218,6 @@ void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float
                                        float* weights, const ResidentPlanArgs& plan, cudaStream_t cs) {
     const dim3 grid((unsigned) ((n0 + 1 + 3) / 4), (unsigned) n_tok);
     const dim3 block(256);
-#if defined(BASALT_BACKEND_HIP)
     if (router_is_gfx11_or_12() && n_in == 2048 && n_tok >= 2) {
         const dim3 rows((unsigned) ((n0 + 1 + 3) / 4), n_tok > 4 ? 2u : 1u);
         switch (n_tok) {
@@ -1247,7 +1231,6 @@ void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float
             default: break;
         }
     }
-#endif
     switch (n_tok) {
         case 2: hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 2><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); break;
         case 3: hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 3><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); break;
@@ -1303,7 +1286,6 @@ void native_router_bf16_pair_plan_multi(const float* x, const uint16_t* w_router
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
-#endif
 
 void route_prior_top10(const float* logits, const ResidentTabs& held, float lambda, int32_t* ids, float* weights, int n_tok,
                        unsigned long long* counts, void* stream) {

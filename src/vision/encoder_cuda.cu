@@ -5,10 +5,6 @@
 
 #define BASALT_GPU_INCLUDE_BLAS
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#endif
 
 #include <algorithm>
 #include <climits>
@@ -56,24 +52,8 @@ void* current_context() {
         (void) cudaGetLastError();
         return nullptr;
     }
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     int dev = 0;
     return hipGetDevice(&dev) == hipSuccess ? reinterpret_cast<void*>(static_cast<uintptr_t>(dev + 1)) : nullptr;
-#else
-    void* fn = nullptr;
-    cudaDriverEntryPointQueryResult q{};
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12050
-    const cudaError_t e = cudaGetDriverEntryPointByVersion("cuCtxGetCurrent", &fn, 12000, cudaEnableDefault, &q);
-#else
-    const cudaError_t e = cudaGetDriverEntryPoint("cuCtxGetCurrent", &fn, cudaEnableDefault, &q);
-#endif
-    if (e != cudaSuccess || fn == nullptr || q != cudaDriverEntryPointSuccess) {
-        (void) cudaGetLastError();
-        return nullptr;
-    }
-    void* ctx = nullptr;
-    return reinterpret_cast<int (*)(void**)>(fn)(&ctx) == 0 ? ctx : nullptr;
-#endif
 }
 
 namespace {
@@ -130,13 +110,9 @@ struct CudaEncoder::Impl {
     size_t o_stdb = 0, o_stds = 0;
     float *stdb = nullptr, *stds = nullptr;
     cudaStream_t stream = nullptr;
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     cublasLtHandle_t blas = nullptr;
     void* blas_ws = nullptr;
     size_t blas_ws_bytes = 0;
-#else
-    cublasHandle_t blas = nullptr;
-#endif
     int device = -1;
     int image_device = -1;
     std::string err;
@@ -180,11 +156,7 @@ struct CudaEncoder::Impl {
             own = nullptr;
         }
         release_image();
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         if (blas) cublasLtDestroy(blas);
-#else
-        if (blas) cublasDestroy(blas);
-#endif
         if (stream) cudaStreamDestroy(stream);
         if (copy_stream) cudaStreamDestroy(copy_stream);
         for (cudaEvent_t ev : {copied[0], copied[1], done[0], done[1]})
@@ -229,7 +201,6 @@ struct CudaEncoder::Impl {
                 up((N / 4 + (hy4 ? kNewlineRows : 0)) * (size_t) proj * 4), kBlasWorkspace};
     }
 
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     bool gemm_lt(cudaDataType_t dt, const void* X, const void* W, float* Y, int M, int N, int K) {
         const float one = 1.f, zero = 0.f;
         const cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
@@ -271,21 +242,6 @@ struct CudaEncoder::Impl {
     bool gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K) {
         return gemm_lt(CUDA_R_32F, X, W, Y, M, N, K);
     }
-#else
-    // Y[M][N] = X[M][K] . W[N][K]^T
-    bool gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K) {
-        const float one = 1.f, zero = 0.f;
-        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_16BF, K, X, CUDA_R_16BF, K, &zero, Y,
-                        CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        return true;
-    }
-    bool gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K) {
-        const float one = 1.f, zero = 0.f;
-        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_32F, K, X, CUDA_R_32F, K, &zero, Y,
-                        CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        return true;
-    }
-#endif
 
     bool create(std::string& e) {
         if (stream && blas) return true;
@@ -295,7 +251,6 @@ struct CudaEncoder::Impl {
             e = "cannot query the encoder's CUDA device";
             return false;
         }
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess || cublasLtCreate(&blas) != CUBLAS_STATUS_SUCCESS ||
             cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking) != cudaSuccess ||
             cudaEventCreateWithFlags(&copied[0], cudaEventDisableTiming) != cudaSuccess ||
@@ -303,16 +258,6 @@ struct CudaEncoder::Impl {
             cudaEventCreateWithFlags(&done[0], cudaEventDisableTiming) != cudaSuccess ||
             cudaEventCreateWithFlags(&done[1], cudaEventDisableTiming) != cudaSuccess) {
             if (blas) { cublasLtDestroy(blas); blas = nullptr; }
-#else
-        if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess || cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS ||
-            cublasSetStream(blas, stream) != CUBLAS_STATUS_SUCCESS ||
-            cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&copied[0], cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&copied[1], cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&done[0], cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&done[1], cudaEventDisableTiming) != cudaSuccess) {
-            if (blas) { cublasDestroy(blas); blas = nullptr; }
-#endif
             if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
             if (copy_stream) { cudaStreamDestroy(copy_stream); copy_stream = nullptr; }
             for (cudaEvent_t* ev : {&copied[0], &copied[1], &done[0], &done[1]})
@@ -713,12 +658,8 @@ struct CudaEncoder::Impl {
         qh = (__half*) next(w.q); kh = (__half*) next(w.k); vh = (__half*) next(w.v);
         d_out = (float*) next(w.out);
         uint8_t* ws = next(w.blas);
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         blas_ws = ws;
         blas_ws_bytes = w.blas;
-#else
-        CB(cublasSetWorkspace(blas, ws, w.blas));
-#endif
         CK(cudaMemcpyAsync(arena, image, pool ? o_layers : wbytes, cudaMemcpyHostToDevice, stream));
         // the padding columns of q, k, v stay zero for good: the kernels write columns 0..71 only
         if (DP != D) {

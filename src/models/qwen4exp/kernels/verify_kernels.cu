@@ -260,29 +260,13 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
     return c->w + (size_t) (set * 4 + which) * kCtlWords;
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return __hip_atomic_load(const_cast<uint32_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT);
-#else
-    uint32_t v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
-    return v;
-#endif
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     __hip_atomic_store(p, v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
-#else
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
-#endif
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
 // wait falls through instead of hanging.
@@ -332,7 +316,6 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
     __syncthreads();
     int i = (int) s_c[0], in = (int) s_c[1];
     __syncthreads();
-#if defined(__HIPCC__)
     __shared__ float sk[S];
     __shared__ float red[2][RG][32];
     const int col_local = threadIdx.x, rg = threadIdx.y;
@@ -357,7 +340,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                 float s[RPG];
 #pragma unroll
                 for (int r = 0; r < RPG; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
                     s[r] = __builtin_nontemporal_load(&base[r * row_stride]);
 #else
                     s[r] = base[r * row_stride];
@@ -384,7 +367,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                 }
 #pragma unroll
                 for (int r = 0; r < RPG; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
                     __builtin_nontemporal_store(s[r], &base[r * row_stride]);
 #else
                     base[r * row_stride] = s[r];
@@ -418,67 +401,6 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
             atomicAdd(done, (uint32_t) unpub);
         }
     }
-#else
-    const int first_n = min(n, kVerifySegMaxT);
-    CommitPre<kVerifySegMaxT> cur, nxt;
-    bool cur_state = i < total && i % per_layer < per_state && !in_place_item(a, i, per_layer);
-    if (cur_state) commit_pre_load(a, per_layer, first_n, i, cur);
-    int unpub = 0;
-    // The next claim travels through s_c[slot], and the slot alternates.  With one slot the lead's write of the
-    // NEXT claim (below, before this iteration's barrier) could land before a slower warp had read the CURRENT one
-    // after the previous barrier - only one iteration in four (`flush`) has a barrier between that read and that
-    // write.  The late warp then took the newer claim, skipped an item, and left the loop on a different iteration
-    // from the rest of the block, so the warps met at different barriers.  With two slots the slot written in
-    // iteration k + 2 was last read in iteration k, and every thread has passed iteration k + 1's barrier since.
-    int slot = 0;
-    while (i < total) {
-        uint32_t nn = 0;
-        if (lead) nn = atomicAdd(claim, 1u);
-        const bool next_state = in < total && in % per_layer < per_state && !in_place_item(a, in, per_layer);
-        if (next_state) commit_pre_load(a, per_layer, first_n, in, nxt);
-        if (cur_state) {
-            commit_pre_run(a, per_layer, first_n, i, cur);
-            for (int t0 = kVerifySegMaxT; t0 < n; t0 += kVerifySegMaxT) {
-                GdnCommitLayers ac = a;
-                ac.h += (size_t) t0 * a.C;
-                ac.gate += (size_t) t0 * a.h_v;
-                ac.beta += (size_t) t0 * a.h_v;
-                CommitPre<kVerifySegMaxT> p;
-                const int cn = min(n - t0, kVerifySegMaxT);
-                commit_pre_load(ac, per_layer, cn, i, p);
-                commit_pre_run(ac, per_layer, cn, i, p);
-            }
-        } else if (i % per_layer >= per_state && !in_place_item(a, i, per_layer)) {
-            const int l = i / per_layer, j = i - l * per_layer;
-            gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
-                              a.qkv + (size_t) l * a.h_stride, a.C, n,
-                              (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
-        }
-        const bool flush = ++unpub == 4;
-        if (flush) __syncthreads();
-        if (lead) {
-            if (flush) {
-                __threadfence();
-                atomicAdd(done, 4u);
-            }
-            s_c[slot] = nn;
-        }
-        if (flush) unpub = 0;
-        __syncthreads();
-        i = in;
-        in = (int) s_c[slot];
-        slot ^= 1;
-        cur_state = next_state;
-        if (next_state) cur = nxt;
-    }
-    if (unpub > 0) {
-        __syncthreads();
-        if (lead) {
-            __threadfence();
-            atomicAdd(done, (uint32_t) unpub);
-        }
-    }
-#endif
 }
 
 // The epoch's counters are reset here, before anything of the epoch is claimed; `started` publishes the epoch, and the
@@ -613,9 +535,6 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint64_t take = min(min(o1 - o, pf.n[r] - ro), (uint64_t) 32768);
             const char* src = (const char*) pf.p[r] + ro;
             if (take >= 16) {
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-                asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
-#endif
                 last = src + (take & ~15ull) - 16;
             }
             o += take;
@@ -1003,32 +922,8 @@ __device__ bool mtp_chain_keep(const float* hist, float p, int j, const int32_t*
 }
 }  // namespace
 
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-namespace {
-struct CondHandles { unsigned long long h[16]; };
-__global__ void mtp_draft_cond_kernel(CondHandles hs, int n, const float* __restrict__ probs,
-                                      const int32_t* __restrict__ row, const int32_t* __restrict__ th_bits,
-                                      const float* hist, int j) {
-    const float p = probs[*row];
-    const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-}
-}  // namespace
-
-bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, const int32_t* row,
-                    const int32_t* th_bits, void* stream, const float* hist, int j) {
-    if (n < 1 || n > 16) { basalt::log::error("basalt", "mtp_draft_cond: n out of range"); std::exit(1); }
-    CondHandles hs{};
-    for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_draft_cond_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(hs, n, probs, row, th_bits, hist, j);
-    check("mtp_draft_cond");
-    return true;
-}
-#else
 bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*, const int32_t*, void*, const float*,
                     int) { return false; }
-#endif
 
 namespace {
 struct MtpStageArgs {
@@ -1082,21 +977,13 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
     ((volatile float*) out_p)[j] = p;
     __threadfence_system();
     ((volatile int32_t*) out)[j] = tok;
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-    if (n <= 0) return;
-    const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-#endif
 }
 }  // namespace
 
 bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
                   float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
                   const float* hist, void* stream) {
-#if !(defined(CUDART_VERSION) && CUDART_VERSION >= 12040)
     if (n > 0) return false;
-#endif
     if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
     StepEndCond hs{};
     for (int k = 0; k < n; ++k) hs.h[k] = h[k];
@@ -1372,12 +1259,7 @@ void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows
 
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler
 namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     const unsigned long long t = (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-#endif
     buf[i] = t;
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
