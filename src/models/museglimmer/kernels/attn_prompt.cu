@@ -74,6 +74,14 @@ constexpr int kHipKLd = HD + 8;       // 136 halves, 16B-aligned
 constexpr int kHipVLd = kHipKeys + 8; // 40 halves, 16B-aligned
 constexpr size_t kHipSmemBytes = (size_t) (kHipKeys * kHipKLd + HD * kHipVLd) * 2; // 18,944 B
 
+// RDNA 4: a tile's values lie dim-major in 64-byte rows, the 16-byte piece of keys 8 g .. 8 g + 7 of dim `d` here (in halves).
+// Dims 8 apart, which one store writes, are neighbouring rows, and the piece is XORed by the dim: neither a store's nor a
+// product's lanes meet in a bank.
+__device__ __forceinline__ int hip_v_at(int d, int g) {
+    const int c = d >> 3, e = d & 7;
+    return (e * 16 + c) * kHipKeys + ((g ^ ((e ^ (c >> 1)) & 3)) << 3);
+}
+
 struct PromptArgsHip {
     const float* q;
     int64_t pos0;
@@ -188,6 +196,25 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
         const int c0 = cell0(tile);
         const uint8_t* kbase_p = static_cast<const uint8_t*>(cache.k);
         const uint8_t* vbase_p = static_cast<const uint8_t*>(cache.v);
+#if defined(__gfx1200__) || defined(__gfx1201__)
+        // four keys in a row of one 8-dim piece: their values go out as 8 bytes a dim
+        const int c = tid & 15, j0 = (tid >> 4) * kItems;
+        uint4 vv[kItems];
+#pragma unroll
+        for (int u = 0; u < kItems; ++u) {
+            const int cell = c0 + j0 + u;
+            const bool ok = cell < a.cells;
+            *reinterpret_cast<uint4*>(Kt + (size_t) (j0 + u) * kHipKLd + 8 * c) = decode8(kbase_p, cache.cs, cell, c, ok);
+            vv[u] = decode8(vbase_p, cache.vcs, cell, c, ok);
+        }
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const uint32_t sel = (e & 1) ? 0x07060302u : 0x05040100u;
+            const auto dims = [&](int u) { return reinterpret_cast<const uint32_t*>(&vv[u])[e >> 1]; };
+            *reinterpret_cast<uint2*>(Vt + hip_v_at(8 * c + e, j0 >> 3) + (j0 & 4)) =
+                make_uint2(__builtin_amdgcn_perm(dims(1), dims(0), sel), __builtin_amdgcn_perm(dims(3), dims(2), sel));
+        }
+#else
 #pragma unroll
         for (int u = 0; u < kItems; ++u) {
             const int x = tid + u * kHipThreads;
@@ -201,6 +228,7 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
 #pragma unroll
             for (int e = 0; e < 8; ++e) Vt[(size_t) (8 * c + e) * kHipVLd + j] = vh[e];
         }
+#endif
     };
 
     auto lds_sync = []() {
@@ -279,15 +307,27 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
 
         float mx = -INFINITY;
 #if defined(__gfx1200__) || defined(__gfx1201__)
+        // most tiles of a long context lie inside every row's keys: no key of theirs is masked
+        const bool inside = __all_sync(0xffffffffu, tile * kHipKeys >= rlo && tile * kHipKeys + kHipKeys - 1 <= rhi);
+        if (inside) {
 #pragma unroll
-        for (int sb = 0; sb < kHipSub; ++sb) {
-            const int ki0 = sb * 16 + half * 8;
+            for (int sb = 0; sb < kHipSub; ++sb)
 #pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                const int key = tile * kHipKeys + ki0 + i;
-                const bool ok = key >= rlo && key <= rhi;
-                s[sb][i] = ok ? s[sb][i] * kLog2e : -INFINITY;
-                mx = fmaxf(mx, s[sb][i]);
+                for (int i = 0; i < 8; ++i) {
+                    s[sb][i] *= kLog2e;
+                    mx = fmaxf(mx, s[sb][i]);
+                }
+        } else {
+#pragma unroll
+            for (int sb = 0; sb < kHipSub; ++sb) {
+                const int ki0 = sb * 16 + half * 8;
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const int key = tile * kHipKeys + ki0 + i;
+                    const bool ok = key >= rlo && key <= rhi;
+                    s[sb][i] = ok ? s[sb][i] * kLog2e : -INFINITY;
+                    mx = fmaxf(mx, s[sb][i]);
+                }
             }
         }
         mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 16));
@@ -301,7 +341,8 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
         for (int sb = 0; sb < kHipSub; ++sb) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                const float pv = (!active || s[sb][i] == -INFINITY) ? 0.f : exp2f(s[sb][i] - mn);
+                // the instruction alone: 0 for a masked key (-inf) and below 2^-126, which no sum with a 1 in it notices
+                const float pv = active ? __builtin_amdgcn_exp2f(s[sb][i] - mn) : 0.f;
                 sum += pv;
                 pf[sb][i] = static_cast<_Float16>(__float2half_rn(pv));
             }
@@ -324,7 +365,7 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
 #pragma unroll
             for (int dt = 0; dt < KS; ++dt) {
                 const int d_row = dt * 16 + l_row;
-                const uint4 vv = *reinterpret_cast<const uint4*>(Vt + (size_t) d_row * kHipVLd + sb * 16 + half * 8);
+                const uint4 vv = *reinterpret_cast<const uint4*>(Vt + hip_v_at(d_row, 2 * sb + half));
                 vf16 vf_a;
                 __builtin_memcpy(&vf_a, &vv, 16);
                 o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(vf_a, pf[sb], o[dt]);
