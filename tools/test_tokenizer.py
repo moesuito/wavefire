@@ -165,6 +165,18 @@ class PreTokenizer(unittest.TestCase):
         for text in CORPUS:
             self.assertEqual(glm4._split(text), glm5._split(text), text[:20])
 
+    def test_museglimmer_is_the_o200k_split(self):
+        """The split of the engine's own tokenizer (pretok_museglimmer): any other makes the ids of a reply the server resumes
+        differ from the ones the engine read, and the whole prompt is read again."""
+        tk = self.make("museglimmer")
+        self.assertTrue(tk.ignore_merges)
+        self.assertEqual(tk._split("1234567890"), ["123", "456", "789", "0"])
+        self.assertEqual(tk._split("it's here"), ["it's", " here"])             # the contraction stays with its word
+        self.assertEqual(tk._split("readFile();//x\n"), ["read", "File", "();//", "x", "\n"])   # cased words, a slash in a run
+        inkling2 = self.make("inkling2")
+        for text in CORPUS:
+            self.assertEqual(tk._split(text), inkling2._split(text), text[:20])
+
     def test_mistral5_and_tekken_split_digits_from_the_right(self):
         for pre in ("mistral5", "tekken"):
             tokens = list(T.BYTE_TO_UNICODE.values()) + ["026", "123", "456"]
