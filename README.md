@@ -9,7 +9,7 @@
 
 Wavefire runs large language models on a single Radeon RX 9000 card, with a built-in web UI and an OpenAI- and Anthropic-compatible API. Its GPU kernels are written for RDNA 4 and measured on it, one at a time. We support what we test, and little else.
 
-> **Early days.** Things change often, and the programs are still called `wavefire` while the rename is under way.
+> **Early days.** Things change often.
 
 ## Models
 

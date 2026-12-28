@@ -4,7 +4,7 @@ The build commands are in the [README](../README.md). Windows: [platforms](platf
 
 ## What is in the repository
 
-- `src/`, `include/`: the engine (`wavefire` / `wavefire`, `wavefire-bench` / `wavefire-bench`, `wavefire-vision`).
+- `src/`, `include/`: the engine (`wavefire`, `wavefire-bench`, `wavefire-vision`).
 - `serve/`: the Python server with the OpenAI and Anthropic API and the stats page.
 - `tools/`: the converter (`tools/convert/convert.py`), the `.basalt` reader (`model_file.py`), the quality suite (`quality_suite/`), the wikitext KLD gate (`ppl_gate.py`), the
   greedy-identity check and the tokenizer.
@@ -58,4 +58,4 @@ Configure with `-DBUILD_TESTING=ON`, build, and run `ctest --test-dir build`.
 - Server tests: `python -m unittest discover -s serve/tests -t .` after `pip install -r requirements-test.txt`.
 - Tokenizer parity: register `tokenizer_parity` with `-DWAVEFIRE_TOKENIZER_DIR=<a pack's tokenizer/ directory>`.
 
-`wavefire-bench` (and `wavefire-bench`) reads its prompts from `data/bench` (run from the repository root, or pass `--fixtures DIR`).
+`wavefire-bench` reads its prompts from `data/bench` (run from the repository root, or pass `--fixtures DIR`).

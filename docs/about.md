@@ -9,7 +9,7 @@ It runs two models, Qwen4-35B-A3B and Muse Glimmer 1.5: [models](models/index.md
 
 ## Origin
 
-Wavefire started from [Caldera](https://github.com/yassinsolim/caldera) (MIT), the AMD port by Yassin Soliman
+Wavefire was founded by [@moesuito](https://github.com/moesuito). It started from [Caldera](https://github.com/yassinsolim/caldera) (MIT), the AMD port by Yassin Soliman
 ([@yassinsolim](https://github.com/yassinsolim)) and [contributors](https://github.com/yassinsolim/caldera/graphs/contributors) of
 [Basalt](https://github.com/jesdga95/basalt) (MIT), founded by Jesus Gulfo ([@jesdga95](https://github.com/jesdga95)), which itself started as a fork of
 [Strata](https://github.com/Niko1221/Strata) (MIT). See the README's credits and `THIRD_PARTY_LICENSES` for the full notices.
