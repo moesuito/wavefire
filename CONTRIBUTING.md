@@ -46,13 +46,20 @@ These come from Basalt and Caldera, and we keep them because they catch real mis
 | A new default or limit | A measurement on an RDNA 4 card that justifies it |
 | Documentation | That the commands you wrote work |
 
-**Parity.** The new kernel against the one it replaces, or against a double-precision reference on the CPU, on random data and at the model's real sizes. Report the largest absolute and relative error. A row's result must not depend on how many rows are in the window or on its place among them: test every width the kernel takes, and one past it.
+**Parity.** A kernel of the decode window or the prompt path is compared with a double-precision reference on the CPU, on random data and at the model's real sizes. The kernel it replaces can be a second reference, never the only one: both may be wrong. The test
+
+- calls the function the engine calls, with the arguments that lead to the same kernel on RDNA 4. Trace the dispatch: two tests carried a kernel's name while running another one;
+- covers every width the engine can send it, and one past each limit where the kernel changes;
+- checks that a token's bits are the same at every width and in every place of the window;
+- checks that nothing is written past the end;
+- reports the largest absolute and relative error, and says why its limit is what it is;
+- has a `--bench` mode for the microbenchmark.
 
 ```sh
 ctest --test-dir build -R q8_mma_parity --output-on-failure
 ```
 
-**Microbenchmark.** Time per call and GB/s of weights read, before and after. On an RX 9060 XT a good kernel reads weights at about 300 GB/s.
+**Microbenchmark.** Time per call and GB/s of weights read, before and after, at each width. On an RX 9060 XT a good kernel reads weights at about 300 GB/s. For a decode kernel, add the time of its stage in the engine.
 
 **End to end.** `wavefire-bench` with the old and the new build in ABBA order (old, new, new, old), in one session, with nothing else using the card:
 
@@ -68,6 +75,21 @@ Report all four runs. Sampled text can take another path after a change, so comp
 
 If you cannot run something, for example because you own no RDNA 4 card, say which test is missing. We may run it for you. A missing test you tell us about is fine; one we have to discover is not.
 
+## What a native kernel is
+
+Every kernel here is to be written for RDNA 4. Compiling as HIP is not enough: a kernel is native when the answer to each of these is yes. A "no" needs a reason, with a number, in the commit.
+
+1. **Wave32.** It is built for waves of 32 lanes, and no step stands in for an instruction or a warp layout of another card.
+2. **Real matrix products.** Products of int8, FP8, FP16 or BF16 rows use WMMA in its own 16 x 16 x 16 shape, with all sixteen columns doing work when the window has them. Nothing from the `ldmatrix` and `m16n8` helpers of `gpu/hip_mma.cuh`, and no lane shuffles that cut or join tiles. One token, or FP32 activations, may use dot products or multiply-adds on plain registers: a WMMA has no FP32 input.
+3. **Weights are read once a tile, straight to registers.** Shared memory holds weights only when several waves of the block use the same ones, as in the prompt products, and then with rows spread over the LDS banks.
+4. **Sizes measured on RDNA 4.** Rows a block, tile width, unrolling, shared memory and the widths where one kernel hands over to the next come from a measurement on such a card, not from the kernel it replaces.
+5. **No scratch memory.** `ScratchSize` is 0 for every variant the engine launches. Add `-Rpass-analysis=kernel-resource-usage` to the compile command to see it, with the registers and the LDS. A local array indexed by lane is enough to cause it.
+6. **Guarded products.** See [rules for code](#rules-for-code).
+7. **Few launches.** An empty launch costs about 2.5 us, and a stage runs in every layer. Steps that only pass rows to each other are one kernel.
+8. **It reads at the card's speed.** The weights per second of the microbenchmark, or the reason they cannot get there.
+
+`q8_stream_gfx12_kernel` (`q8_mma.cu`) and `i8p_wide_gfx12_kernel` (`i8p_head.cu`) are the ones to copy for a decode window, and `stq_mxfp8_gemm_gfx12_kernel` (`stq_prompt_mxfp8.cu`) for a prompt.
+
 ## Write it down
 
 Two files are part of every change:
@@ -80,7 +102,7 @@ A pull request that only adds a well-measured failed experiment is a good pull r
 ## Rules for code
 
 - **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
-- **Native kernels.** Write for RDNA 4's 16 x 16 x 16 products and its LDS banks, not around another vendor's shapes. [ROADMAP.md](ROADMAP.md#what-a-native-kernel-is) shows the difference.
+- **Native kernels.** A new or rewritten kernel meets [the definition above](#what-a-native-kernel-is).
 - **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
 - **Decode comes first.** A faster prompt must not slow down generation.
 - **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.

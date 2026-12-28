@@ -4,7 +4,7 @@ Wavefire's work is to replace kernels that were translated from CUDA with kernel
 
 ## What a native kernel is
 
-The engine already compiles as HIP everywhere. The difference is in how a kernel uses the card:
+The engine already compiles as HIP everywhere. The difference is in how a kernel uses the card. The table is the short version; [CONTRIBUTING.md](CONTRIBUTING.md#what-a-native-kernel-is) has the definition a reviewer checks.
 
 | Translated | Native |
 | --- | --- |
@@ -18,8 +18,8 @@ The measure is simple. Most of a decode window goes into reading weights, so a k
 ## Rules
 
 1. Measure first. A kernel is picked by the time it takes in a real window, not by how its code looks.
-2. A new kernel has a parity test against the one it replaces or a double-precision reference, at every window width it takes.
-3. It has a before-and-after timing, alone and in the engine.
+2. A new kernel has the [parity test](CONTRIBUTING.md#which-tests-a-change-needs) of its kind, on the path the engine takes and at every width.
+3. It has a before-and-after timing: alone, its stage, and the engine.
 4. If it does not win, it is not merged. If it wins, the old RDNA 4 path is deleted.
 
 ## Now: Qwen4-35B-A3B
