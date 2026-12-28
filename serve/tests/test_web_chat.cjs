@@ -2,8 +2,8 @@
 (async () => {
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
-const { chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens,
-  chatTools, chatToolDeltas, chatCalls, chatRun, chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
+const { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens,
+  chatTools, chatToolDeltas, chatCalls, chatRun, chatLiveState, chatSearchText, chatToolArgs, chatClip, chatPaint, chatStats, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
 
 const tight = s => s.replace(/>\s+</g, "><");
 const h = tight(chatRender("hi <img src=x onerror=1> `a<b`\n\n- one\n- two\n\n1. x\n\n```js\nif (a<b) { \"q\" }\n```"));
@@ -24,6 +24,26 @@ assert.ok(r("a **bold** b").includes("<strong>bold</strong>"));
 assert.ok(r("*it* and _it2_ and snake_case_name and 2*3*4").includes("<em>it</em>") && r("_it2_").includes("<em>it2</em>"));
 assert.ok(!r("snake_case_name").includes("<em>") && !r("2 * 3 * 4").includes("<em>"));
 assert.ok(r("# T\n## U\n### V").split('<p class="hd"><strong>').length === 4 && r("#### four").includes("hd"), "every heading level is one bold line");
+// code colours only wrap the text: stripped of them, every block is the escaped source, and a language it does not know stays plain
+for (const [lang, code, want] of [
+  ["python", 'def f(x):  # <b>\n    return "a#b" + str(1.5)', ['<span class="hk">def</span>', '<span class="hc"># &lt;b&gt;</span>', '<span class="hs">&quot;a#b&quot;</span>', '<span class="hn">1.5</span>']],
+  ["cpp", 'for (int i = 0; i < 9; ++i) { /* x */ s = "\\"y"; } // z', ['<span class="hc">/* x */</span>', '<span class="hs">&quot;\\&quot;y&quot;</span>', '<span class="hc">// z</span>']],
+  ["rust", "fn f<'a>(x: &'a str) { let c = 'x'; }", ["f&lt;&#39;a&gt;(x: &amp;&#39;a str)", '<span class="hs">&#39;x&#39;</span>']],
+  ["sql", "SELECT a FROM t -- all", ['<span class="hk">SELECT</span>', '<span class="hc">-- all</span>']],
+  ["sh", "echo a#b # c", ["a#b", '<span class="hc"># c</span>']],
+  ["python", '"""still open', ['<span class="hs">&quot;&quot;&quot;still open</span>']],
+  ["brainfuck", "for <x>", ["for &lt;x&gt;"]], ["", "return 1", ["return 1"]]]) {
+  const out = chatPaint(code, lang);
+  assert.equal(out.replace(/<\/?span[^>]*>/g, ""), chatEsc(code), `${lang}: the text is unchanged`);
+  for (const w of want) assert.ok(out.includes(w), `${lang}: ${w} not in ${out}`);
+}
+// a reply's figures: the server's timings first; rates that would mislead are left out
+assert.deepEqual(chatStats({ usage: { prompt_tokens: 5306, completion_tokens: 1204 }, chunks: 9, first: 100, end: 900, t0: 0,
+  timings: { prompt_n: 1210, prompt_ms: 512.4, prompt_per_second: 2361.4, predicted_per_second: 112.4, draft_n: 1540, draft_n_accepted: 1108 } }),
+  { tokens: 1204, rate: 112.4, ttft: 512.4, prompt: 2361.4, accept: 72, ctx: 6510 });
+assert.deepEqual(chatStats({ usage: null, chunks: 11, first: 200, end: 1200, t0: 0, timings: { prompt_n: 40, prompt_per_second: 300, draft_n: 8, draft_n_accepted: 8 } }),
+  { tokens: 11, rate: 10, ttft: 200 }, "a short read has no prompt rate and a few drafts no acceptance");
+assert.equal(chatStats({ usage: null, timings: null, chunks: 0, first: 0, end: 0, t0: 0 }), null);
 const tb = r("| a | b |\n|---|---|\n| 1 | <b>2</b> |");
 assert.ok(tb.includes('<div class="tw"><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>&lt;b&gt;2&lt;/b&gt;</td></tr></tbody></table></div>'), "tables render, HTML in cells is text");
 assert.ok(!/<script|<img/.test(r("<script>x</script>\n\n![a](https://x.io/i.png)")), "raw HTML and images stay text");

@@ -20,7 +20,7 @@ const BTLock = (function () {
       + `<p>${esc(pre)}<code>--api-key</code>${esc(post)}</p>`
       + `<div class="field"><div class="inp${refused ? " bad" : ""}"><input id="key" type="password" autocomplete="off" spellcheck="false" aria-label="${esc(t("lock.label"))}" placeholder="${esc(t("lock.placeholder"))}">`
       + `<button type="button" id="lk-eye" aria-label="${esc(t("lock.show"))}" title="${esc(t("lock.show"))}">${EYE}</button></div>`
-      + `<button class="btn">${esc(t("lock.connect"))}</button></div>`
+      + `<button class="btn pri">${esc(t("lock.connect"))}</button></div>`
       + `<div class="note" role="alert">${refused ? esc(t("lock.refused")) : ""}</div></form></div>`
       + `<footer class="foot">${esc(location.host)}</footer>`;
     const input = host.querySelector("#key"), eye = host.querySelector("#lk-eye");
@@ -47,6 +47,7 @@ const BTLock = (function () {
       resize = setTimeout(() => { if (shown) lockTerrain(host.querySelector("canvas")); }, 150);
     });
   }
+  if (typeof BTTheme !== "undefined") BTTheme.onChange(() => { if (shown) lockTerrain(host.querySelector("canvas")); });
   // a language switch while the panel is up: the same panel in the new words, with the typed key and the focus kept
   BTI18N.onChange(() => {
     if (!shown) return;

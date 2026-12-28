@@ -154,7 +154,7 @@ class MissingFieldsHide(unittest.TestCase):
         for gone in ("Expert lookups", "Elapsed", "Endpoint", "Read time", "Drafting", 'class="pos"'):
             self.assertNotIn(gone, out["slot"])                         # no per-slot split, start, path, read time or drafts
         self.assertIn("PCIe link", out["gpu"])
-        for gone in ("Traffic in", "SM clock", "Memory clock", "Host → GPU", "Experts held", "Throttling"):
+        for gone in ("Traffic in", "GPU clock", "Memory clock", "Host → GPU", "Experts held", "Throttling"):
             self.assertNotIn(gone, out["gpu"])
 
     def test_each_lights_up_when_its_field_arrives(self):
@@ -168,7 +168,7 @@ class MissingFieldsHide(unittest.TestCase):
         # the panel never scrolls: at most four rows under each section's figure
         for sec in out["card"].split("<section>")[1:]:
             self.assertLessEqual(sec.count("<dt>"), 4)
-        for shown in ("Traffic in", "SM clock", "Experts held", "Throttling"):
+        for shown in ("Traffic in", "GPU clock", "Experts held", "Throttling"):
             self.assertIn(shown, out["gpu"])
 
     def test_the_expert_map_without_a_per_expert_map_is_the_tier_split(self):
@@ -292,7 +292,7 @@ function makeEl(tag = "div") {
     },
     querySelectorAll() { return []; },
     addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ width: 0, height: 0 }),
-    getContext: () => ({ setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {} }),
+    getContext: () => ({ setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, fillRect() {} }),
   };
   return node;
 }

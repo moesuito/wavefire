@@ -1,12 +1,13 @@
 "use strict";
 /* The top bar, one copy for the Console and the Requests page: wordmark, the model control, Console / Requests with the count
-   of running requests, Share (a menu: Best this session, Bench) and the "..." menu. Both menus are one popover style (.pp).
+   of running requests, Chat, the theme (a menu: system, light, dark), Share (a menu: Best this session, Bench) and the "..." menu.
+   Every menu is one popover style (.pp).
    The bar reads the state object streamed from api/state/stream: BTBar.follow opens the one stream for the whole shell. The model picker loads through POST v1/load, the menu unloads through POST v1/unload,
    the language list is BTI18N's switcher, and Share opens the best-since-start card or Bench (bench.js, the rig fixtures) over share.js's card. */
 
 /* ---- helpers the console and the bench card both read ---- */
-const shortGpu = s => String(s || "").replace(/^NVIDIA\s+/i, "").replace(/^GeForce\s+/i, "");
-const shortCpu = s => String(s || "").replace(/\((R|TM)\)/gi, "").replace(/\s+\d+-Core Processor$/i, "")
+const shortGpu = s => String(s || "").replace(/^NVIDIA\s+/i, "").replace(/^GeForce\s+/i, "").replace(/^AMD\s+/i, "");
+const shortCpu = s => String(s || "").replace(/\((R|TM)\)/gi, "").replace(/^AMD\s+/i, "").replace(/\s+\d+-Core Processor$/i, "")
   .replace(/\s+CPU\s+@.*$/i, "").replace(/\s+Processor$/i, "").replace(/\s+/g, " ").trim();
 
 /* ---- prompt reads: a request that read at least MIN_READ new tokens has a read rate worth showing; the headline, the best and
@@ -78,6 +79,11 @@ const BTBar = (function () {
     alert: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.8M8 11v.2"/></svg>`,
     eye: `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m4 17 5-4 4 3 3-2.5 4 3.5"/></svg>`,   // the landing page's Images icon
     film: `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="1.5"/><path d="m16 10.5 5-3v9l-5-3z"/></svg>`,   // and its Video icon
+    sun: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.2 1.2M11.4 11.4l1.2 1.2M3.4 12.6l1.2-1.2M11.4 4.6l1.2-1.2"/></svg>`,
+    moon: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.6A5.7 5.7 0 0 1 6.4 2.6a5.7 5.7 0 1 0 7 7z"/></svg>`,
+    screen: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M6 13.5h4"/></svg>`,
+    share: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5M5 5.2 8 2.3l3 2.9M4.5 7.5h-1v6h9v-6h-1"/></svg>`,
+    caret: `<svg class="ic caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>`,
     globe: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2c1.9 1.8 2.6 3.8 2.6 6S9.9 12.2 8 14c-1.9-1.8-2.6-3.8-2.6-6S6.1 3.8 8 2z"/></svg>`,
     dots: `<svg width="16" height="4" viewBox="0 0 16 4" aria-hidden="true"><circle cx="2" cy="2" r="1.5" fill="currentColor"/><circle cx="8" cy="2" r="1.5" fill="currentColor"/><circle cx="14" cy="2" r="1.5" fill="currentColor"/></svg>`,
   };
@@ -190,6 +196,11 @@ const BTBar = (function () {
   }
 
   /* ---- markup ---- */
+  // the logo's wordmark (assets/wavefire-logo-*.svg), its first half in the text colour
+  const BRAND = `<a class="brand" href="./" data-view="console" data-k="brand" aria-label="Wavefire"><img src="web/mark.svg" alt="" width="30" height="30"><svg class="wordmark" viewBox="140 38 307 54" aria-hidden="true"><g fill="none" stroke-width="7.5" stroke-linecap="square"><path stroke="currentColor" d="M144 43l11 44 11-32 11 32 11-44M191 87l18-44 18 44M197.500 72h23M228 43l18 44 18-44M300 43h-25v44h25M275 65h21"/><path stroke="#ED1C24" d="M341 43h-24v44M317 65h20M357 43v44M374 87V43h20l8 8v10l-8 7h-20M389 68l13 19M443 43h-25v44h25M418 65h21"/></g></svg></a>`;
+  const theme = typeof BTTheme === "undefined" ? null : BTTheme;
+  const THEMES = [["system", "screen", "topbar.themeSystem"], ["light", "sun", "topbar.themeLight"], ["dark", "moon", "topbar.themeDark"]];
+  const themePop = () => pp(" r sm", THEMES.map(([id, icon, label]) => `<button type="button" class="mi" role="menuitemradio" aria-checked="${theme.pref() === id}" data-k="t:${id}" data-theme="${id}">${ICO[icon]}<span class="tx">${esc(t(label))}</span>${theme.pref() === id ? ICO.check : ""}</button>`).join(""), t("topbar.theme"));
   const ROW_ICON = { loading: "busy", failed: "err", loaded: "on" };   // a model row's state icon by its status (else the power icon)
   const pp = (cls, body, label) => `<div class="pp${cls}" role="menu" aria-label="${esc(label)}">${body}</div>`;
   function modelPop(v) {
@@ -236,8 +247,9 @@ const BTBar = (function () {
     return pp(" r sm", `<button type="button" class="mi" data-k="s:best" data-act="best"${can ? "" : ` disabled title="${esc(t("topbar.shareNeeds"))}"`}><span class="tx">${esc(t("topbar.bestSession"))}</span></button>`
       + `<button type="button" class="mi" data-k="s:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
   }
+  const themeCtl = () => !theme ? "" : `<div class="dd"${open === "theme" ? " data-open" : ""}><button type="button" class="t ico" data-k="theme" data-dd="theme" aria-haspopup="menu" aria-expanded="${open === "theme"}" aria-label="${esc(t("topbar.theme"))}" title="${esc(t("topbar.theme"))}">${ICO[theme.dark() ? "moon" : "sun"]}</button>${open === "theme" ? themePop() : ""}</div>`;
   function markup() {
-    if (locked && !M) return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a><span class="sep"></span><span class="locked">${esc(t("ui.locked"))}</span>`;
+    if (locked && !M) return `${BRAND}<span class="locked">${esc(t("ui.locked"))}</span><span class="grow"></span>${themeCtl()}`;
     const v = view();
     if (v.name) lastName = v.name;
     const nm = v.name || (v.off ? lastName : "");
@@ -246,15 +258,16 @@ const BTBar = (function () {
     const word = v.icon === "ready" ? `<span class="sr">${esc(v.word)}</span>`
       : v.icon ? `<span class="stx ic" data-s="${v.s}" role="img" aria-label="${esc(v.word)}" title="${esc(v.word)}">${ICON[v.icon]}</span>`
       : v.word ? `<span class="stx" data-s="${v.s}">${nm || !v.off ? "· " : ""}${esc(v.word)}</span>` : "";
-    const modelBtn = `<button type="button" class="t btn q mdl" data-s="${v.icon || ""}" data-k="model" data-dd="model" aria-haspopup="menu" aria-expanded="${open === "model"}"${v.off || !v.models.length ? " disabled" : ""}${v.tip ? ` title="${esc(v.tip)}"` : ""}>${name}${word}</button>`;
+    const pct = v.live && v.live.state === "loading" && v.live.load && isNum(v.live.load.percent) ? ` style="--p:${v.live.load.percent}%"` : "";
+    const modelBtn = `<button type="button" class="t mdl" data-s="${v.icon || v.s || ""}"${pct} data-k="model" data-dd="model" aria-haspopup="menu" aria-expanded="${open === "model"}"${v.off || !v.models.length ? " disabled" : ""}${v.tip ? ` title="${esc(v.tip)}"` : ""}><span class="dot" aria-hidden="true"></span>${name}${word}${ICO.caret}</button>`;
     const n = !v.off && v.count > 0 ? `<span class="cnt">${v.count}</span>` : "";
     const cur = p => p === page ? ' aria-current="page"' : "";
-    return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a><span class="sep"></span>`
-      + `<div class="dd"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="grow"></span>`
+    return BRAND
+      + `<div class="dd md"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="grow"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>`
-      + `<button type="button" class="chatnav" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${esc(t("topbar.chat"))}</button></nav>`
-      + `<span class="sep"></span><div class="dd"${open === "share" ? " data-open" : ""}><button type="button" class="btn" data-k="share" data-dd="share" aria-haspopup="menu" aria-expanded="${open === "share"}">${esc(t("topbar.share"))}</button>${open === "share" ? sharePop(v) : ""}</div>`
-      + `<div class="dd"${open === "more" ? " data-open" : ""}><button type="button" class="t dots btn q" data-k="more" data-dd="more" aria-haspopup="menu" aria-expanded="${open === "more"}" aria-label="${esc(t("topbar.menu"))}">${ICO.dots}</button>${open === "more" ? morePop(v) : ""}</div>`;
+      + `<button type="button" class="chatnav" data-k="chat" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${esc(t("topbar.chat"))}</button></nav>`
+      + `${themeCtl()}<div class="dd"${open === "share" ? " data-open" : ""}><button type="button" class="t ico" data-k="share" data-dd="share" aria-haspopup="menu" aria-expanded="${open === "share"}" aria-label="${esc(t("topbar.share"))}" title="${esc(t("topbar.share"))}">${ICO.share}</button>${open === "share" ? sharePop(v) : ""}</div>`
+      + `<div class="dd"${open === "more" ? " data-open" : ""}><button type="button" class="t ico dots" data-k="more" data-dd="more" aria-haspopup="menu" aria-expanded="${open === "more"}" aria-label="${esc(t("topbar.menu"))}">${ICO.dots}</button>${open === "more" ? morePop(v) : ""}</div>`;
   }
 
   function render() {
@@ -280,13 +293,14 @@ const BTBar = (function () {
   }
 
   function onClick(e) {
-    const el = e.target.closest("[data-dd],[data-model],[data-lang],[data-act]");
+    const el = e.target.closest("[data-dd],[data-model],[data-lang],[data-theme],[data-act]");
     if (!el) { if (!e.target.closest(".pp")) closeAll(); return; }
     if (el.getAttribute("aria-disabled") === "true" || el.disabled) return;
     if (el.dataset.dd) { open = open === el.dataset.dd ? null : el.dataset.dd; confirm = false; clearTimeout(confirmTimer); render(); if (open) { const f = top.querySelector(".pp [aria-checked=true]:not(:disabled), .pp .mi:not(:disabled)"); if (f) f.focus(); } return; }
     if (el.dataset.model) { open = null; render(); control("v1/load", el.dataset.model); return; }
     // a language pick closes the menu like any other pick; the switch then redraws the console in place
     if (el.dataset.lang) { open = null; BTI18N.setLang(el.dataset.lang); render(); return; }
+    if (el.dataset.theme) { open = null; theme.set(el.dataset.theme); render(); return; }
     const a = el.dataset.act;
     if (a === "ask") { confirm = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirm = false; render(); }, 3000); render(); const f = top.querySelector('[data-k="u:ok"]'); if (f) f.focus(); }
     else if (a === "unload") {
@@ -334,6 +348,9 @@ const BTBar = (function () {
   function setPage(which) { if (which === page) return; page = which; render(); }
   // a language switch: the bar redraws from its state (an open menu in place, the focused item keeping focus)
   BTI18N.onChange(() => { last = ""; render(); });
+  if (theme) theme.onChange(() => render());
+  // opens the model menu, for a control elsewhere on the page (the empty console's button)
+  function pick() { open = "model"; render(); const f = top.querySelector(".pp .mi:not(:disabled)"); if (f) f.focus(); }
   // the one state stream for every view: the bar takes each state, then onState(data) hands it to the view on screen (null when
   // the server is locked or offline). Opens it; the returned function opens it again, e.g. once a key is accepted.
   function follow(onState) {
@@ -348,5 +365,5 @@ const BTBar = (function () {
     const m = (M.models || []).find(x => x.status.value === "loaded" && !x.asleep);
     return m ? m.id : (M.engine || {}).model || "";
   }
-  return { init, update, setPage, rig, follow, control, model, snapshot: () => M, copy: copyText, refresh: () => render(), settle, unloadView, state: () => ({ pending, failed: failed && { ...failed, text: `${ACT()[failed.path][1]}: ${failed.message}` } }) };
+  return { init, update, setPage, pick, rig, follow, control, model, snapshot: () => M, copy: copyText, refresh: () => render(), settle, unloadView, state: () => ({ pending, failed: failed && { ...failed, text: `${ACT()[failed.path][1]}: ${failed.message}` } }) };
 })();

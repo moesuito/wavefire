@@ -4,7 +4,7 @@ Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt
 
 ## Start-up
 
-The page is up at once and the model loads behind it. The top bar reads the model name and its state in one line (`· Ready`, `· 42%` while it loads, `· Offline`); choosing a model in the picker loads it, and Unload (tap, then the check) is in the `…` menu beside the address and the language; a refused load or unload shows its error in the bar. `/health` and `/metrics`
+The page is up at once and the model loads behind it. The top bar shows the model's name with its state (a green mark when ready, `· 42%` and a progress line while it loads, `· Offline`); choosing a model in the picker loads it, and Unload (tap, then the check) is in the `…` menu beside the address and the language; a refused load or unload shows its error in the bar. `/health` and `/metrics`
 show the load: `load.percent` and `load.gib`, the GiB placed so far in one figure over every byte the model loads (a card, a second card, RAM, an n-gram table kept in RAM with `ple-io ram`). With [`--health-loading 503`](configuration/index.md), `/health` answers 503 with `progress`, `message` and `Retry-After` while a load runs, for a proxy in front that takes any 200 as ready. A failed start-up load ends the server. Requests wait during a load and get a 503 if it fails.
 
 ## Concurrent requests
@@ -121,30 +121,40 @@ view, not a transaction across all engine and router state; `/metrics`, `/slots`
 for external clients. Each SSE endpoint permits up to eight concurrent clients. The Logs tab receives live console
 lines from `/api/logs/stream`, reconnects from its last cursor, and reports server restarts or lines lost from the
 bounded buffer. Both log endpoints require the API key when one is configured; the page sends it in the Authorization
-header. The top of the page always shows:
+header. The page is served from `serve/web` as it is: no build step, no outside address, the fonts beside it.
 
+It follows the system's light or dark setting; the theme button in the top bar picks one and the browser keeps it
+(`wavefire.theme` in its local storage). The top of the console always shows:
 
 - Decode and prefill: the live rate with a 60 s chart; when idle, the last request's decode and the last prompt read of at least 512
   new tokens (a cached follow-up has no meaningful read rate). The decode number's tooltip has the best decode and the conversation
   cache; the prefill number's has the last prompt, its prefix cache hit and the best prefill (the fastest read listed when the
   server has none yet).
-- Experts: where the last request's expert lookups were served (VRAM, a peer card, CPU and RAM, the SSD), as a legend, and a map
-  of 640 experts sampled evenly from every layer (`experts_map`): its colour is where the expert lives now, its brightness how often
-  decode looked it up lately, an ember edge a lookup off the GPUs in the last second. A dense model shows its weights by bytes.
-  Experts on the SSD turn the heading amber.
-- With no model loaded, a slow field of basalt columns on its own (8 frames a second, paused while the tab is hidden, one still
-  frame under reduced motion).
+- Experts: where the last request's expert lookups were served (VRAM, a peer card, CPU and RAM, the SSD), as a legend, and a chip
+  of 576 cells over every layer (`experts_map`): a cell's tint is where its experts live now, its glow how much busier than most it
+  is. A dense model shows its weights by bytes. Experts on the SSD turn the heading amber.
+- The meters: draft acceptance (the slots' current or last requests), the context of the fullest slot, VRAM and RAM in use. A click
+  opens the tab with the details; a figure the server does not send has no meter.
+- With no model loaded, a slow field of die cells with the flame lit in them (8 frames a second, paused while the tab is hidden, one
+  still frame under reduced motion) and a button to the model menu.
 
-Under it, four tabs (keys `1` to `4`, `L` for the logs, or `#tab=req|slots|hw|logs` in the address):
+Under it, five tabs (keys `1` to `5`, `L` for the logs, or `#tab=req|stats|slots|hw|logs` in the address):
 
-- Requests: the queue, the recent requests, tokens per request, the last request, the best since the server started, the
-  conversation cache (`conversation`: `parked`, `bytes`, `evictions`, `refused`, `restored`, `restored_ms`) and the totals (`totals`).
+- Requests: the queue and the recent requests, each with its prompt, cache hit, rates, draft acceptance and expert hits.
+- Stats: tokens per request, the last request, the best since the server started, the conversation cache (`conversation`: `parked`,
+  `bytes`, `evictions`, `refused`, `restored`, `restored_ms`) and the totals (`totals`).
 - Slots: a card per slot with its current request, or for an idle slot its last one, its context and its drafting; past four
   slots, compact rows. With no model loaded the cards stay, empty.
 - Hardware: each card's load, power, temperature, VRAM and PCIe traffic, and the CPU, RAM, disk reads, experts in VRAM, driver and
   uptime.
 - Logs: the console lines, all or warnings only. The engine's long cache lines are shown short (`cache: restored 187k tokens in
   912 ms`); the log and `/api/logs` keep the raw line. The footer always shows the newest line and the request and token totals.
+
+Chat, in the top bar, tries the loaded model: beside the page on a wide window, over it on a narrow one, or across the whole page.
+While a reply runs, the line above the message field shows what the server is doing (tokens read of the prompt, then tok/s; with
+several requests running, only the time). Under each reply are the figures of its `timings`: generation speed, tokens, time to the
+first token, prompt speed (reads of at least 512 new tokens) and drafts accepted. The bar under the field is the context in use: the
+last reply's own token count plus an estimate of what was written since. The conversation stays in that browser tab.
 
 The engine's own figures, which the server asks for with `STATS` once the engine is ready:
 
