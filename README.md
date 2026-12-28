@@ -79,6 +79,10 @@ More: [building](docs/building.md), [running and the API](docs/running.md), [pla
 | Muse Glimmer 1.5 30B | Dense | Main kernels done for STQ packs |
 | Gemma 4, Inkling 2, Qwen3.8, Mistral 5, GLM, DeepSeek, Hy4, ERNIE | Both | Inherited code, not tested here ([models](docs/models/index.md)) |
 
+## Records
+
+[CHANGELOG.md](CHANGELOG.md) says what changed, with the measurements. [EXPERIMENTS.md](EXPERIMENTS.md) says what we tried that did not work, and why.
+
 ## Contributing
 
 Runs on an RX 9070 or 9070 XT, bug reports with a log, and native kernels are all useful. [CONTRIBUTING.md](CONTRIBUTING.md) has the rules; the short version is that a kernel comes with a parity test and a before-and-after measurement, and one that does not win is not merged.

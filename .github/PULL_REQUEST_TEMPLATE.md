@@ -30,6 +30,7 @@
 
 - [ ] I understand this change and can answer questions about it.
 - [ ] I ran the checks above myself, and the output is real.
+- [ ] CHANGELOG.md has a line for it, and EXPERIMENTS.md has what I tried that did not work.
 - [ ] It does one thing, and I searched for existing work on it.
 - [ ] It replaces the old path instead of adding a second one, and no test was weakened.
 - [ ] Ported work names its authors and its license allows it.

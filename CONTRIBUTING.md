@@ -68,12 +68,22 @@ Report all four runs. Sampled text can take another path after a change, so comp
 
 If you cannot run something, for example because you own no RDNA 4 card, say which test is missing. We may run it for you. A missing test you tell us about is fine; one we have to discover is not.
 
+## Write it down
+
+Two files are part of every change:
+
+- **[CHANGELOG.md](CHANGELOG.md)**: a line under "Unreleased" for anything a user or builder would notice, with the number behind it.
+- **[EXPERIMENTS.md](EXPERIMENTS.md)**: anything you tried that did not work, with what you ran, the numbers and the reason. Look there before you start, too.
+
+A pull request that only adds a well-measured failed experiment is a good pull request.
+
 ## Rules for code
 
 - **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
 - **Native kernels.** Write for RDNA 4's 16 x 16 x 16 products and its LDS banks, not around another vendor's shapes. [ROADMAP.md](ROADMAP.md#what-a-native-kernel-is) shows the difference.
 - **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
 - **Decode comes first.** A faster prompt must not slow down generation.
+- **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.
 - **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).
 - **Platform code stays in the platform layer**, with a Windows and a Linux body. See [platforms](docs/platforms.md).
 - **No shims, no dead code, no environment variables that change behaviour.** Remove what you replace.

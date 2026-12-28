@@ -1,0 +1,117 @@
+# Experiments
+
+What we tried, above all what did not work, and why. Read it before you start on something, and add to it when you finish. A failed attempt with numbers saves the next person a day, so it is as welcome as a fast kernel.
+
+## How to add one
+
+Newest first within its section, in this form. Keep the numbers even when they are disappointing.
+
+```
+### Short name of the idea
+- **Result:** no gain / slower / wrong output / refuted / works, not worth it
+- **Idea:** what should have got better, and why you thought so
+- **Test:** what you ran, on which card and commit
+- **Numbers:** before and after
+- **Why it failed:** what you know, and what you only suspect
+- **Try again if:** what would have to change
+```
+
+"It did not work" without a number does not count. If you do not know why it failed, write that.
+
+All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HIP SDK 7.2, December 2026.
+
+## Did not work
+
+### Nontemporal loads for gfx1200 in the GDN recurrence
+- **Result:** no gain
+- **Idea:** four `#if` lines in `gdn_dec_hip.cu` and `verify_kernels.cu` name gfx1201 and leave gfx1200 out, so our card might be on a slower path.
+- **Test:** Qwen4 NVFP4, two alternating runs each and a stage profile.
+- **Numbers:** the stage took 1.12 ms without and 1.11 with. Structured text: 225.5 and 224.9 tokens/s without, 225.1 and 224.8 with.
+- **Why it failed:** the state is read and written once a window, so the cache hint has nothing to save (suspected).
+- **Try again if:** the recurrence stops fitting in the cache.
+
+### Smaller or larger draft windows for Qwen4
+- **Result:** no gain
+- **Idea:** several kernels slow down past eight rows, so limiting a window to eight might win.
+- **Test:** `--spec 7`, `8` and `9`, one run each.
+- **Numbers:** conversation 106.0, 102.9, 103.0; structured 234.9, 237.1, 234.2; prose 89.6, 94.1, 93.6 tokens/s.
+- **Why it failed:** what a shorter window saves, it loses in accepted tokens.
+- **Try again if:** acceptance or the kernels past eight rows change a lot.
+
+### The n-gram table of Qwen4 in RAM, on 32 GB
+- **Result:** slower
+- **Idea:** the table is read from the SSD every window (1.4 ms at 3 tokens, 3.2 at 9), and RAM would be instant.
+- **Test:** `--ple-io ram` against `direct`, fresh text, two runs each.
+- **Numbers:** conversation 53 against 78-81 tokens/s, prose 68-70 against 81-83.
+- **Why it failed:** the table takes 10.7 GiB and left RAM for 1.9 GiB of experts instead of 5.6. The rest came from the SSD, which costs far more.
+- **Try again if:** the PC has 64 GB.
+
+### The wide output head past 32 columns
+- **Result:** slower there, so it stops at 32
+- **Idea:** use the new WMMA head at every width.
+- **Test:** `i8p_head_parity --bench`.
+- **Numbers:** 64 columns: 6.55 ms against 4.78 for the prompt path's product. 24 columns: 3.16 against 4.22.
+- **Why it failed:** it reads the weights again for every 16 columns.
+- **Try again if:** a tile holds more columns.
+
+### 2,048-token prompt chunks for Muse Glimmer
+- **Result:** works, not worth it
+- **Idea:** bigger chunks use the matrix cores better.
+- **Test:** ABBA at 8K and 16K prompts.
+- **Numbers:** 831, 829 to 857, 854 tokens/s at 8K; 847, 845 to 874, 875 at 16K. About 3%.
+- **Why it failed:** it gains, but takes VRAM a 16 GB card needs for context.
+- **Try again if:** the card has more VRAM.
+
+### One product for Muse Glimmer's gate and up matrices of different rates
+- **Result:** no gain
+- **Idea:** 36 of 52 layers have different rates and run as two products; Basalt merges them.
+- **Test:** ABBA, prompt and generation.
+- **Numbers:** 573.5 against 573.5 tokens/s, 81.6 ms a window in both.
+- **Why it failed:** not known. The merged product reads the same bytes and does the same arithmetic.
+- **Try again if:** the prompt kernel becomes bound by launches rather than by work.
+
+### Prefetching the next key tile in Muse Glimmer's prompt attention
+- **Result:** no gain
+- **Idea:** the same trick made the decode attention faster.
+- **Numbers:** none kept, which is a gap: we only noted no gain and registers spilled to memory.
+- **Why it failed:** the prompt kernel already uses most of its registers, so the prefetch spilled.
+- **Try again if:** the kernel needs fewer registers.
+
+### Scaling STQ weights at the end of the sum
+- **Result:** wrong output
+- **Idea:** move a factor of 4,096 out of the inner loop.
+- **Test:** `museglimmer_stq_dense_parity`.
+- **Why it failed:** the output bits changed, because the sums round differently.
+- **Try again if:** never for a drop-in kernel. It would need the quality suite.
+
+## Suspicions that measurement refuted
+
+### The GPU waits for the CPU's experts in Qwen4
+- **Result:** refuted
+- **Idea:** Brilliance computes experts that do not fit in VRAM on the GPU, over PCIe. Ours go to the CPU, so that wait might explain the time.
+- **Test:** `--wait-stats` with a clock-tick correction, since the counter reports 10 ns ticks as 1 ns.
+- **Numbers:** about 0.2 to 0.4 ms of a 21 ms window.
+- **Why it failed:** only about one expert a layer goes to the CPU, and it runs beside the GPU's own.
+- **Try again if:** far fewer experts fit in VRAM.
+
+### Windows delays the end of a window
+- **Result:** refuted for our case
+- **Idea:** ROCm has an open bug where graph launches on Windows finish late (ROCm/rocm-systems#15521).
+- **Test:** a timeline of the window on the host.
+- **Numbers:** the window's end was seen about 2 ms after the last layer rang, which is what the last experts and the output head take.
+- **Try again if:** the driver or the way we launch changes.
+
+### The first windows of a new width are slow because their graph is captured
+- **Result:** refuted
+- **Test:** timed the first and later windows of each width in Muse Glimmer.
+- **Numbers:** the same cost. We did not keep the figures.
+
+## Open questions
+
+- **Muse Glimmer at 235K tokens:** the kernels timed alone predict about 104 ms a window, and the server takes 179. A compile running beside it was the first suspect; a clean run ruled that out.
+- **Qwen4 varies between runs:** the same structured text once ran at 161 tokens/s and later at 201. Rows of the n-gram table that the SSD had not served recently are the suspect, not proven.
+- **After VRAM pressure:** when another program takes VRAM and gives it back, about 640 MB of ours stayed in shared memory. Seen once, not repeated.
+
+## Worked
+
+Changes that won are in the [changelog](CHANGELOG.md), with their numbers in the commit.
