@@ -7,6 +7,8 @@
 //   - SwiGLU + fused down input Hadamard-128 + MXFP8 quantization
 #include "stq_prompt_internal.cuh"
 
+#include "basalt/models/museglimmer/kernels.hpp"
+
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
@@ -420,117 +422,6 @@ __global__ void __launch_bounds__(kMxThreads, 1) stq_mxfp8_gemm_kernel(const MxG
         }
     };
 
-#if defined(BASALT_HIP_GFX12)
-    // Native RDNA4 (gfx12) 16x16x16 FP8 WMMA: 0 shuffles in K-loop, 2x fewer WMMAs, full 16x16 tiles.
-    // Per warp: 4 token tiles (64 tok) x 2 weight-row tiles (32 rows).
-    const int l_r = lane & 15, l_h = lane >> 4;
-    basalt::gpu::wmma_v8f32 acc[4][2];
-#pragma unroll
-    for (int mt = 0; mt < 4; ++mt) {
-#pragma unroll
-        for (int nt = 0; nt < 2; ++nt) acc[mt][nt] = {0, 0, 0, 0, 0, 0, 0, 0};
-    }
-
-#pragma unroll 1
-    for (int kt = 0; kt < nkt; ++kt) {
-        load_stage(0, kt);
-        __syncthreads();
-        const uint8_t* as = smem;
-        const uint8_t* bs = smem + kMxNS * kMxStageBytes;
-        const uint32_t* asc = reinterpret_cast<const uint32_t*>(as + kMxStageCodes);
-        const uint32_t* bsc = reinterpret_cast<const uint32_t*>(bs + kMxStageCodes);
-
-        const uint32_t sfb_u0 = bsc[warp_n * 32 + l_r];
-        const uint32_t sfb_u1 = bsc[warp_n * 32 + 16 + l_r];
-
-        auto step = [&]<int KS>() {
-            const float sb0 = ue8m0_to_f32((sfb_u0 >> (KS * 8)) & 0xFFu);
-            const float sb1 = ue8m0_to_f32((sfb_u1 >> (KS * 8)) & 0xFFu);
-            const int kb0 = KS * 32 + 8 * l_h;
-            const int kb1 = kb0 + 16;
-            basalt::gpu::wmma_v2i32 va0[4], va1[4];
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                const int tok_r = warp_m * 64 + mt * 16 + l_r;
-                const uint2 u0 = *reinterpret_cast<const uint2*>(as + sw128(tok_r, kb0));
-                const uint2 u1 = *reinterpret_cast<const uint2*>(as + sw128(tok_r, kb1));
-                va0[mt] = {(int) u0.x, (int) u0.y};
-                va1[mt] = {(int) u1.x, (int) u1.y};
-            }
-            const int wr0 = warp_n * 32 + l_r;
-            const int wr1 = wr0 + 16;
-            const uint2 v0_0 = *reinterpret_cast<const uint2*>(bs + sw128(wr0, kb0));
-            const uint2 v0_1 = *reinterpret_cast<const uint2*>(bs + sw128(wr0, kb1));
-            const uint2 v1_0 = *reinterpret_cast<const uint2*>(bs + sw128(wr1, kb0));
-            const uint2 v1_1 = *reinterpret_cast<const uint2*>(bs + sw128(wr1, kb1));
-            const basalt::gpu::wmma_v2i32 vb0_0 = {(int) v0_0.x, (int) v0_0.y};
-            const basalt::gpu::wmma_v2i32 vb0_1 = {(int) v0_1.x, (int) v0_1.y};
-            const basalt::gpu::wmma_v2i32 vb1_0 = {(int) v1_0.x, (int) v1_0.y};
-            const basalt::gpu::wmma_v2i32 vb1_1 = {(int) v1_1.x, (int) v1_1.y};
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                float sa[8];
-                const int abase = warp_m * 64 + mt * 16 + 8 * l_h;
-#pragma unroll
-                for (int r = 0; r < 8; ++r) sa[r] = ue8m0_to_f32((asc[abase + r] >> (KS * 8)) & 0xFFu);
-                basalt::gpu::wmma_v8f32 d0 = {0, 0, 0, 0, 0, 0, 0, 0};
-                basalt::gpu::wmma_v8f32 d1 = {0, 0, 0, 0, 0, 0, 0, 0};
-                d0 = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va0[mt], vb0_0, d0);
-                d0 = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va1[mt], vb0_1, d0);
-                d1 = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va0[mt], vb1_0, d1);
-                d1 = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(va1[mt], vb1_1, d1);
-#pragma unroll
-                for (int r = 0; r < 8; ++r) {
-                    acc[mt][0][r] = fmaf(d0[r], sa[r] * sb0, acc[mt][0][r]);
-                    acc[mt][1][r] = fmaf(d1[r], sa[r] * sb1, acc[mt][1][r]);
-                }
-            }
-        };
-        step.template operator()<0>();
-        step.template operator()<1>();
-        step.template operator()<2>();
-        step.template operator()<3>();
-        __syncthreads();
-    }
-
-    bk::pdl_launch_dependents();
-
-    const int grp = tid >> 7, i128 = tid & 127;
-    const uint16_t* svh_m = m == 0 ? a.svh0 : a.svh1;
-    const float sv = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + block_n * 128 + i128])) : 1.0f;
-    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y;
-    const int col_out = block_n * 128 + i128;
-    float* out_sm = reinterpret_cast<float*>(smem);
-    float* fw_sm = reinterpret_cast<float*>(smem + 64 * 128 * sizeof(float));
-    float* my_fw = fw_sm + grp * 128;
-    for (int half = 0; half < 2; ++half) {
-        if (warp_m == half) {
-            const int lr0 = warp_n * 32 + l_r;
-            const int lr1 = lr0 + 16;
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                const int lt_base = mt * 16 + 8 * l_h;
-#pragma unroll
-                for (int r = 0; r < 8; ++r) {
-                    out_sm[(lt_base + r) * 128 + lr0] = acc[mt][0][r];
-                    out_sm[(lt_base + r) * 128 + lr1] = acc[mt][1][r];
-                }
-            }
-        }
-        __syncthreads();
-        const int base_t = half * 64;
-        const int lim = min(64, max(0, a.M - (block_m * kMxBT + base_t)));
-        const int n_it = (lim + 1) >> 1;
-        for (int it = 0; it < n_it; ++it) {
-            const int lt = 2 * it + grp;
-            float v = out_sm[lt * 128 + i128];
-            if (svh_m) v = fwht128(v, my_fw, i128) * sv;
-            const int gt = block_m * 128 + base_t + lt;
-            if (gt < a.M) om[(size_t) gt * (size_t) a.ld_y + (size_t) col_out] = v;
-        }
-        __syncthreads();
-    }
-#else
     float acc[4][4][4] = {};
 #if !defined(BASALT_BACKEND_HIP)
     if (nkt > 0) {
@@ -663,8 +554,176 @@ __global__ void __launch_bounds__(kMxThreads, 1) stq_mxfp8_gemm_kernel(const MxG
         if (gt < a.M) om[(size_t) gt * (size_t) a.ld_y + (size_t) col_out] = v;
     }
 #endif
+}
+
+#if defined(BASALT_BACKEND_HIP)
+// The same product on RDNA 4: 128 tokens x 128 rows a block, 64 of K a step, 8 warps of 32 tokens x 64 rows (2 x 4 WMMA tiles).
+// The codes lie in 64-byte rows whose halves hold the K halves of a WMMA operand, so one 16-byte read serves two steps, XORed
+// by the row against bank conflicts; the scales are read once a step and kept as floats, a tile's eight side by side. Each 32 of
+// K sums from zero and is scaled into the FP32 total, in the shared kernel's order: the same bits.
+constexpr int kG12Codes = 128 * 64;
+union G12Lds {
+    struct {
+        uint8_t a[kG12Codes], w[kG12Codes];
+        float as[2][128], ws[2][128];
+    } k;
+    struct {
+        float out[32][128];   // the epilogue's tokens, a quarter of the block at a time
+        float fw[2][128];
+    } e;
+};
+
+__global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmArgs a) {
+#if defined(BASALT_HIP_GFX12)
+    using v4i32 = int32_t __attribute__((ext_vector_type(4)));
+    using basalt::gpu::wmma_v2i32;
+    using basalt::gpu::wmma_v8f32;
+    alignas(16) __shared__ G12Lds sm;
+
+    const int tid = (int) threadIdx.x;
+    const int warp = tid >> 5, lane = tid & 31;
+    const int wm = warp >> 1, wn = warp & 1;   // 32 tokens, 64 rows
+    const int l_r = lane & 15, l_h = lane >> 4;
+
+    const int n_tiles = a.strip_rows / 128;
+    const int pid = (int) (blockIdx.y * gridDim.x + blockIdx.x), n_m = (int) gridDim.y;
+    const int m = pid / n_m / n_tiles, block_n = pid / n_m % n_tiles, block_m = pid % n_m;
+    const int ks = a.K >> 5;
+    const size_t w_row0 = (size_t) m * (size_t) a.strip_rows + (size_t) block_n * 128;
+    const uint8_t* ac = a.a_codes + (size_t) m * (size_t) a.M * (size_t) a.K;
+    const uint8_t* asc = a.a_scales + (size_t) m * (size_t) a.M * (size_t) ks;
+
+    // a thread's part of a step: 16 bytes of K of rows r0 and r0 + 64, and one row's two scales
+    const int r0 = tid >> 2, col = tid & 3;
+    const int swz = (r0 >> 1) & 3, sub = (col & 1) << 3;
+    const int st0 = (((col >> 1) ^ swz) << 4) + sub, st1 = (((2 + (col >> 1)) ^ swz) << 4) + sub;
+    const int t0 = min(block_m * 128 + r0, a.M - 1), t1 = min(block_m * 128 + r0 + 64, a.M - 1);
+    const uint8_t* pa0 = ac + (size_t) t0 * (size_t) a.K + col * 16;
+    const uint8_t* pa1 = ac + (size_t) t1 * (size_t) a.K + col * 16;
+    const uint8_t* pw0 = a.w_codes + (w_row0 + (size_t) r0) * (size_t) a.K + col * 16;
+    const uint8_t* pw1 = pw0 + (size_t) 64 * (size_t) a.K;
+    const int sr = tid & 127;
+    const bool of_w = tid >= 128;
+    const uint8_t* ps = of_w ? a.w_scales + (w_row0 + (size_t) sr) * (size_t) ks
+                             : asc + (size_t) min(block_m * 128 + sr, a.M - 1) * (size_t) ks;
+
+    const int ar = wm * 32 + l_r, br = wn * 64 + l_r;
+    const int a01 = ((l_h * 2) ^ ((ar >> 1) & 3)) << 4, a23 = ((l_h * 2 + 1) ^ ((ar >> 1) & 3)) << 4;
+    const int b01 = ((l_h * 2) ^ ((br >> 1) & 3)) << 4, b23 = ((l_h * 2 + 1) ^ ((br >> 1) & 3)) << 4;
+
+    wmma_v8f32 acc[2][4];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+    auto lds_sync = []() {
+        asm volatile("s_wait_dscnt 0" ::: "memory");
+        __builtin_amdgcn_s_barrier_signal(-1);
+        __builtin_amdgcn_s_barrier_wait(-1);
+        asm volatile("" ::: "memory");
+    };
+    auto store = [&](const uint4& a0, const uint4& a1, const uint4& w0, const uint4& w1, uint32_t sc) {
+        *reinterpret_cast<uint2*>(&sm.k.a[r0 * 64 + st0]) = make_uint2(a0.x, a0.y);
+        *reinterpret_cast<uint2*>(&sm.k.a[r0 * 64 + st1]) = make_uint2(a0.z, a0.w);
+        *reinterpret_cast<uint2*>(&sm.k.a[(r0 + 64) * 64 + st0]) = make_uint2(a1.x, a1.y);
+        *reinterpret_cast<uint2*>(&sm.k.a[(r0 + 64) * 64 + st1]) = make_uint2(a1.z, a1.w);
+        *reinterpret_cast<uint2*>(&sm.k.w[r0 * 64 + st0]) = make_uint2(w0.x, w0.y);
+        *reinterpret_cast<uint2*>(&sm.k.w[r0 * 64 + st1]) = make_uint2(w0.z, w0.w);
+        *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st0]) = make_uint2(w1.x, w1.y);
+        *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st1]) = make_uint2(w1.z, w1.w);
+        float(*to)[128] = of_w ? sm.k.ws : sm.k.as;
+        to[0][sr] = ue8m0_to_f32(sc & 0xFFu);
+        to[1][sr] = ue8m0_to_f32((sc >> 8) & 0xFFu);
+    };
+    // 32 of K: both WMMA steps of every tile from zero, then into the totals at the block's scales
+    auto block = [&](int b, const v4i32 (&A)[2], const v4i32 (&B)[4]) {
+        float sb[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sb[j] = sm.k.ws[b][wn * 64 + j * 16 + l_r];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const float4* sp = reinterpret_cast<const float4*>(&sm.k.as[b][wm * 32 + i * 16 + 8 * l_h]);
+            const float4 s0 = sp[0], s1 = sp[1];
+            const float sa[8] = {s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w};
+            const wmma_v2i32 x0 = {A[i][0], A[i][1]}, x1 = {A[i][2], A[i][3]};
+            wmma_v8f32 d[4];
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                d[j] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(x0, wmma_v2i32{B[j][0], B[j][1]},
+                                                                            wmma_v8f32{0, 0, 0, 0, 0, 0, 0, 0});
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                d[j] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(x1, wmma_v2i32{B[j][2], B[j][3]}, d[j]);
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+#pragma unroll
+                for (int r = 0; r < 8; ++r) acc[i][j][r] = fmaf(d[j][r], sa[r] * sb[j], acc[i][j][r]);
+        }
+    };
+    auto compute = [&]() {
+        v4i32 A[2], B[4];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) A[i] = *reinterpret_cast<const v4i32*>(&sm.k.a[(ar + i * 16) * 64 + a01]);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) B[j] = *reinterpret_cast<const v4i32*>(&sm.k.w[(br + j * 16) * 64 + b01]);
+        block(0, A, B);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) A[i] = *reinterpret_cast<const v4i32*>(&sm.k.a[(ar + i * 16) * 64 + a23]);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) B[j] = *reinterpret_cast<const v4i32*>(&sm.k.w[(br + j * 16) * 64 + b23]);
+        block(1, A, B);
+    };
+
+    uint4 a0 = *reinterpret_cast<const uint4*>(pa0), a1 = *reinterpret_cast<const uint4*>(pa1);
+    uint4 w0 = *reinterpret_cast<const uint4*>(pw0), w1 = *reinterpret_cast<const uint4*>(pw1);
+    uint32_t sc = *reinterpret_cast<const uint16_t*>(ps);
+    store(a0, a1, w0, w1, sc);
+    lds_sync();
+#pragma unroll 1
+    for (int k = 64; k < a.K; k += 64) {   // the next step's loads run beside this one's products
+        a0 = *reinterpret_cast<const uint4*>(pa0 + k), a1 = *reinterpret_cast<const uint4*>(pa1 + k);
+        w0 = *reinterpret_cast<const uint4*>(pw0 + k), w1 = *reinterpret_cast<const uint4*>(pw1 + k);
+        sc = *reinterpret_cast<const uint16_t*>(ps + (k >> 5));
+        __builtin_amdgcn_sched_barrier(0);
+        compute();
+        lds_sync();
+        store(a0, a1, w0, w1, sc);
+        lds_sync();
+    }
+    compute();
+    __syncthreads();
+
+    // the output's Hadamard-128 and svh, 32 tokens at a time
+    const int grp = tid >> 7, i128 = tid & 127;
+    const uint16_t* svh_m = m == 0 ? a.svh0 : a.svh1;
+    const float sv = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + block_n * 128 + i128])) : 1.0f;
+    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y;
+    const int col_out = block_n * 128 + i128;
+#pragma unroll 1
+    for (int q = 0; q < 4; ++q) {
+        if (wm == q) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j)
+#pragma unroll
+                    for (int r = 0; r < 8; ++r) sm.e.out[i * 16 + 8 * l_h + r][wn * 64 + j * 16 + l_r] = acc[i][j][r];
+        }
+        __syncthreads();
+        const int base_t = block_m * 128 + q * 32;
+        const int lim = min(32, max(0, a.M - base_t));
+        for (int it = 0; it < (lim + 1) >> 1; ++it) {
+            const int lt = 2 * it + grp;
+            float v = sm.e.out[lt][i128];
+            if (svh_m) v = fwht128(v, sm.e.fw[grp], i128) * sv;
+            if (base_t + lt < a.M) om[(size_t) (base_t + lt) * (size_t) a.ld_y + (size_t) col_out] = v;
+        }
+        __syncthreads();
+    }
 #endif
 }
+#endif
 
 // ---- Stage 3: SwiGLU (inputs already Hadamard*svh from GEMM epilogue) + fused down Hadamard-128 + MXFP8 quant --------
 
@@ -758,6 +817,13 @@ void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8
     MxGemmArgs a{a_codes, a_scales, w_codes, w_scales, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
     const dim3 grd((unsigned) (n_mat * (strip_rows / kMxBR)), (unsigned) ((M + kMxBT - 1) / kMxBT));
     const dim3 blk(kMxThreads);
+#if defined(BASALT_BACKEND_HIP)
+    if (bf16_gemm_scaled_supported()) {   // an RDNA 4 card
+        bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel, grd, blk, 0, st, a);
+        check_cuda_mx("stq_mxfp8_gemm_gfx12");
+        return;
+    }
+#endif
     bk::launch_pdl(stq_mxfp8_gemm_kernel, grd, blk, kMxSmemBytes, st, a);
     check_cuda_mx("stq_mxfp8_gemm");
 }
