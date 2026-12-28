@@ -5,10 +5,6 @@
 # own option parsing (the server's flags, not the engine's).
 set(_flag_dirs src/program/cli src/program/generate src/program/serve src/model)
 foreach(_m IN LISTS BASALT_MODELS)
-  # qwen35moe has no sources of its own: it is the qwen35 library's second architecture id
-  if(_m STREQUAL "qwen35moe")
-    set(_m qwen35)
-  endif()
   list(APPEND _flag_dirs src/models/${_m})
 endforeach()
 list(REMOVE_DUPLICATES _flag_dirs)
