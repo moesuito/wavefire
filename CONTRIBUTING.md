@@ -46,7 +46,7 @@ These come from Basalt and Caldera, and we keep them because they catch real mis
 | A new default or limit | A measurement on an RDNA 4 card that justifies it |
 | Documentation | That the commands you wrote work |
 
-**Parity.** A kernel of the decode window or the prompt path is compared with a double-precision reference on the CPU, on random data and at the model's real sizes. The kernel it replaces can be a second reference, never the only one: both may be wrong. The test
+**Parity.** A kernel of the decode window or the prompt path is compared with a double-precision reference on the CPU, on random data and at the model's real sizes. The kernel it replaces can be a second reference, never the only one: both may be wrong. The test Which test covers which kernel is in [docs/kernel-tests.md](docs/kernel-tests.md): update it with the kernel.
 
 - calls the function the engine calls, with the arguments that lead to the same kernel on RDNA 4. Trace the dispatch: two tests carried a kernel's name while running another one;
 - covers every width the engine can send it, and one past each limit where the kernel changes;
