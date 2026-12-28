@@ -13,6 +13,8 @@ const Kernel& bf16(int nt);
 const Kernel& q8(int nt);
 const Kernel& nvfp4(int nt);
 const Kernel& nvfp4_swiglu(int nt);
+/// RDNA 3 (gfx11) kernel for NVFP4 matrices (window_gemm_g11.cu); false when it does not take the call.
+bool nvfp4_g11(const Call& c, const void* act, int T, void* stream);
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW, int CS = 1> Kernel make_kernel() {
     using C = Cfg<F, RS, NM, CH, ST>;

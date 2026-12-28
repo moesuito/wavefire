@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -428,6 +429,8 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
         if (c.fmt == Format::Nvfp4 && c.m[i].rows % 128 != 0) refuse("NVFP4 rows not a multiple of 128", c);
         if (c.m[i].row_scales && c.fmt != Format::F8) refuse("a scale per row on a matrix other than F8", c);
     }
+    static const bool g11 = [] { const char* e = std::getenv("BASALT_WG_G11"); return !e || std::atoi(e) != 0; }();
+    if (g11 && detail::nvfp4_g11(c, act, T, stream)) return check("window gemm: g11");
     const int64_t pr = part_rows(c);
     if (p.ks > 1 && ((size_t) groups * p.ks * kRows * pr > ws.partial_floats || (size_t) groups * p.tiles > ws.tickets_n))
         refuse("workspace too small", c);

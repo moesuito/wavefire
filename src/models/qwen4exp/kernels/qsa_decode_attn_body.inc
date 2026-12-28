@@ -285,6 +285,9 @@ __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict_
     }
 }
 
+#if defined(BASALT_BACKEND_HIP) && Q4_GFX11_MOE
+#include "qsa_dec_gfx11.inc"
+#endif
 #define ATTN_CHUNK(M) attn_chunk_kernel<M>
 
 }  // namespace
@@ -310,6 +313,17 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     const float scale = 1.0f / sqrtf((float) HD);
     const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     cudaStream_t st = (cudaStream_t) stream;
+#if defined(BASALT_BACKEND_HIP) && Q4_GFX11_MOE
+    const int g11 = qsa_g11_on();
+    const bool g11_c = (g11 & 1) != 0 && (kv_mode == 1 || kv_mode == 4);
+    if (g11_c && kv_mode == 1)
+        qsa_g11_chunk_kernel<1><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                                                          part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+    else if (g11_c)
+        qsa_g11_chunk_kernel<4><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                                                          part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+    else
+#endif
     if (kv_mode == 7)
         ATTN_CHUNK(7)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
@@ -328,6 +342,12 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     else
         ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+#if defined(BASALT_BACKEND_HIP) && Q4_GFX11_MOE
+    if ((g11 & 2) != 0)
+        qsa_g11_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn,
+                                                                                        stride, q_full, attn_gated, xq);
+    else
+#endif
     attn_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks,
                                                                                   attn, stride, q_full, attn_gated, xq);
     const cudaError_t e = cudaGetLastError();

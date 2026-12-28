@@ -41,12 +41,13 @@ __device__ __forceinline__ float i8_value(int acc, float sa, float sw) { return 
 
 // lane L's blocks of a row (L and L + 32): bits 4..7, and with Low bits 0..3
 template <bool Low, bool Stream>
-__device__ __forceinline__ void load_row(const uint8_t* __restrict__ row, int lane, i8p::Block (&b)[2]) {
+__device__ __forceinline__ void load_row(const uint8_t* __restrict__ w, int64_t row_idx, int lane, i8p::Block (&b)[2]) {
+    const uint8_t* __restrict__ row = w + (size_t) row_idx * i8p::kRowBytes;
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
         const int blk = lane + 32 * i;
-        const uint4* h = reinterpret_cast<const uint4*>(row + i8p::hi4_at(blk));
-        const uint4* l = reinterpret_cast<const uint4*>(row + i8p::lo4_at(blk));
+        const uint4* h = reinterpret_cast<const uint4*>(row + i8p::hi4_at(blk, row_idx));
+        const uint4* l = reinterpret_cast<const uint4*>(row + i8p::lo4_at(blk, row_idx));
         if constexpr (Stream) {
 #if defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX11)
             using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
@@ -135,13 +136,13 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
     if (keep == 0) {
         const int row0 = blockIdx.x * WPB + warp, stride = gridDim.x * WPB;
         // the weights are constant: the first row before the wait (a listed row's id may be the launch before's output)
-        if (ids == nullptr && row0 < n_rows) load_row<true, true>(w + (size_t) row0 * i8p::kRowBytes, lane, cur);
+        if (ids == nullptr && row0 < n_rows) load_row<true, true>(w, row0, lane, cur);
         pdl_wait();
         if (ids != nullptr && row0 < n_rows)
 #if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-            load_row<true, true>(w + (size_t) max(ids[row0], 0) * i8p::kRowBytes, lane, cur);
+            load_row<true, true>(w, max(ids[row0], 0), lane, cur);
 #else
-            load_row<true, false>(w + (size_t) max(ids[row0], 0) * i8p::kRowBytes, lane, cur);
+            load_row<true, false>(w, max(ids[row0], 0), lane, cur);
 #endif
         load_x<NC>(x, sx);
         if (tid < NC) sa[tid] = xs[tid];
@@ -151,11 +152,11 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
             if (i + stride < n_rows) {
                 const int rn = ids != nullptr ? max(ids[i + stride], 0) : i + stride;
 #if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-                if (ids != nullptr) load_row<true, true>(w + (size_t) rn * i8p::kRowBytes, lane, nxt);
+                if (ids != nullptr) load_row<true, true>(w, rn, lane, nxt);
 #else
-                if (ids != nullptr) load_row<true, false>(w + (size_t) rn * i8p::kRowBytes, lane, nxt);
+                if (ids != nullptr) load_row<true, false>(w, rn, lane, nxt);
 #endif
-                else load_row<true, true>(w + (size_t) rn * i8p::kRowBytes, lane, nxt);
+                else load_row<true, true>(w, rn, lane, nxt);
             }
             int s[NC];
             row_sums<NC>(cur, sx, lane, s);
@@ -189,16 +190,16 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
     __syncthreads();
     const int n = cnt;
 #if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-    if (warp < n) load_row<true, true>(w + (size_t) (r0 + (int) (list[warp] & 0xffffu)) * i8p::kRowBytes, lane, cur);
+    if (warp < n) load_row<true, true>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
 #else
-    if (warp < n) load_row<true, false>(w + (size_t) (r0 + (int) (list[warp] & 0xffffu)) * i8p::kRowBytes, lane, cur);
+    if (warp < n) load_row<true, false>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
 #endif
     for (int i = warp; i < n; i += WPB) {
         if (i + WPB < n)
 #if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-            load_row<true, true>(w + (size_t) (r0 + (int) (list[i + WPB] & 0xffffu)) * i8p::kRowBytes, lane, nxt);
+            load_row<true, true>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
 #else
-            load_row<true, false>(w + (size_t) (r0 + (int) (list[i + WPB] & 0xffffu)) * i8p::kRowBytes, lane, nxt);
+            load_row<true, false>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
 #endif
         int s[NC];
         row_sums<NC>(cur, sx, lane, s);
@@ -244,7 +245,7 @@ __global__ void __launch_bounds__(NT) i8p_screen_kernel(const uint8_t* __restric
     const int keep = __ldg(k);   // set before the launch
     const int row0 = blockIdx.x * WPB + warp, stride = gridDim.x * WPB;
     i8p::Block cur[2], nxt[2];
-    if (keep != 0 && row0 < n_out) load_row<false, true>(w + (size_t) row0 * i8p::kRowBytes, lane, cur);   // constant
+    if (keep != 0 && row0 < n_out) load_row<false, true>(w, row0, lane, cur);   // constant
     pdl_wait();
     if (keep == 0) return;   // the exact pass takes every row
     load_x<NC>(x, sx);
@@ -284,7 +285,7 @@ __global__ void __launch_bounds__(NT) i8p_screen_kernel(const uint8_t* __restric
     const int lo = lane < NC ? off[lane][0] : 0, hi = lane < NC ? off[lane][1] : 0;
     const float sal = lane < NC ? sa[lane] : 0.0f;
     for (int row = row0; row < n_out; row += stride) {
-        if (row + stride < n_out) load_row<false, true>(w + (size_t) (row + stride) * i8p::kRowBytes, lane, nxt);
+        if (row + stride < n_out) load_row<false, true>(w, row + stride, lane, nxt);
         uint32_t h[2][8];
         i8p::hi4(cur[0], h[0]);
         i8p::hi4(cur[1], h[1]);
@@ -475,8 +476,8 @@ __global__ void __launch_bounds__(NT) i8p_pack_kernel(uint8_t* __restrict__ w, i
             hi4[p] = h;
             lo4[p] = l;
         }
-        *reinterpret_cast<uint4*>(row + i8p::hi4_at(blk)) = make_uint4(hi4[0], hi4[1], hi4[2], hi4[3]);
-        *reinterpret_cast<uint4*>(row + i8p::lo4_at(blk)) = make_uint4(lo4[0], lo4[1], lo4[2], lo4[3]);
+        *reinterpret_cast<uint4*>(row + i8p::hi4_at(blk, r)) = make_uint4(hi4[0], hi4[1], hi4[2], hi4[3]);
+        *reinterpret_cast<uint4*>(row + i8p::lo4_at(blk, r)) = make_uint4(lo4[0], lo4[1], lo4[2], lo4[3]);
     }
 }
 

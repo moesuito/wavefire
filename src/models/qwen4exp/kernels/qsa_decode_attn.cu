@@ -33,14 +33,18 @@ static_assert(kShapeCount == 3, "each shape runs a copy of this file's code belo
 // the code once for each width it holds: Flash-Next's copy is the code it always had
 #define Q4_NS q4_flash
 #define Q4_SHAPE kFlash
+#define Q4_GFX11_MOE 0
 #include "qsa_decode_attn_body.inc"
 #undef Q4_NS
 #undef Q4_SHAPE
+#undef Q4_GFX11_MOE
 #define Q4_NS q4_moe
 #define Q4_SHAPE kMoe
+#define Q4_GFX11_MOE 1   // 8 query heads per key head
 #include "qsa_decode_attn_body.inc"
 #undef Q4_NS
 #undef Q4_SHAPE
+#undef Q4_GFX11_MOE
 // Qwen4-35B-A3B's query heads is Qwen4-MoE's: it runs that copy
 static_assert(kA3b.heads == kMoe.heads, "the copy kA3bShape dispatches to has its query heads");
 

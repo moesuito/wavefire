@@ -40,7 +40,9 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
     const size_t C = kChunk, E = (size_t) g.n_embd, qd = (size_t) g.n_head * g.hd, kd = (size_t) g.n_kv * g.hd, F = (size_t) g.n_ff;
     const bool use_draft = drafter && g.draft.layers > 0;
     io_ = c.take<int32_t>(2 * C);
-    x_ = c.take<float>(C * E), tmp_ = c.take<float>(C * E), mlp_ = c.take<float>(C * E);
+    x_ = c.take<float>(C * E);
+    const size_t idle_at = (c.at + 255) & ~(size_t) 255;
+    tmp_ = c.take<float>(C * E), mlp_ = c.take<float>(C * E);
     // Lay out qp_, qg_, att_ contiguously with qp_ first: during attn_qgkv (writes qg_) and attn_output (reads att_)
     // qp_ is dead and holds STQ's single-matrix hi_in[0]; during the MLP all three (qp_ + qg_ + att_) are dead and hold
     // both hi_in[0..1] and hi_down, saving ~130 MiB per card without touching attention/MLP lifetimes.
@@ -50,8 +52,11 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
     qg_ = c.take<float>(C * (2 * qd + 2 * kd));
     att_ = c.take<float>(C * qd);
     const size_t attn_pool_bytes = c.at - qp_at;
-    a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd))), a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
-    gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
+    // The FP4 inputs; the FP16 ones (mx_) live in tmp_ and the attention's buffers. A split keeps to FP4 and never gets here with both.
+    if (!prompt_g11_here() || has_stq) {
+        a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd))), a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
+        gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
+    }
     if (has_stq) {
         const int64_t max_e = (int64_t) std::max(E, qd);
         const size_t hi_in_one = C * (size_t) max_e * sizeof(uint16_t);
@@ -77,9 +82,11 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
         stq_ = StqPromptScratch{};
     }
     wb_ = nullptr, blas_ws_ = nullptr, zero_ = nullptr, dacc_ = nullptr, dact_ = nullptr, cpos_ = nullptr;
+    if (use_draft && (force_blas || !bf16_gemm_scaled_supported()))
+        wb_ = c.take<uint16_t>(E * E);   // the drafter's matrices (its fc blocks [E][E] the largest); beside mlp_: attn_prompt_g11's room
+    idle_ = (size_t) (c.at - idle_at);
     if (use_draft) {
         if (force_blas || !bf16_gemm_scaled_supported()) {
-            wb_ = c.take<uint16_t>(E * E);   // the drafter's matrices (its fc blocks [E][E] the largest)
             blas_ws_ = c.take<uint8_t>(kBlasWorkspace);
             zero_ = c.take<float>(1);
         }
@@ -152,7 +159,41 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
         cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
         cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
     }
+    mx_ = prompt_g11_here() && !m.pack().has_stq;
+    if (mx_ && m.cut().split()) {
+        err = "a split over several cards needs BASALT_GLIMMER_PROMPT=0";
+        return false;
+    }
+    if (mx_ && !factors(err)) return false;
     return unpark(err);
+}
+
+// Every layer's power of two that brings its inputs near FP16's top: a normed row's values are at most sqrt(E) |w|; the
+// SwiGLU's have the release's calibrated largest value (6 * 448 input scales), with room for 32 times that.
+bool PromptPath::factors(std::string& err) {
+    const Geometry& g = m_->geo();
+    std::vector<float> w((size_t) g.n_embd);
+    const auto below = [](float top, float most) { return most > 0.f && std::isfinite(most) ? std::exp2(std::floor(std::log2(top / most))) : 1.f; };
+    const auto normed = [&](const float* v, float& f) {
+        if (cudaMemcpy(w.data(), v, w.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+        float most = 0.f;
+        for (float x : w) most = std::max(most, std::fabs(x));
+        f = below(65504.f, most * std::sqrt((float) g.n_embd));
+        return true;
+    };
+    f_attn_.resize((size_t) g.n_layers), f_ffn_.resize((size_t) g.n_layers), f_down_.resize((size_t) g.n_layers);
+    for (int l = 0; l < g.n_layers; ++l) {
+        const LayerWeights& lw = m_->layer(l);
+        float s = 0.f;
+        if (!normed(lw.attn_norm, f_attn_[(size_t) l]) || !normed(lw.ffn_norm, f_ffn_[(size_t) l]) ||
+            cudaMemcpy(&s, lw.in_down, 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            err = "cannot read the norms for the prompt path";
+            return false;
+        }
+        f_down_[(size_t) l] = below(65504.f / 32.f, s * 6.f * 448.f);
+    }
+    return true;
 }
 
 void PromptPath::park() {
@@ -246,7 +287,8 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     bk::PdlScope pdl(m.pack().has_stq, true);
     // a layer's attention input, its norm on the card of the layer before (model.cpp): the next layer's at a layer's end
     const auto attn_input = [&](int l) {
-        if (m.layer(l).stq_qgkv.blob) stq_rms_norm_f32(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, tmp_, st);
+        if (mx_) prompt_g11_f16(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, f_attn_[(size_t) l], reinterpret_cast<uint16_t*>(tmp_), st);
+        else if (m.layer(l).stq_qgkv.blob) stq_rms_norm_f32(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, tmp_, st);
         else fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st);
     };
     if (l0 == 0) attn_input(0);
@@ -259,7 +301,11 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         }
         const LayerWeights& w = m.layer(l);
         const LayerShape& s = w.sh;
-        if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
+        // The prompt path's last layer gives nothing but its keys and values: no logits, no tap after it.
+        const bool last = mx_ && l + 1 == g.n_layers && kTapLayers[kTaps - 1] < l;
+        if (mx_) prompt_g11_rows(w.qgkv.w, w.qgkv.scale, QG, last ? 2 * qd : 0, last ? 2 * kd : QG, E, reinterpret_cast<const uint16_t*>(tmp_),
+                                 f_attn_[(size_t) l], rows, qg_, QG, st);
+        else if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
         else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         Prep p;
         p.q = qg_, p.k = qg_ + 2 * qd, p.v = qg_ + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG, p.pos = pos;
@@ -267,18 +313,32 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         p.q_out = qp_;
         p.kv.c[0] = caches[(size_t) l];
         attn_prep(p, rows, st);
+        if (last) {
+            if (paced) cudaEventRecord(pace_[(l / kSlice) % 2], st);
+            break;
+        }
         AttnPrompt a;
         a.q = qp_, a.pos0 = pos0, a.gate = qg_ + qd, a.ld_gate = QG, a.sh = s, a.kv_type = m.layer_kv_type(l), a.kv = caches[(size_t) l];
         a.out = att_;
-        attn_prompt(a, rows, st);
-        if (w.stq_o.blob) {
+        // tmp_, mlp_ and wb_, side by side, hold nothing during the FP16 path's attention.
+        if (!(mx_ && attn_prompt_g11(a, rows, tmp_, idle_, st))) attn_prompt(a, rows, st);
+        if (mx_) {   // qp_ (the queries) is spent
+            prompt_g11_f16(att_, nullptr, 0.f, rows, (int) qd, 1.f, reinterpret_cast<uint16_t*>(qp_), st);
+            prompt_g11_product(w.o.w, w.o.scale, E, qd, reinterpret_cast<const uint16_t*>(qp_), 1.f, rows, tmp_, E, st);
+        } else if (w.stq_o.blob) {
             stq_prompt_gemm(dense_of(w.stq_o), att_, false, tmp_, E, rows, stq_, st);
         } else {
             fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
             fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, tmp_, E, false, st);
         }
         add_norm(x_, tmp_, w.post_attn, g.post_eps, rows, E, st);
-        if (w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {
+        if (mx_) {   // qp_, qg_ and att_, one after the other, are spent: the SwiGLU's rows
+            uint16_t *in = reinterpret_cast<uint16_t*>(tmp_), *mid = reinterpret_cast<uint16_t*>(qp_);
+            const float fi = f_ffn_[(size_t) l], fd = f_down_[(size_t) l];
+            prompt_g11_f16(x_, w.ffn_norm, g.rms_eps, rows, E, fi, in, st);
+            prompt_g11_swiglu(w.gate.w, w.up.w, w.gate.scale, w.up.scale, F, E, in, fi, rows, mid, fd, st);
+            prompt_g11_product(w.down.w, w.down.scale, E, F, mid, fd, rows, mlp_, E, st);
+        } else if (w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {
             stq_prompt_norm_mlp(dense_of(w.stq_gate), dense_of(w.stq_up), dense_of(w.stq_down), x_, w.ffn_norm,
                                 g.rms_eps, mlp_, E, rows, stq_, st);
         } else if (!w.stq_gate.blob && !w.stq_up.blob && !w.stq_down.blob) {

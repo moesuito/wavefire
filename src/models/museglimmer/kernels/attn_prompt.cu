@@ -66,7 +66,7 @@ struct alignas(64) MapArg {
 // Native dual-transpose FlashAttention-2 prompt kernel for HIP (RDNA4/RDNA3 WMMA, RDNA2 fdot2).
 // S^T = K * Q^T (M=16 keys, N=16 query rows, K=16 dims), O^T = V^T * P^T (M=16 dims, N=16 query rows, K=16 keys).
 // Each warp owns 16 (head, pos) rows with lane & 15 = query row, so softmax needs only one xor-16 shuffle.
-constexpr int kHipWarps = 4;
+constexpr int kHipWarps = 8;
 constexpr int kHipThreads = kHipWarps * 32;
 constexpr int kHipKeys = 32;
 constexpr int kHipSub = kHipKeys / 16;
@@ -485,7 +485,12 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
                 const int k_hi = min(kHipKeys - 1, rhi - tile * kHipKeys);
                 for (int k = k_lo; k <= k_hi; ++k) {
                     const int sb_k = k >> 4, ki_k = k & 15;
-                    const float pk = static_cast<float>(pf[sb_k][ki_k]);
+                    // Select the vector first so pf does not spill to scratch memory on gfx11.
+                    vf16 pick = pf[0];
+#pragma unroll
+                    for (int sb = 1; sb < kHipSub; ++sb)
+                        if (sb == sb_k) pick = pf[sb];
+                    const float pk = static_cast<float>(pick[ki_k]);
 #pragma unroll
                     for (int dt = 0; dt < KS; ++dt)
 #pragma unroll

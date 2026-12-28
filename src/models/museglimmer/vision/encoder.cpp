@@ -109,7 +109,7 @@ struct ImageEncoder::Impl {
         r.layer[1] = take(ls.bytes);
         r.fc1w = (uint16_t*) take((uint64_t) F * W * 2);
         r.x = (float*) take((uint64_t) n * W * 4);
-        r.big1_bytes = std::max({(uint64_t) 3 * n * W * 2, (uint64_t) n * kPatchRow * 4, (uint64_t) m * E * 4,
+        r.big1_bytes = std::max({(uint64_t) 3 * ((n + 15) / 16 * 16) * W * 2, (uint64_t) n * kPatchRow * 4, (uint64_t) m * E * 4,
                                  (uint64_t) m * 4 * W * 2});
         r.big1 = take(r.big1_bytes);
         r.big2_bytes = std::max({(uint64_t) n * W * 4, (uint64_t) m * P * 4});
@@ -420,12 +420,22 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         err = "the encoder's attention table";
         return false;
     }
+    // The attention on gfx11's matrix units reads tiles of 16 rows; its table is each tile's key tiles, windows' then the frame's.
+    const int tiles = (n + 15) / 16;
+    bool g11 = attention_g11_here() && (size_t) tiles * 16 <= 2 * (size_t) Impl::max_blocks(m.region_patches) * sizeof(AttnBlock);
+    std::vector<int32_t> span;
+    for (size_t w = 0, i0 = 0; g11 && w < wins.size(); i0 += (size_t) wins[w++]) {
+        g11 = i0 % 16 == 0;
+        for (int t = 0; g11 && t < wins[w]; t += 16) span.push_back((int32_t) (i0 / 16)), span.push_back((int32_t) ((i0 + (size_t) wins[w] + 15) / 16));
+    }
+    for (int t = 0; g11 && t < tiles; ++t) span.push_back(0), span.push_back(tiles);
     const size_t frame = (size_t) n * 14 * 14 * 3;
     std::vector<int32_t> place((size_t) n);   // each raster patch's place in the window order
     for (int i = 0; i < n; ++i) place[(size_t) order[(size_t) i]] = i;
     ok = cuda_ok(cudaMemcpyAsync(r.order, order.data(), order.size() * 4, cudaMemcpyHostToDevice, s), "the window order", err) &&
          cuda_ok(cudaMemcpyAsync(r.at, place.data(), place.size() * 4, cudaMemcpyHostToDevice, s), "the window order", err) &&
-         cuda_ok(cudaMemcpyAsync(r.blocks, tab.data(), tab.size() * sizeof(AttnBlock), cudaMemcpyHostToDevice, s), "the blocks", err) &&
+         cuda_ok(cudaMemcpyAsync(r.blocks, g11 ? (const void*) span.data() : tab.data(), g11 ? span.size() * 4 : tab.size() * sizeof(AttnBlock),
+                                 cudaMemcpyHostToDevice, s), "the blocks", err) &&
          cuda_ok(cudaMemcpyAsync(r.rgb, a.px.data(), frame, cudaMemcpyHostToDevice, s), "the picture", err) &&
          (!b || cuda_ok(cudaMemcpyAsync(r.rgb + frame, b->px.data(), frame, cudaMemcpyHostToDevice, s), "the picture", err));
     if (!ok) return false;
@@ -500,6 +510,13 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     uint16_t* q = (uint16_t*) r.big1;
     uint16_t* k = q + (size_t) n * W;
     uint16_t* v = k + (size_t) n * W;
+    if (g11) {   // whole tiles; the rows after n hold no key, but no NaN either
+        k = q + (size_t) tiles * 16 * W;
+        v = k + (size_t) tiles * 16 * W;
+        if (tiles * 16 != n)
+            ok = ok && cuda_ok(cudaMemsetAsync(q, 0, (size_t) 3 * tiles * 16 * W * 2, s), "the tiles", err) &&
+                 cuda_ok(cudaStreamSynchronize(s), "the tiles", err);
+    }
     float* att = (float*) r.big2;
     for (int l = 0; ok && l < g.layers; ++l) {
         const int bi = l & 1;
@@ -511,9 +528,11 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
             const int rc = std::min(kChunk, n - r0);
             launch_ln_mx8(r.x + (size_t) r0 * W, F32(m.ls.ln1w), F32(m.ls.ln1b), rc, W, g.eps, r.act, s);
             mx8(L + m.ls.qkv, 3 * W, W, rc, r.cbuf);
-            launch_qkv(r.cbuf, F32(m.ls.qkv_b), r.order, r.inv, gw, r0, rc, n, H, q, k, v, s);
+            if (g11) launch_qkv_g11(r.cbuf, F32(m.ls.qkv_b), r.order, r.inv, gw, r0, rc, n, H, q, k, v, s);
+            else launch_qkv(r.cbuf, F32(m.ls.qkv_b), r.order, r.inv, gw, r0, rc, n, H, q, k, v, s);
         }
-        if (g.full[(size_t) l]) launch_attention(q, k, v, r.blocks + n_win, n_full, n, H, att, s);
+        if (g11) launch_attention_g11(q, k, v, (const int32_t*) r.blocks + (g.full[(size_t) l] ? 2 * tiles : 0), n, H, att, s);
+        else if (g.full[(size_t) l]) launch_attention(q, k, v, r.blocks + n_win, n_full, n, H, att, s);
         else launch_attention(q, k, v, r.blocks, n_win, n, H, att, s);
         for (int r0 = 0; r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
