@@ -15,12 +15,11 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import struct
 import tempfile
 from pathlib import Path
 
 import numpy as np
-
-from dfly_attach import read_header
 
 SECTION = "dflash2"
 
@@ -40,6 +39,36 @@ def staged_file(folder: Path, prefix: str):
 
 def die(msg: str):
     raise SystemExit(f"convert: {msg}")
+
+
+def read_header(path: Path) -> tuple[dict, int]:
+    """The safetensors header (without __metadata__) and the file offset where the tensor data starts."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        raw = f.read(8)
+        if len(raw) != 8:
+            die(f"{path}: not a safetensors file")
+        (n,) = struct.unpack("<Q", raw)
+        if n > 64 << 20 or 8 + n > size:
+            die(f"{path}: truncated or not a safetensors file")
+        try:
+            head = json.loads(f.read(n))
+        except ValueError:
+            die(f"{path}: not a safetensors file")
+    if not isinstance(head, dict):
+        die(f"{path}: not a safetensors file")
+    head.pop("__metadata__", None)
+    end = 0
+    for k, v in head.items():
+        if not isinstance(v, dict) or "data_offsets" not in v or len(v["data_offsets"]) != 2:
+            die(f"{path}: {k} has a bad safetensors header entry")
+        lo, hi = v["data_offsets"]
+        if not isinstance(lo, int) or not isinstance(hi, int) or not 0 <= lo <= hi:
+            die(f"{path}: {k} has bad data offsets {lo}..{hi}")
+        end = max(end, hi)
+    if 8 + n + end > size:
+        die(f"{path}: truncated, its header covers {8 + n + end} bytes but the file has {size}")
+    return head, 8 + n
 
 
 def rope_theta(cfg: dict) -> float:
