@@ -22,12 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROMPTS = ("conv", "struct", "prose")
 
 
-def default_fixtures(model: str) -> Path:
-    base = ROOT / "data" / "bench"
-    low = Path(model).name.lower()
-    if "inkling" in low and (base / "inkling2" / "conv.ids").is_file():
-        return base / "inkling2"
-    return base
+def default_fixtures() -> Path:
+    return ROOT / "data" / "bench"
 
 
 def fixture_ids(fixtures: Path, name: str) -> str:
@@ -113,7 +109,7 @@ def main() -> int:
     if "--spec" not in extra:
         extra = ["--spec", "8", *extra]
 
-    fixtures = Path(args.fixtures) if args.fixtures else default_fixtures(args.model)
+    fixtures = Path(args.fixtures) if args.fixtures else default_fixtures()
     flag = "--max-running"
     slot_counts = [int(x) for x in args.slots.split(",") if x.strip()]
 

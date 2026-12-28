@@ -17,7 +17,7 @@ import llm_review as llm  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = gate.RUNS_PREFIX
-BASE = gate.read_tree(ROOT / "docs" / "community", "runs")   # {path relative to docs/community: text}
+BASE = gate.read_tree(ROOT / "tools" / "testdata" / "community", "runs")   # {path as under docs/community: text}
 BASE = {"docs/community/" + k: v for k, v in BASE.items()}
 BASE_ROWS = {k: json.loads(v) for k, v in BASE.items()}
 
@@ -187,7 +187,7 @@ class Gate(unittest.TestCase):
         text = cb.canonical_row(r)
         right = path_of(r)
         for name, path in (("id", right.rsplit("/", 1)[0] + "/0123456789ab.json"),
-                           ("folder", right.replace("qwen3.8-flash-next", "qwen3.8-27b"))):
+                           ("folder", right.replace("qwen3.8-flash-next", "qwen4-35b-a3b"))):
             with self.subTest(name=name):
                 g = run_files({path: text}, [(path, "added")])
                 self.assertEqual(g.status, "fail")

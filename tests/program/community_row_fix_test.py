@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as d:
         report(f"{case} run again overwrites its file", again.returncode == 0 and n == 1 and check(community)[0] == 0)
 
     # the id agrees with the checker's on every real run file and on the odd rows; the setup rule agrees too
-    real_files = [full for _, full in cb.list_runs(os.path.join(root, "docs", "community"))[0]]
+    real_files = [full for _, full in cb.list_runs(os.path.join(root, "tools", "testdata", "community"))[0]]
     odd = os.path.join(d, "odd.json")
     cb.write_text(odd, cb.canonical_row(row(True)))
     files = real_files + [odd]
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as d:
     want = [cb.row_id(json.loads(cb.read_text(f))) for f in files]
     report(f"ids of {len(files)} files match row_id", ran.returncode == 0 and ran.stdout.split() == want, ran.stdout[:200], ran.stderr)
     ran = subprocess.run([exe, "--dup", *real_files], capture_output=True, text=True)
-    report("the real runs hold no duplicate setup", ran.returncode == 0 and ran.stdout.strip() == "" and check(os.path.join(root, "docs", "community"))[0] == 0, ran.stdout)
+    report("the real runs hold no duplicate setup", ran.returncode == 0 and ran.stdout.strip() == "" and check(os.path.join(root, "tools", "testdata", "community"))[0] == 0, ran.stdout)
 
     # the setup rule: (name, change, same setup?); C++ and Python agree on each, and the checker refuses the pairs that
     # have two ids (a row that lacks a field matches the row that has it)
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as d:
         ("numbers and notes", edit(decode_tps=1.5, prefill_16k_tps=2.5, date="2026-11-01", commit="def5678", notes="n"), True),
         ("link figures", gpu(0, pcie="4.0 x8", h2d_gbps=1.5), True), ("ram_gbps", edit(ram_gbps=1.5), True),
         ("cpu missing", drop("cpu", "ram_gbps"), True),
-        ("submitter", edit(submitter="other"), False), ("model", edit(model="DeepSeek-V4.1-Flash"), False), ("quant", edit(quant="IQ4_XS"), False),
+        ("submitter", edit(submitter="other"), False), ("model", edit(model="Qwen4-35B-A3B"), False), ("quant", edit(quant="IQ4_XS"), False),
         ("gpu power", gpu(0, power_w=401), False), ("gpu vram", gpu(1, vram_gib=17), False), ("gpu name", gpu(1, name="RTX 5070"), False),
         ("gpu order", lambda r: r["gpus"].reverse(), False), ("one gpu fewer", lambda r: r["gpus"].pop(), False),
         ("cpu", edit(cpu="Other CPU"), False), ("ram_gib", edit(ram_gib=65), False), ("os", edit(os="WSL2"), False),
@@ -191,8 +191,8 @@ with tempfile.TemporaryDirectory() as d:
         put(c, r, "qwen3.8-flash-next/" + cb.row_id(r) + ".json")
         code, out = check(c)
         report(f"bad {key}={bad}", code == 1 and key in out, out)
-    for model, kv in (("Qwen3.8-Flash-Next", "int8"), ("Qwen3.8-27B", "int8"), ("DeepSeek-V4.1-Flash", "fp8+fp4"),
-                      ("Hy4-flash", "fp16"), ("Hy4-flash", "fp8"), ("Inkling-2-Mini", "fp16"), ("Inkling-2-Mini", "fp8")):
+    for model, kv in (("Qwen3.8-Flash-Next", "int8"), ("Qwen4-35B-A3B", "nvfp4"), ("Muse-Glimmer-1.5-30B", "fp16"),
+                      ("Muse-Glimmer-1.5-30B", "fp8")):
         r = row()
         r["model"], r["kv"] = model, kv
         report(f"good {model}/{kv}", check(fresh(d, r))[0] == 0)

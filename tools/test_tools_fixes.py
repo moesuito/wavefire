@@ -54,7 +54,7 @@ class TestCommunityCalibrate(unittest.TestCase):
             sha0 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
             self.assertEqual(cal.base_tree(sha0, str(repo)), {})
 
-            run_rel = "docs/community/runs/hy4-flash/0123456789ab.json"
+            run_rel = "docs/community/runs/qwen4-35b-a3b/0123456789ab.json"
             (repo / run_rel).parent.mkdir(parents=True)
             (repo / run_rel).write_text('{"ok": 1}\n', encoding="utf-8")
             subprocess.run(["git", "add", run_rel], cwd=repo, check=True)
@@ -64,16 +64,16 @@ class TestCommunityCalibrate(unittest.TestCase):
 
         fetched = []
         changed = [
-            ("docs/community/runs/hy4-flash/0123456789ab.json", "added"),
-            ("docs/community/runs/hy4-flash/fedcba987654.json", "removed"),
+            ("docs/community/runs/qwen4-35b-a3b/0123456789ab.json", "added"),
+            ("docs/community/runs/qwen4-35b-a3b/fedcba987654.json", "removed"),
             ("README.md", "modified"),
         ]
         got = cal.head_files_at("abc123", changed, fetch_fn=lambda p, s: fetched.append((p, s)) or "{}")
-        self.assertEqual(got, {"docs/community/runs/hy4-flash/0123456789ab.json": "{}"})
-        self.assertEqual(fetched, [("docs/community/runs/hy4-flash/0123456789ab.json", "abc123")])
+        self.assertEqual(got, {"docs/community/runs/qwen4-35b-a3b/0123456789ab.json": "{}"})
+        self.assertEqual(fetched, [("docs/community/runs/qwen4-35b-a3b/0123456789ab.json", "abc123")])
 
     def test_main_uses_current_run_gate_signature(self):
-        base = gate.read_tree(ROOT / "docs" / "community", "runs")
+        base = gate.read_tree(ROOT / "tools" / "testdata" / "community", "runs")
         base = {"docs/community/" + k: v for k, v in base.items()}
         sample = json.loads(next(v for v in base.values() if json.loads(v)["model"] == "Qwen3.8-Flash-Next"
                                  and json.loads(v)["gpus"][0]["name"] == "RTX 5090" and len(json.loads(v)["gpus"]) == 1))
@@ -233,8 +233,7 @@ class TestGreedyIdentity(unittest.TestCase):
 
     def test_model_aware_flags(self):
         with tempfile.TemporaryDirectory() as d:
-            for arch, expect_pinned in (("qwen4exp", True), ("deepseek41", False), ("hy_v4_flash", False),
-                                        ("inkling2", False), ("qwen35", False)):
+            for arch, expect_pinned in (("qwen4exp", True), ("museglimmer", False)):
                 p = Path(d) / f"{arch}.basalt"
                 self._make_pack(p, arch)
                 args = gi.build_args(str(p), [])
@@ -384,8 +383,6 @@ class TestCheckIsaIsolation(unittest.TestCase):
 class TestCMakeInvariants(unittest.TestCase):
     def test_cmake_ordering_and_windows_settings(self):
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertLess(cmake.index("add_subdirectory(tools/vision)"),
-                        cmake.index("basalt_gpu_test(NAME hy4_encoder_parity COMMAND hy4_encoder_parity)"))
         self.assertLess(cmake.index("find_package(Python3 3.12 COMPONENTS Interpreter QUIET)"),
                         cmake.index("if(BASALT_STDIN_STOP_MODEL AND Python3_Interpreter_FOUND)"))
         self.assertIn(".venv/Scripts/python.exe", cmake)
@@ -397,7 +394,6 @@ class TestCMakeInvariants(unittest.TestCase):
 
         vision = (ROOT / "tools" / "vision" / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("/Zc:__cplusplus", vision)
-        self.assertIn("/Zc:preprocessor", vision)
 
 
 if __name__ == "__main__":

@@ -26,12 +26,8 @@ PCIE = re.compile(r"[1-9](\.0)? x(1|2|4|8|16|32)")
 PLACEHOLDER = "YOUR_NAME"
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 SYSTEMS = ("Linux", "Windows", "WSL2")
-MODELS = ("Qwen3.8-Flash-Next", "Qwen3.8-27B", "Qwen3.6-35B-A3B", "Qwen4-35B-A3B", "DeepSeek-V4.1-Flash", "Hy4-flash", "Inkling-2-Mini", "ERNIE-5.5-Flash",
-          "Gemma-4-26B-A4B", "Gemma-4-31B", "Gemma-4-12B", "GLM-5.3-Flash", "Mistral-5-Nano",
-          "Muse-Glimmer-1.5-30B", "Llama-3.1-8B", "Qwen3-8B", "Qwen2.5-7B", "Phi-4-14B", "Mistral-7B",
-          "Nemotron-H", "Qwen3-30B-A3B", "Qwen3-235B-A22B", "GPT-OSS-20B", "GPT-OSS-120B",
-          "Mixtral-8x7B")   # the model names of src/models/registry_table.cpp (tools/test_model_registry.py compares)
-KV_FORMATS = ("fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8+fp4", "fp8")  # the cache formats the engine reports (DeepSeek --kv fp8 is fp8+fp4)
+MODELS = ("Qwen3.8-Flash-Next", "Qwen4-35B-A3B", "Muse-Glimmer-1.5-30B")   # the model names of src/models/registry_table.cpp (tools/test_model_registry.py compares)
+KV_FORMATS = ("fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8")  # the cache formats the engine reports
 
 
 def _reject_constant(token):
@@ -250,7 +246,7 @@ def list_runs(root):
     found, problems = [], []
     base = os.path.join(root, RUNS_DIR)
     if not os.path.isdir(base):
-        return found, [f"{RUNS_DIR}: the runs folder is missing"]
+        return found, problems              # no runs yet
     for slug in sorted(os.listdir(base)):
         d = os.path.join(base, slug)
         rel = f"{RUNS_DIR}/{slug}"

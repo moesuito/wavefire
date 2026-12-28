@@ -24,7 +24,7 @@ ENV = {"R2_ACCESS_KEY_ID": KEY_ID, "R2_SECRET_ACCESS_KEY": SECRET, "CLOUDFLARE_A
 
 
 def real_runs():
-    problems, runs = cb.check_dir(str(ROOT / "docs" / "community"))
+    problems, runs = cb.check_dir(str(ROOT / "tools" / "testdata" / "community"))
     assert problems == [], problems
     return runs
 
@@ -167,7 +167,7 @@ class Main(unittest.TestCase):
         err = urllib.error.HTTPError("https://x", 403, "x", {"Authorization": SECRET}, io.BytesIO(b"<Error><Code>AccessDenied</Code></Error>"))
         with mock.patch.dict(os.environ, ENV, clear=True), mock.patch("builtins.print") as pr, \
                 mock.patch("urllib.request.urlopen", side_effect=err):
-            self.assertEqual(cs.main(["x", str(ROOT / "docs" / "community")]), 1)
+            self.assertEqual(cs.main(["x", str(ROOT / "tools" / "testdata" / "community")]), 1)
         out = " ".join(str(c.args[0]) for c in pr.call_args_list)
         self.assertIn("AccessDenied", out)
         self.assertNotIn(SECRET, out)
