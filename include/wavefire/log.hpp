@@ -109,8 +109,8 @@ inline void raw(const char* fmt, ...) {
     va_end(ap);
 }
 
-/// A log line read back: its tag, level and text. Older engines wrote "wavefire error: <text>" and
-/// "wavefire warning: <text>"; both read as a line of tag "wavefire". False for a line that is not an engine log line.
+/// A log line read back: its tag, level and text. The short forms "wavefire error: <text>" and
+/// "wavefire warning: <text>" read as a line of tag "wavefire". False for a line that is not an engine log line.
 struct Parsed {
     Level level = Level::info;
     std::string tag;

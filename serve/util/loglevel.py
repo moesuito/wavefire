@@ -3,7 +3,7 @@
 Markers, one per kind of writer:
   engine   wavefire <area>: <text>            info
            wavefire <area>: warning: <text>   warning
-           wavefire <area>: error: <text>     error      (older engines: "wavefire warning: <text>", "wavefire error: <text>")
+           wavefire <area>: error: <text>     error      (also the short "wavefire warning: <text>", "wavefire error: <text>")
   server   [server] <text>                  info
            [server] warning: <text>         warning    (a startup block line reads `warning  <text>`)
            [server] error: <text>           error
