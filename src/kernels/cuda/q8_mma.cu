@@ -308,6 +308,95 @@ q8_wmma_gfx12_kernel(const uint16_t* __restrict__ x, Segs segs, int k, int t_cnt
     }
 #endif
 }
+// RDNA 4, 2 to 16 tokens: a block takes 32 weight rows, a warp every eighth 128-column chunk of them.  The codes go from
+// memory to registers (BF16 holds an int8 exactly), a group's 32 products are summed in FP32 and take their scale once, and
+// the next chunk is read beside this one's products.  The warps' sums meet in shared memory; a row's bits do not depend on T.
+__device__ __forceinline__ uint2 q8_codes_to_bf16(uint32_t w) {
+    const int32_t v = (int32_t) w;
+    const uint32_t a = __float_as_uint((float) ((v << 24) >> 24)), b = __float_as_uint((float) ((v << 16) >> 24)),
+                   c = __float_as_uint((float) ((v << 8) >> 24)), d = __float_as_uint((float) (v >> 24));
+    return make_uint2((a >> 16) | (b & 0xffff0000u), (c >> 16) | (d & 0xffff0000u));
+}
+constexpr int kStreamRows = 32;
+__global__ void __launch_bounds__(256, 4) q8_stream_gfx12_kernel(const uint16_t* __restrict__ x, Segs segs, int k, int t_cnt) {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
+    constexpr int kTiles = kStreamRows / 16, kWarps = 8;
+    __shared__ float part[kWarps][kTiles][16][16];   // [warp][row tile][token][row]
+    int bx = (int) blockIdx.x, si = 0;
+    while (si < segs.n && bx >= (segs.s[si].rows + kStreamRows - 1) / kStreamRows) {
+        bx -= (segs.s[si].rows + kStreamRows - 1) / kStreamRows;
+        ++si;
+    }
+    if (si >= segs.n) return;
+    const Seg sg = segs.s[si];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, l = lane & 15, half = lane >> 4;
+    const int row0 = bx * kStreamRows, chunks = k / 128;
+    struct Chunk { v4u32 w[kTiles][8]; uint2 s[kTiles]; };
+    const auto load = [&](int c, Chunk& d) {
+#pragma unroll
+        for (int ri = 0; ri < kTiles; ++ri) {
+            const int row = min(row0 + ri * 16 + l, sg.rows - 1);
+            const uint8_t* const w = sg.codes + (int64_t) row * k + c * 128;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) d.w[ri][j] = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(w + j * 16));
+            d.s[ri] = *reinterpret_cast<const uint2*>(sg.scales + ((int64_t) row * (k >> 5) + c * 4) * 2);
+        }
+    };
+    v8f32 acc[kTiles];
+#pragma unroll
+    for (int ri = 0; ri < kTiles; ++ri) acc[ri] = {0, 0, 0, 0, 0, 0, 0, 0};
+    Chunk cur, nxt;
+    if (warp < chunks) load(warp, cur);
+#pragma unroll 1
+    for (int c = warp; c < chunks; c += kWarps) {
+        v8bf16 a[8] = {};
+        if (l < t_cnt) {
+            const uint16_t* const xr = x + (int64_t) l * k + c * 128 + half * 8;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) a[j] = *reinterpret_cast<const v8bf16*>(xr + j * 16);
+        }
+        if (c + kWarps < chunks) load(c + kWarps, nxt);
+#pragma unroll
+        for (int ri = 0; ri < kTiles; ++ri)
+#pragma unroll
+            for (int g = 0; g < 4; ++g) {
+                v8f32 d = {0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    const v4u32 w = cur.w[ri][2 * g + h];
+                    const uint2 p = q8_codes_to_bf16(half ? w[2] : w[0]), q = q8_codes_to_bf16(half ? w[3] : w[1]);
+                    const uint4 pq = make_uint4(p.x, p.y, q.x, q.y);
+                    v8bf16 b;
+                    __builtin_memcpy(&b, &pq, 16);
+                    d = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a[2 * g + h], b, d);
+                }
+                const uint32_t sw = g < 2 ? cur.s[ri].x : cur.s[ri].y;
+                const float sc = __half2float(__ushort_as_half((unsigned short) (sw >> (16 * (g & 1)))));
+#pragma unroll
+                for (int i = 0; i < 8; ++i) acc[ri][i] = fmaf(d[i], sc, acc[ri][i]);
+            }
+        cur = nxt;
+    }
+#pragma unroll
+    for (int ri = 0; ri < kTiles; ++ri)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) part[warp][ri][half * 8 + i][l] = acc[ri][i];
+    __syncthreads();
+    const int tok = tid >> 4, rr = tid & 15;
+    if (tok >= t_cnt) return;
+#pragma unroll
+    for (int ri = 0; ri < kTiles; ++ri) {
+        float v = part[0][ri][tok][rr];
+#pragma unroll
+        for (int w = 1; w < kWarps; ++w) v += part[w][ri][tok][rr];
+        const int row = row0 + ri * 16 + rr;
+        if (row < sg.rows) sg.y[(int64_t) tok * sg.ld_y + row] = v;
+    }
+#else
+    (void) x; (void) segs; (void) k; (void) t_cnt;
+#endif
+}
 struct Args {
     const Seg* segs;
     int n;
@@ -332,6 +421,23 @@ bool is_gfx12_device() {
                      (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0 || std::strncmp(prop.gcnArchName, "gfx11", 5) == 0);
     if (dev >= 0 && dev < 16) cached[dev] = g12 ? 1 : 0;
     return g12;
+}
+bool is_rdna4_device() {
+    static int cached[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    if (dev < 0 || dev >= 16) return false;
+    if (cached[dev] < 0) {
+        hipDeviceProp_t prop{};
+        cached[dev] = hipGetDeviceProperties(&prop, dev) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx120", 6) == 0;
+    }
+    return cached[dev] != 0;
+}
+void launch_stream(const Args& a) {
+    int tiles = 0;
+    for (int i = 0; i < a.n; ++i) tiles += (a.segs[i].rows + kStreamRows - 1) / kStreamRows;
+    if (tiles <= 0) return;
+    q8_stream_gfx12_kernel<<<tiles, 256, 0, a.s>>>(a.x, pack_segs(a), a.k, a.t);
 }
 template <int TCap>
 void launch_gemv(const Args& a) {
@@ -372,6 +478,7 @@ bool takes(Table, int64_t K, int T) {
 void run(Table, const Seg* segs, int n, int64_t K, const uint16_t* x, int T, void* stream) {
     const Args a{segs, n, (int)K, T, x, (cudaStream_t)stream};
     if (T <= 1) return launch_gemv<1>(a);
+    if (T <= 16 && is_rdna4_device()) return launch_stream(a);
     if (T <= 2) return launch_gemv<2>(a);
     if (T <= 4) return launch_gemv<4>(a);
     if (T <= 8) return launch_gemv<8>(a);

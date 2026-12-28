@@ -2374,6 +2374,11 @@ add_executable(head_topk_parity tests/models/qwen4exp/kernels/head_topk_parity.c
 target_include_directories(head_topk_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(head_topk_parity PRIVATE model_qwen4exp_kernels kernels_tile ${_gpu_runtime_target})
 basalt_gpu_test(NAME head_topk_parity COMMAND head_topk_parity)
+# q8_mma.hpp's products at a block drafter's shapes, against a double reference
+add_executable(q8_mma_parity tests/kernels/q8_mma_parity.cpp)
+target_include_directories(q8_mma_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(q8_mma_parity PRIVATE kernels_tile ${_gpu_runtime_target})
+basalt_gpu_test(NAME q8_mma_parity COMMAND q8_mma_parity)
 add_executable(i8p_head_parity tests/models/qwen4exp/kernels/i8p_head_parity.cpp)
 target_include_directories(i8p_head_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(i8p_head_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
@@ -3622,6 +3627,11 @@ if(BUILD_TESTING)
     target_include_directories(head_topk_parity PRIVATE ${_gpu_include_directories})
     target_link_libraries(head_topk_parity PRIVATE model_qwen4exp_kernels kernels_tile ${_gpu_runtime_target})
     basalt_gpu_test(NAME head_topk_parity COMMAND head_topk_parity)
+    # q8_mma.hpp's products at a block drafter's shapes, against a double reference
+    add_executable(q8_mma_parity tests/kernels/q8_mma_parity.cpp)
+    target_include_directories(q8_mma_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(q8_mma_parity PRIVATE kernels_tile ${_gpu_runtime_target})
+    basalt_gpu_test(NAME q8_mma_parity COMMAND q8_mma_parity)
 
     add_executable(q80_screen_parity tests/kernels/q80_screen_parity.cpp)
     target_include_directories(q80_screen_parity PRIVATE ${_gpu_include_directories})
