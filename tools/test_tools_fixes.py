@@ -13,12 +13,12 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
-import check_benchmarks as cb  # noqa: E402
 import check_isa_isolation as isa  # noqa: E402
 import greedy_identity as gi  # noqa: E402
 import model_file as mf  # noqa: E402
