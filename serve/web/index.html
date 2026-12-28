@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Basalt</title>
+<meta name="theme-color" content="#0D1117">
+<title>Wavefire</title>
+<script src="web/theme.js"></script>
 <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="web/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="web/apple-touch-icon.png" sizes="180x180">
@@ -35,33 +37,38 @@
 <div class="lock" id="lock" hidden></div>
 
 <main id="view-console" tabindex="-1" aria-label="Console" data-i18n-aria-label="topbar.console">
+  <!-- one frame, laid out like a die: speed and the expert map, then the meters, then the tabs -->
+  <div class="plan">
   <!-- decode, prefill and where the experts are; with no model, the screen saver -->
   <section class="hero" aria-label="Speed and where the experts live" data-i18n-aria-label="static.main.heroAriaLabel">
     <div class="col dec">
       <div class="k" id="dec-k" data-i18n="static.main.decode">Decode</div>
-      <div class="hd"><div class="v big" id="dec-v">-</div><div class="sub" id="dec-sub"></div></div>
-      <div class="ch big" id="dec-chart"></div>
+      <div class="hd"><div class="v" id="dec-v">-</div><div class="sub" id="dec-sub"></div></div>
+      <div class="ch" id="dec-chart"></div>
     </div>
     <div class="col pc">
       <div class="k" id="pre-k" data-i18n="static.main.prefill">Prefill</div>
-      <div class="hd"><div class="v mid" id="pre-v">-</div><div class="sub" id="pre-sub"></div></div>
-      <div class="ch big" id="pre-chart"></div>
+      <div class="hd"><div class="v" id="pre-v">-</div><div class="sub" id="pre-sub"></div></div>
+      <div class="ch" id="pre-chart"></div>
     </div>
     <div class="none" id="none" hidden></div>
     <div class="col exp">
       <div class="k" id="exp-h" data-i18n="static.main.experts">Experts</div>
-      <div class="hd"><div class="v mid" id="exp-v">-</div><div class="sub leg" id="exp-leg"></div></div>
+      <div class="hd"><div class="v" id="exp-v">-</div><div class="sub leg" id="exp-leg"></div></div>
       <div class="mapw"><div class="map" id="exp-map"></div><div class="key" id="exp-key"></div></div>
     </div>
   </section>
 
-  <!-- everything else: the panel under the hero takes the height the hero leaves; tables and the log scroll inside it -->
+  <!-- draft acceptance, context, VRAM and RAM: always on screen, each opens the tab with its details -->
+  <section class="meters" id="meters" aria-label="Drafting, context and memory" data-i18n-aria-label="static.main.meters"></section>
+
+  <!-- everything else: tables and the log scroll inside the panel -->
   <section class="panel" aria-label="Details" data-i18n-aria-label="static.main.details">
     <nav class="tabs" aria-label="Details" data-i18n-aria-label="static.main.details">
       <div id="tabs" role="tablist"></div>
       <span class="grow"></span>
       <div class="tog" id="lfilter" role="group" aria-label="Log level" data-i18n-aria-label="static.main.logLevel" hidden>
-        <button type="button" data-f="all" aria-pressed="true" data-i18n="static.main.all">All</button><span aria-hidden="true">·</span><button type="button" data-f="warn" aria-pressed="false" data-i18n="static.main.warnings">Warnings</button>
+        <button type="button" data-f="all" aria-pressed="true" data-i18n="static.main.all">All</button><button type="button" data-f="warn" aria-pressed="false" data-i18n="static.main.warnings">Warnings</button>
       </div>
       <button type="button" class="jump" id="jump" hidden data-i18n="static.main.jumpToLatest">Jump to latest</button>
     </nav>
@@ -76,7 +83,7 @@
       </section>
     </div>
   </section>
-
+  </div>
 </main>
 
 <main id="view-requests" tabindex="-1" aria-label="Requests" data-i18n-aria-label="topbar.requests" hidden>
@@ -84,7 +91,7 @@
     <section class="mon-idx" aria-label="Requests" data-i18n-aria-label="static.monitor.requests">
       <input id="search" type="search" autocomplete="off" aria-label="Filter requests" data-i18n-aria-label="static.monitor.filterRequests" placeholder="Filter by id, path or model" data-i18n-placeholder="static.monitor.filterByIdPath">
       <div class="mon-tb"><div class="tog" id="mfilter" role="group" aria-label="Show" data-i18n-aria-label="static.monitor.show">
-        <button type="button" data-f="all" aria-pressed="true"><span data-i18n="static.monitor.all">All</span> <em id="n-all"></em></button><span aria-hidden="true">·</span><button type="button" data-f="active" aria-pressed="false"><span data-i18n="static.monitor.active">Active</span> <em id="n-active"></em></button><span aria-hidden="true">·</span><button type="button" data-f="error" aria-pressed="false"><span data-i18n="static.monitor.errors">Errors</span> <em id="n-error"></em></button>
+        <button type="button" data-f="all" aria-pressed="true"><span data-i18n="static.monitor.all">All</span> <em id="n-all"></em></button><button type="button" data-f="active" aria-pressed="false"><span data-i18n="static.monitor.active">Active</span> <em id="n-active"></em></button><button type="button" data-f="error" aria-pressed="false"><span data-i18n="static.monitor.errors">Errors</span> <em id="n-error"></em></button>
       </div>
         <span class="grow"></span>
         <button type="button" class="btn q sm" id="clear" data-i18n="static.monitor.clearAll">Clear all</button>
