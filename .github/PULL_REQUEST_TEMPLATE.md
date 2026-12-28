@@ -1,82 +1,35 @@
-<!--
-One topic per pull request. State what changed and the evidence for it.
-Read CONTRIBUTING.md first.
-Write "n/a" and the reason for any section this change does not touch.
+<!-- One topic per pull request. Read CONTRIBUTING.md first. Where a section does not fit, write "not applicable" and why. -->
 
-A community benchmark row is its own kind of pull request: fill "Community benchmark row" and delete the rest.
-For a code or docs change: delete "Community benchmark row" and fill the rest.
--->
+## What and why, in your own words
 
-## Community benchmark row
+<!-- What was wrong or slow, how you noticed, and what is different now for someone who runs the engine. Link the issue. -->
 
-<!-- Only for a run submission. caldera-bench writes the file; do not edit its numbers by hand. -->
+## How it works
 
-- [ ] This PR holds only `docs/community/runs/<slug>/<id>.json`, with no code or doc change
-
-- Model and pack:
-- `--submitter` name (one name, no spaces, at most 40 characters):
-- Command, with `HIP_VISIBLE_DEVICES` if set:
-- File added or updated:
-- `python3 tools/check_benchmarks.py --fix docs/community` result:
-- GPU power limit in watts, per card, as recorded in the row:
-- Replaces an existing run for this setup: yes / no
-
-The `community` workflow validates the folder. No parity, microbench, or quality section applies to a benchmark row.
-
-## What this changes
-
-<!-- The behaviour before and after. Name the model, GPU target (gfx*), or area. -->
-
-## Why
-
-<!-- The bug, failure, or measurement. Link the issue if there is one. -->
-
-## Change type
-
-- [ ] Kernel or HIP (needs a parity test and a microbench)
-- [ ] Engine code outside the kernels (needs `caldera-bench` before and after)
-- [ ] Changed numerics (needs the quality suite and the precision page)
-- [ ] Python server, tools, or CI (needs tests)
-- [ ] Docs only
+<!-- A few sentences. If AI wrote a good part of it, say so here. That is fine, as long as you can explain it. -->
 
 ## Evidence
 
-Fill the rows the change needs. For the rest write "n/a" and why.
+<!-- Commands and their real output. Keep the rows your change needs. -->
 
-| Check | Result |
-| --- | --- |
-| Parity (new or changed kernel) | max abs and rel error against the kernel it replaces and the CPU reference; output unchanged across batch/window width and token position |
-| Microbench | us per call, and GB/s or TFLOP/s against the bytes or FLOPs moved |
-| `caldera-bench` | `pp4096`, `pp16384`, `tg conv`, `tg struct`, ms per decode window, and passes/s before and after |
-| Quality | greedy identity, or mean KLD, top-1 agreement, and PPL ratio with error bars |
-| Docs | `docs/precision/` or relevant docs updated, or why none is needed |
+| Check | Command | Result |
+| --- | --- | --- |
+| Parity | | largest absolute and relative error; widths tested |
+| Microbenchmark | | before, after, GB/s |
+| End to end (ABBA: old, new, new, old) | | all four runs, tokens/s and ms per window |
+| Quality | | greedy output identical, or the quality suite |
+| CPU or Python tests | | |
 
-## Benchmark conditions
+**Conditions:** card and target, memory clock and any overclock, driver, HIP SDK, OS, old and new commit.
 
-<!-- Only when the PR makes a performance claim. -->
+## Not tested
 
-- GPU model and target (`gfx*`):
-- OS and ROCm / HIP SDK version:
-- Candidate revision:
-- Baseline revision:
-- Command and configuration:
-- GPU power limit (W):
-- Expert placement, pinned the same in both builds:
-- ABBA, four measurements in run order:
-- Raw output or durable artifact link:
-
-## Tests run
-
-<!-- The command and its result (including `bin/caldera doctor` if relevant). If a test is missing, say why. -->
-
-## Not in this PR
-
-<!-- Follow-ups split out of this change, to keep it one topic. -->
+<!-- What you could not run, and what could still break. "Nothing" is rarely true. -->
 
 ## Checklist
 
-- [ ] Commits are `area: what it does`, and each one builds. The branch is rebased on `main`.
-- [ ] No new tuning flag, or a default that replaces the old path after a measured run on target hardware.
-- [ ] Shared code stays model-agnostic, and other models keep their output and speed.
-- [ ] Docs updated where the change alters behaviour or numbers.
-- [ ] No internal hostnames, private paths, or personal serving configs in comments, messages, or docs.
+- [ ] I understand this change and can answer questions about it.
+- [ ] I ran the checks above myself, and the output is real.
+- [ ] It does one thing, and I searched for existing work on it.
+- [ ] It replaces the old path instead of adding a second one, and no test was weakened.
+- [ ] Ported work names its authors and its license allows it.

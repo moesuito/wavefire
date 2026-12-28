@@ -1,77 +1,103 @@
 # Contributing to Wavefire
 
-Wavefire is a local LLM inference engine for RDNA 4, Windows first. The rules below come from Caldera and Basalt and still apply; where they name another Radeon generation or Linux, read it as inherited code that we keep building and cannot test. What to work on: [ROADMAP.md](ROADMAP.md).
+Wavefire is a local LLM inference engine for RDNA 4, Windows first. Speed claims are the product here, so evidence matters more than anything else. What to work on is in [ROADMAP.md](ROADMAP.md).
 
-## Scope
+**The short version**
 
-- **HIP on AMD Radeon GPUs:** Supported targets are RDNA 4 (`gfx1200`, `gfx1201`), RDNA 3.5 (`gfx1150`, `gfx1151`), RDNA 3 (`gfx1100`, `gfx1101`, `gfx1102`), and RDNA 2 (`gfx1030`, `gfx1031`, `gfx1032`). No CPU-only main path (CPU fallback is fine where the GPU path is the default, such as MoE experts held in system RAM or `--vision cpu`).
-- **Linux (ROCm 7.x+) and Windows 10/11 (AMD HIP SDK 7.x+) on x86-64 are supported.** Verify platform-neutrality on both OSes when touching host or platform code.
-- **Engine code is platform-neutral.** No OS or compiler names and no raw OS calls outside the platform layer; add any missing seam there with both a Linux and a Windows body. See [platforms](docs/platforms.md).
-- **Engine log lines carry their level.** Stderr output goes through `include/basalt/log.hpp` (`basalt::log::info`, `warn`, or `error`). A warning is a fallback or degraded path, an error is a failure or refusal, and everything else is info. `tools/check_stderr_logging.sh` fails if engine code writes to stderr anywhere else.
-- **One fast path.** No per-user tuning flags or alternative kernels selected at run time. A change that wins replaces the old path; a change that does not win is not merged. Diagnostic flags are off by default.
-- **No shims and no dead code.** A removed or renamed flag, option, field, or code path is removed cleanly with no alias or fallback. Delete unused code in its own commit.
-- **Defaults are measured.** A default or automatic heuristic changes only after a measured run on the target hardware.
-- **No environment-variable knobs** for engine behavior (aside from standard runtime selectors like `HIP_VISIBLE_DEVICES`). Engine settings are command-line flags or config entries.
-- **Decode comes first.** A prefill gain must not regress decode speed; every prefill change reports decode numbers too.
+1. Understand what you are proposing and say it in your own words.
+2. Test it, and show the output.
+3. Say what you did not test.
+4. One topic per pull request.
 
-## Code structure
+## No AI slop
 
-- **Shared code is model-agnostic.** It sees a model only through the adapter, a model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed intact. See [adding a model](docs/architecture/adding-a-model.md).
-- **Logic exists once.** What two models share lives in shared code parameterized by model dimensions.
-- **One serving loop** runs every request of every model; a model plugs into it rather than forking it. See [persistent serving](docs/architecture/serving.md).
-- **The engine does the work, the server serves.** Tokenizing and per-request work run in C++. `serve/` handles HTTP routing, streaming, and UI without model-specific logic.
-- **Build structure: no slow TU.** Keep individual kernel translation units small and modular. A `.cu`/`.hip` file must not include another kernel implementation file (`tools/check_cu_includes.sh` enforces this with `tools/cu_includes.allow`).
+Using AI is fine. We do it every day, and our commits say so. What we do not take is work nobody understood or checked.
 
-## Adding GPUs, models, and kernels
+You do not have to be a programmer, or to know every line of a kernel. You do have to know what you asked for, what changed because of it, and how you know it works. Before you open a pull request, be able to answer these without a model's help:
 
-- **Adding a GPU target (`gfx*`):**
-  1. Add the target to `CMakePresets.json`, `CMakeLists.txt` (`BASALT_HIP_ARCHES`), and `scripts/install.sh` / `scripts/install.ps1` if needed.
-  2. Gate ISA-specific instructions (for example WMMA on RDNA 3/3.5/4 vs `v_dot2_f32_f16` on RDNA 2) behind explicit architecture guards in the HIP kernels.
-  3. Verify with `bin/caldera doctor`, kernel parity tests, and `bin/caldera-bench` on real hardware.
-- **Adding a model:**
-  1. Implement the model adapter under `src/models/<model>/` and register it in `cmake/models.cmake` and `src/models/registry.cpp`.
-  2. Keep shared code model-agnostic and document the pack layout under `docs/model-file/` and `docs/models/`.
-  3. Note on catalog packs: Caldera's official catalog only ships verified upstream `.caldera` and `.basalt` packs. Users can convert local GGUF or EXL3 checkpoints with `tools/convert/convert.py` (see [docs/model-file.md](docs/model-file.md)).
-- **Adding or optimizing a kernel:**
-  1. Keep kernels as `__device__` stage functions with thin `__global__` wrappers.
-  2. Provide a parity test, a microbenchmark, and an ABBA `caldera-bench` run on target hardware.
+- What was wrong or slow, and how did you notice?
+- What is different now for someone who runs the engine?
+- What did you run to check it, on which card, and what came out?
+- What did you not check, and what could still break?
 
-## What every change must include
+Say in the pull request if AI wrote a good part of it. That does not count against you. You are responsible for all of it either way.
 
-1. **A parity test** for every new or changed kernel: random inputs plus real model geometry, compared against (a) the current kernel it replaces and (b) a double-precision CPU reference. Report max absolute and relative error against both, and verify invariance across batch/window width and token position.
-2. **A profile.** Report microbench numbers (us per call and achieved GB/s or TFLOP/s against theoretical bytes or FLOPs) and end-to-end `bin/caldera-bench` numbers (`pp4096`, `pp16384`, `tg conv`, `tg struct`, ms per decode window, and passes/s).
-3. **A quality check:**
-   - **Bitwise-neutral changes:** run the greedy-identity check against the baseline build with expert tiers pinned.
-   - **Changed numerics:** run the [quality suite](docs/precision/quality-suite.md) against the BF16 reference in paired mode. Report mean KLD, top-1 agreement, and PPL ratio with error bars, and update the relevant `docs/precision/` page.
-   - **Activation precision:** decode never runs 4-bit activations (W4A4). MoE decode experts use 8-bit (`q8_1`) or 16-bit activations.
-4. **Benchmark hygiene:**
-   - State the GPU model, `gfx*` target, OS, ROCm or HIP SDK version, and GPU power limit (W).
-   - Run A/B comparisons in alternating ABBA order on the same machine and session with expert placement pinned identically in both builds.
-   - Use cold runs of the real engine at realistic placement (no SSD-spilled headline claims).
+**We close these without a full review:**
 
-## Commits and pull requests
+- The author cannot explain the change, or answers questions with pasted model output they did not check.
+- A speed or quality claim without the command and its output.
+- Numbers, logs or test results that were not really produced. This one also ends the conversation about future pull requests.
+- A test weakened, skipped or deleted so that a change passes.
+- Large rewrites, renames or reformatting that nobody asked for.
+- Several unrelated changes in one pull request, or work that another open pull request already does.
 
-- Use small, logical commits with `area: what it does` titles. Each commit must build.
-- Keep comments and docs concise and stateless: explain what the code does and why. No internal hostnames, private paths, or personal serving configs.
-- Ported or adapted work keeps original authors in `Co-Authored-By` lines.
-- Search open PRs and issues before opening a new PR to avoid duplicate work.
-- Fill `.github/PULL_REQUEST_TEMPLATE.md` in full. Write `n/a` and the reason in any section that does not apply.
+A small, tested, plainly explained fix from a first-time contributor is worth more than a thousand unexplained lines.
 
-## Community benchmark runs
+## Which tests a change needs
 
-You can contribute benchmark rows from your Radeon hardware to `docs/community/runs/` (see [community runs](docs/community.md)):
+These come from Basalt and Caldera, and we keep them because they catch real mistakes.
 
-1. Stop any running Caldera server so the GPU is idle, then run:
-   ```sh
-   bin/caldera-bench --community --model PACK --submitter YourName
-   ```
-   Set `HIP_VISIBLE_DEVICES=0` for a single-card run on multi-GPU systems.
-2. Review the generated JSON under `docs/community/runs/`, then validate formatting with:
-   ```sh
-   python3 tools/check_benchmarks.py --fix docs/community
-   ```
-3. Commit the new or updated JSON file and open a pull request. The `community` workflow validates the submission automatically.
+| Your change | What it needs |
+| --- | --- |
+| A new or changed kernel | Parity test, microbenchmark, end-to-end benchmark |
+| Engine code outside the kernels | The CPU tests, and the end-to-end benchmark if it can touch speed |
+| Anything that changes the numbers a model computes | The above and the quality suite |
+| Python server, tools or converters | Their tests, with a new case for what you fixed |
+| A new default or limit | A measurement on an RDNA 4 card that justifies it |
+| Documentation | That the commands you wrote work |
 
-## License
+**Parity.** The new kernel against the one it replaces, or against a double-precision reference on the CPU, on random data and at the model's real sizes. Report the largest absolute and relative error. A row's result must not depend on how many rows are in the window or on its place among them: test every width the kernel takes, and one past it.
 
-Wavefire is MIT licensed. It starts from [yassinsolim/caldera](https://github.com/yassinsolim/caldera) (MIT), which is ported and optimized from [jesdga95/basalt](https://github.com/jesdga95/basalt) (MIT), which is based on [Strata](https://github.com/Niko1221/Strata) (MIT). By contributing, you agree your contribution is licensed under the same terms. See `LICENSE` and `THIRD_PARTY_LICENSES`.
+```sh
+ctest --test-dir build -R q8_mma_parity --output-on-failure
+```
+
+**Microbenchmark.** Time per call and GB/s of weights read, before and after. On an RX 9060 XT a good kernel reads weights at about 300 GB/s.
+
+**End to end.** `basalt-bench` with the old and the new build in ABBA order (old, new, new, old), in one session, with nothing else using the card:
+
+```sh
+basalt-bench --model PACK --engine build-old/bin/basalt -p 4096,16384 -t conv,struct,prose --seed 1 -- --kv nvfp4
+```
+
+Report all four runs. Sampled text can take another path after a change, so compare milliseconds per window as well as tokens per second.
+
+**Quality.** If the arithmetic is unchanged, greedy output must be identical to the old build's. If it changed, run the [quality suite](docs/precision/quality-suite.md): mean KLD, top-1 agreement and PPL ratio with error bars.
+
+**Conditions.** Card, driver, HIP SDK version, OS, power limit and memory clock. Say so if the card is overclocked.
+
+If you cannot run something, for example because you own no RDNA 4 card, say which test is missing. We may run it for you. A missing test you tell us about is fine; one we have to discover is not.
+
+## Rules for code
+
+- **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
+- **Native kernels.** Write for RDNA 4's 16 x 16 x 16 products and its LDS banks, not around another vendor's shapes. [ROADMAP.md](ROADMAP.md#what-a-native-kernel-is) shows the difference.
+- **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
+- **Decode comes first.** A faster prompt must not slow down generation.
+- **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).
+- **Platform code stays in the platform layer**, with a Windows and a Linux body. See [platforms](docs/platforms.md).
+- **No shims, no dead code, no environment variables that change behaviour.** Remove what you replace.
+- **Log through `log.hpp`** with the right level: a warning is a degraded path, an error is a failure.
+- Comments and docs are short and say why. No private paths, host names or personal settings.
+
+CI checks part of this on every pull request: the source rules, the Python tests, and a build for both RDNA 4 targets. It has no Radeon, so it cannot run a kernel. Green CI does not replace your own run.
+
+## Opening a pull request
+
+1. For anything large, open an issue first, so that two people do not build the same thing.
+2. Search open issues and pull requests.
+3. Branch from `main`. Keep commits small, each one building, with titles like `area: what it does`.
+4. Fill in the template. Write "not applicable" and why where a section does not fit.
+5. Work ported from another project names its authors in `Co-Authored-By` lines and respects its license. We take MIT, Apache-2.0, BSD and similar. We cannot take code whose license adds restrictions on who may use it.
+6. Expect questions. They are how we review, not a sign that something is wrong.
+
+## Other ways to help
+
+- **Run it on an RX 9070, 9070 XT or R9700** and post the parity tests and a benchmark. We have only an RX 9060 XT.
+- **Report a bug** with the engine log, the command and what you expected.
+- **RDNA 3 and RDNA 2** need an owner: we have no such card. See the [roadmap](ROADMAP.md#rdna-3-and-rdna-2-help-wanted).
+- **Ask or suggest** in [Discussions](https://github.com/moesuito/wavefire/discussions).
+
+Be decent to each other: [code of conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
+
+By contributing you agree that your work is licensed under the project's [MIT license](LICENSE).
