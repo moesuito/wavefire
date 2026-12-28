@@ -3011,3 +3011,8 @@ if(BUILD_TESTING)
 
   endif()
 endif()
+
+# the tests that came from the CUDA build and have not run on a Radeon yet
+if(BUILD_TESTING)
+  include(tests/untried.cmake)
+endif()
