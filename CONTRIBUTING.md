@@ -85,7 +85,7 @@ A pull request that only adds a well-measured failed experiment is a good pull r
 - **Decode comes first.** A faster prompt must not slow down generation.
 - **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.
 - **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).
-- **Platform code stays in the platform layer**, with a Windows and a Linux body. See [platforms](docs/platforms.md).
+- **Platform code stays in the platform layer**, with a Windows and a Linux body. We test Windows; the Linux code is kept, built by CI and untested. See [platforms](docs/platforms.md).
 - **No shims, no dead code, no environment variables that change behaviour.** Remove what you replace.
 - **Log through `log.hpp`** with the right level: a warning is a degraded path, an error is a failure.
 - Comments and docs are short and say why. No private paths, host names or personal settings.
@@ -105,7 +105,7 @@ CI checks part of this on every pull request: the source rules, the Python tests
 
 - **Run it on an RX 9070, 9070 XT or R9700** and post the parity tests and a benchmark. We have only an RX 9060 XT.
 - **Report a bug** with the engine log, the command and what you expected.
-- **RDNA 3 and RDNA 2** need an owner: we have no such card. See the [roadmap](ROADMAP.md#rdna-3-and-rdna-2-help-wanted).
+- **RDNA 3 and RDNA 2** need an owner: we have no such card, and their code left the tree. Support returns when someone with the card maintains it, starting from the branch `archive/caldera-base`. See the [roadmap](ROADMAP.md#rdna-3-and-rdna-2-help-wanted).
 - **Ask or suggest** in [Discussions](https://github.com/moesuito/wavefire/discussions).
 
 Be decent to each other: [code of conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not a public issue.

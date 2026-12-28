@@ -50,32 +50,33 @@ GPU time of a decode window, and what is left to do:
 - [ ] Stay under Windows' limit for page-locked RAM, past which a start fails with error 719
 - [ ] Keep the experts off the SSD whenever RAM allows
 
-## The other models
+## Kernels still built on NVIDIA's products
 
-Files that still build NVIDIA's matrix products. "Both" means the file already has a native path beside them, which may not cover every size.
+"Both" means the file already has a native path beside them, which may not cover every size.
 
 | Area | Translated only | Both |
 | --- | --- | --- |
-| Qwen4 | `hc_fused.cu`, `q80_vhead.cu`, `qsa_dec_attn_body.inc`, `qsa_prompt_attn_body.inc`, `moe_fused.cu`, `moe_fused_iq.cu` | `dense_sk.cu`, `dense_sk_q8.cu`, `hc_fp8_mix.cu`, `qsa_prompt_union.cu`, `qsa_select.cu`, `prefill/gemm.cu`, `prefill/kernels_body.inc` |
-| Muse Glimmer | `vision/kernels.cu` | `attn_mma.cu`, `stq_pair_common.cuh`, `stq_prompt_mxfp8.cu` |
-| Shared kernels | `dense_ops.cu`, `iq_kernels.cu`, `mx_mma.cuh`, `native_mmvq_mx.cu`, `native_mmvq_wide_common.cuh`, `nvfp4_grouped_mma.cuh`, `q6k_vhead.cu`, `q80_screen.cu` | `exl3_kernels.cu`, `expert_tile.cuh`, `gdn_prompt.cu`, `gqa_attn.cu`, `head_topk.cu`, `native_mmvq.cu`, `q8_mma.cu`, `window_gemm.cuh` |
-| Shared prompt path | `mmq/mma.cuh` | `fp4_dense.cu`, `i8_gemm.cu`, `moe_fp4.cu`, `q8_gemm.cu` |
-| Inkling 2 | `attn_mma.cuh`, `dspark.cu` | `attn.cu`, `attn_prompt.cu`, `prompt_ops.cu` |
-| Gemma 4 | | `attn_mma.cu` |
-| Mistral 5 | `sdsa.cu`, `sdsa_attend.cuh`, `bench_mma_peak.cu` | |
-| Hy4, ERNIE 5.5, DeepSeek 4.1 | `indexer.cu`, `mla_dsa.cu`, `mqa_tc_helpers.cuh` | |
+| Qwen4 | `q80_vhead.cu`, `qsa_dec_attn_body.inc`, `qsa_prompt_attn_body.inc`, `moe_fused.cu`, `moe_fused_iq.cu` | `dense_sk.cu`, `qsa_prompt_union.cu`, `qsa_select.cu` |
+| Muse Glimmer | `vision/kernels.cu` | `stq_pair_common.cuh` |
+| Shared kernels | `dense_ops.cu`, `iq_kernels.cu`, `mx_mma.cuh`, `native_mmvq_wide_common.cuh`, `nvfp4_grouped_mma.cuh`, `q6k_vhead.cu`, `q80_screen.cu`, `vision_kernels.cu` | `exl3_kernels.cu`, `expert_tile.cuh`, `gdn_prompt.cu`, `gqa_attn.cu`, `head_topk.cu`, `native_mmvq.cu`, `window_gemm.cuh` |
+| Shared prompt path | `mmq/mma.cuh` | |
 
-The list comes from searching the source for those products, so it misses kernels that are slow for other reasons, and some entries are paths RDNA 4 never takes. Order after Qwen4 and Muse Glimmer: shared kernels that several models use, then dense models, then the larger mixture-of-experts models. A model moves up when someone wants to run it and can test it.
+The list comes from searching the source for those products, so it misses kernels that are slow for other reasons, and some entries are paths RDNA 4 never takes.
 
 Known bug: DFlash 2's short-list search returns wrong candidates past 24 rows, which means five or more conversations drafting at once (`head_topk_parity` shows it). The replies stay right, since the model checks every draft; the drafting is wasted.
+
+## Other models
+
+The engine supports the two models we run and test. Basalt and Caldera support more, and their code as we received it is on the branch `archive/caldera-base`. A model comes back when someone wants to run it here and can test it, starting from that branch.
 
 ## The project itself
 
 - [ ] Rename the programs, with the old names kept for packs and configs that need them
 - [ ] CI that builds for HIP on Windows
 - [ ] A release with a ready Windows build
-- [ ] Remove the CUDA build once nothing depends on it
+- [x] Remove the CUDA build, the other cards and the models we do not test
+- [ ] Give the GPU calls their HIP names; they still go through a shim that spells them `cuda*`
 
 ## RDNA 3 and RDNA 2: help wanted
 
-We have no such card, so we cannot test or tune for them. The inherited kernels stay in the tree and we try not to break their build. If you own one and want to look after it, open an issue: a first contribution can be as small as running the parity tests and a benchmark and posting the result.
+We have no such card, so we cannot test or tune for them, and a change for one once broke RDNA 4. Their kernels are no longer in the tree. Support returns when someone who owns the card maintains it: the inherited code is on the branch `archive/caldera-base`, and a first contribution can be as small as running its parity tests and a benchmark there and posting the result in an issue.
