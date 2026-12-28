@@ -66,7 +66,7 @@ struct alignas(64) MapArg {
 // Native dual-transpose FlashAttention-2 prompt kernel for HIP (RDNA4/RDNA3 WMMA, RDNA2 fdot2).
 // S^T = K * Q^T (M=16 keys, N=16 query rows, K=16 dims), O^T = V^T * P^T (M=16 dims, N=16 query rows, K=16 keys).
 // Each warp owns 16 (head, pos) rows with lane & 15 = query row, so softmax needs only one xor-16 shuffle.
-constexpr int kHipWarps = 8;
+constexpr int kHipWarps = 4;   // RDNA 4: the value stores below lay four warps' keys out
 constexpr int kHipThreads = kHipWarps * 32;
 constexpr int kHipKeys = 32;
 constexpr int kHipSub = kHipKeys / 16;
