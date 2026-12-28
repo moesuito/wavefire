@@ -1,7 +1,7 @@
 "use strict";
-/* The chat drawer: a test bench for the loaded model, one conversation streamed from POST v1/chat/completions.
-   It opens from the right under the top bar, over the page. Messages, the two settings and the open state live in
-   sessionStorage so a reload keeps them. Model text is rendered by marked with raw HTML
+/* The chat: a test bench for the loaded model, one conversation streamed from POST v1/chat/completions.
+   It opens from the right under the top bar: beside the page on a wide window, over it on a narrow one, and across the whole page
+   when widened. Messages, the settings and the width live in sessionStorage so a reload keeps them. Model text is rendered by marked with raw HTML
    escaped (see CHAT_MD). */
 
 const CHAT_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -24,7 +24,7 @@ const CHAT_MD = (() => {
     },
     code(tok) {
       const lang = (tok.lang || "").split(/\s/)[0];
-      return `<div class="cc"><div class="cch"><span>${chatEsc(lang)}</span><button type="button" data-copy aria-label="${chatEsc(md.copyLabel)}" title="${chatEsc(md.copyLabel)}">${CHAT_COPY}</button></div><pre><code>${chatEsc(tok.text)}</code></pre></div>`;
+      return `<div class="cc" data-lang="${chatEsc(lang)}"><div class="cch"><b>${chatEsc(lang)}</b><button type="button" data-copy aria-label="${chatEsc(md.copyLabel)}" title="${chatEsc(md.copyLabel)}">${CHAT_COPY}<span>${chatEsc(md.copyWord)}</span></button></div><pre><code>${chatEsc(tok.text)}</code></pre></div>`;
     },
     table(tok) { return `<div class="tw">${this.constructor.prototype.table.call(this, tok)}</div>`; },
   } });
@@ -32,7 +32,38 @@ const CHAT_MD = (() => {
 })();
 function chatRender(src, copyLabel = "Copy code") {
   CHAT_MD.copyLabel = copyLabel;
+  CHAT_MD.copyWord = typeof BTI18N === "undefined" ? "Copy" : BTI18N.t("static.monitor.copy");
   return CHAT_MD.parse(String(src ?? "").replace(/\r\n?/g, "\n"));
+}
+/* ---- code colours: comments, strings, numbers and keywords, by language family. A small scanner over the raw text, so a block still
+   being streamed colours as it grows; a language it does not know stays plain ---- */
+const CODE_WORDS = {
+  py: "and as assert async await break class continue def del elif else except finally for from global if import in is lambda match None nonlocal not or pass raise return True False try while with yield self",
+  c: "abstract any as async auto await bool boolean break byte case catch char class const constexpr continue default defer delete do double else enum export extends extern false final finally float fn for from func function go goto if impl implements import in inline int interface let long loop match mod mut namespace new nil null nullptr number operator package private protected pub public range readonly return self short signed sizeof static string struct super switch template this throw true try type typedef typename typeof undefined union unsigned use using var virtual void volatile where while yield",
+  sh: "case cd do done echo elif else esac exit export fi for function if in local return set shift source then unset until while sudo",
+  sql: "add all alter and as asc begin between by case commit create cross default delete desc distinct drop else end exists foreign from full group having in index inner insert into is join key left like limit not null offset on or order outer primary references right rollback select set table then union unique update values view when where with",
+};
+const CODE_FAMILY = {};
+for (const [family, names] of [["py", "py python python3 rb ruby yaml yml toml ini r julia jl make makefile cmake dockerfile"], ["sh", "sh bash zsh shell console powershell ps1 bat cmd"], ["sql", "sql psql mysql sqlite lua haskell hs"],
+  ["c", "c h cc cpp cxx hpp cu hip cuda glsl hlsl js jsx mjs cjs ts tsx javascript typescript json jsonc java kotlin kt scala swift go golang cs csharp php dart zig css scss less"], ["rs", "rust rs"]])
+  for (const n of names.split(" ")) CODE_FAMILY[n] = family;
+CODE_WORDS.rs = CODE_WORDS.c;
+const CODE_COMMENT = { py: "#[^\n]*", sh: "(?<![^\\s])#[^\n]*", sql: "--[^\n]*|/\\*[\\s\\S]*?(?:\\*/|$)", c: "//[^\n]*|/\\*[\\s\\S]*?(?:\\*/|$)" };
+CODE_COMMENT.rs = CODE_COMMENT.c;
+const CODE_RULES = {};
+function chatPaint(code, lang) {
+  const family = CODE_FAMILY[String(lang || "").toLowerCase()];
+  if (!family || code.length > 100000) return chatEsc(code);
+  const rule = CODE_RULES[family] || (CODE_RULES[family] = { words: new Set(CODE_WORDS[family].split(" ")),
+    re: new RegExp(`(${CODE_COMMENT[family]})|(${family === "py" ? '"""[\\s\\S]*?(?:"""|$)|' : ""}"(?:\\\\.|[^"\\\\\n])*"|${family === "rs" ? "'(?:\\\\.[^']*|[^'\\\\])'" : "'(?:\\\\.|[^'\\\\\\n])*'"}|\`(?:\\\\.|[^\`\\\\])*\`)|(\\b\\d[\\w.]*)|([A-Za-z_][\\w]*)`, "g") });
+  let out = "", at = 0;
+  for (const m of code.matchAll(rule.re)) {
+    const cls = m[1] ? "hc" : m[2] ? "hs" : m[3] ? "hn" : rule.words.has(family === "sql" ? m[4].toLowerCase() : m[4]) ? "hk" : "";
+    if (!cls) continue;
+    out += chatEsc(code.slice(at, m.index)) + `<span class="${cls}">${chatEsc(m[0])}</span>`;
+    at = m.index + m[0].length;
+  }
+  return out + chatEsc(code.slice(at));
 }
 // a reply's thinking and its answer: the stream's reasoning_content, else a leading <think> block in the text
 function chatSplit(m) {
@@ -58,6 +89,19 @@ function chatFrames(onData) {
       if (data) onData(data === "[DONE]" ? null : JSON.parse(data));
     }
   };
+}
+// one reply's figures: the server's `timings` when it sends them, else the token count over the clock. The prompt's rate follows the
+// console's rule (a read of at least 512 new tokens), and draft acceptance needs more than 20 drafts, as in the Slots tab.
+function chatStats({ usage, timings, chunks, first, end, t0 }) {
+  const t = timings || {}, u = usage || {}, s = {}, n = u.completion_tokens != null ? u.completion_tokens : chunks;
+  if (n) s.tokens = n;
+  if (t.predicted_per_second > 0) s.rate = t.predicted_per_second;
+  else if (first && end > first && n > 1) s.rate = (n - 1) / ((end - first) / 1000);
+  if (t.prompt_ms >= 0) s.ttft = t.prompt_ms; else if (first) s.ttft = first - t0;
+  if (t.prompt_n >= 512 && t.prompt_per_second > 0) s.prompt = t.prompt_per_second;
+  if (t.draft_n > 20 && t.draft_n_accepted >= 0) s.accept = Math.round(t.draft_n_accepted / t.draft_n * 100);
+  if (u.prompt_tokens > 0) s.ctx = u.prompt_tokens + (u.completion_tokens || 0);
+  return Object.keys(s).length ? s : null;
 }
 /* ---- Salty: a short system prompt and three read-only tools the model calls. live_state is built here from the console's
    state object (the snapshot below plus the model's config entry from /api/salty/config); search_docs and read_doc ask
@@ -110,7 +154,7 @@ function chatSnapshot(v) {
   const n = (x, d = 0) => x.toFixed(d), gib = mib => `${(mib / 1024).toFixed(1)}`;
   const L = [`Live server state${chatTxt(v.time) ? ` (as of ${chatTxt(v.time)})` : ""}`];
   const ver = [chatTxt(v.version) && (/^v/.test(v.version) ? v.version : `v${v.version}`), chatTxt(v.commit) && `commit ${v.commit}`].filter(Boolean).join(", ");
-  if (ver) L.push(`Basalt: ${ver}`);
+  if (ver) L.push(`Wavefire: ${ver}`);
   const mdl = chatTxt(v.model) && `${v.model}${chatTxt(v.quant) ? ` (${v.quant})` : ""}`;
   if (mdl) L.push(`Loaded model: ${mdl}`);
   const gp = (Array.isArray(v.gpus) ? v.gpus : []).map(g => {
@@ -144,7 +188,7 @@ function chatSnapshot(v) {
   return L.filter(Boolean).join("\n");
 }
 const SALTY_PROMPT = [
-  "You are Salty, the assistant built into Basalt's web console. Basalt is an LLM inference server.",
+  "You are Salty, the assistant built into Wavefire's web console. Wavefire is an LLM inference server for Radeon cards.",
   "Be friendly and a little playful, without emoji.",
   "Use your tools. Call live_state before answering anything about this server, its model or its speed. Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.",
   "Suggest config changes as a JSON snippet of the model entry, using only keys you saw in the docs or in the live config.",
@@ -153,7 +197,7 @@ const SALTY_PROMPT = [
   "Keep answers short."].join("\n\n");
 const SALTY_TOOLS = [
   { type: "function", function: { name: "live_state", description: "The live state of this server: version, loaded model and quant, GPUs and VRAM, context, slots, recent and best decode and prefill speed, the last prompt and its cache hit, expert tier shares, the model's config entry and the last Benchmark.", parameters: { type: "object", properties: {} } } },
-  { type: "function", function: { name: "search_docs", description: "Search Basalt's documentation. Returns the top sections as path#heading with a short snippet.", parameters: { type: "object", properties: { query: { type: "string", description: "Words to search for" } }, required: ["query"] } } },
+  { type: "function", function: { name: "search_docs", description: "Search Wavefire's documentation. Returns the top sections as path#heading with a short snippet.", parameters: { type: "object", properties: { query: { type: "string", description: "Words to search for" } }, required: ["query"] } } },
   { type: "function", function: { name: "read_doc", description: "Read one documentation page, or only the section under a heading.", parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs/, for example configuration/gpus.md" }, section: { type: "string", description: "Heading text of one section" } }, required: ["path"] } } }];
 const SALTY_MAX_ROUNDS = 6;
 // sent as the last message of the request after the final tool round, which offers no tools: the model answers from what it has
@@ -241,7 +285,7 @@ const chatSearchText = r => (r && r.results && r.results.length) ? r.results.map
 const chatToolArgs = c => { try { const a = JSON.parse(c.function.arguments || "{}"); return a && typeof a === "object" ? a : {}; } catch (_) { return null; } };
 const chatClip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
 const chatTokens = text => Math.ceil(String(text || "").length / 4);
-if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
+if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatPaint, chatStats, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
   chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
@@ -249,7 +293,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const KEY = "basalt.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
+  let S = { msgs: [], think: true, ctx: false, open: false, wide: false, draft: "" };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
@@ -261,10 +305,12 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function statLine(s) {
     if (!s) return "";
     const p = [];
-    if (s.tokens != null) p.push(t("chat.statTokens", { n: num(s.tokens, 0) }));
-    if (s.rate != null) p.push(t("chat.statRate", { n: num(s.rate, 1) }));
-    if (s.ttft != null) p.push(t("chat.statTtft", { n: num(Math.round(s.ttft), 0) }));
-    return p.join(" · ");
+    if (s.rate != null) p.push(`<b>${chatEsc(t("chat.statRate", { n: num(s.rate, 1) }))}</b>`);
+    if (s.tokens != null) p.push(chatEsc(t("chat.statTokens", { n: num(s.tokens, 0) })));
+    if (s.ttft != null) p.push(chatEsc(t("chat.statTtft", { n: num(Math.round(s.ttft), 0) })));
+    if (s.prompt != null) p.push(chatEsc(t("chat.statPrompt", { n: num(s.prompt, 0) })));
+    if (s.accept != null) p.push(chatEsc(t("chat.statDraft", { pct: s.accept })));
+    return p.map(x => `<span>${x}</span>`).join("");
   }
   const TOOL_VIEW = 2000;
   // tool calls drawn like an agent harness: an icon per tool, the verb, its argument, a short outcome; a thread line joins a run
@@ -297,11 +343,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + (open ? `<pre class="tr">${chatEsc(chatClip(res.content, TOOL_VIEW))}</pre>` : "") + `</div>`;
   }
   // a turn is the run of assistant and tool messages between two user messages, drawn as one assistant bubble
-  // three small hexagons in a wave: the one progress mark for a live step (the word stays for screen readers)
+  // three small cells in a wave: the one progress mark for a live step (the word stays for screen readers)
   const HEXRUN = () => `<span class="hx" role="img" aria-label="${chatEsc(t("chat.tsRunning"))}">`
-    + `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 .8l3.6 2.1v4.2L5 9.2 1.4 7.1V2.9z"/></svg>`.repeat(3) + `</span>`;
+    + `<i></i>`.repeat(3) + `</span>`;
   const turnCache = new WeakMap();
-  const localeSig = () => `${BTI18N.lang || ""}\0${BTI18N.tag || ""}\0${t("chat.copyCode")}\0${t("chat.thinking")}\0${t("chat.worked")}\0${t("chat.stopped")}\0${t("chat.tvState")}\0${t("chat.tvSearch")}\0${t("chat.tvRead")}\0${t("chat.tsError")}\0${t("chat.statTokens", { n: "0" })}\0${t("chat.statRate", { n: "0" })}\0${t("chat.statTtft", { n: "0" })}`;
+  const localeSig = () => `${BTI18N.lang || ""}\0${BTI18N.tag || ""}\0${t("chat.copyCode")}\0${t("chat.thinking")}\0${t("chat.worked")}\0${t("chat.stopped")}\0${t("chat.tvState")}\0${t("chat.tvSearch")}\0${t("chat.tvRead")}\0${t("chat.tsError")}\0${t("chat.statTokens", { n: "0" })}\0${t("chat.statRate", { n: "0" })}\0${t("chat.statTtft", { n: "0" })}\0${t("chat.statPrompt", { n: "0" })}\0${t("chat.statDraft", { pct: "0" })}\0${t("static.monitor.copy")}`;
   function turnSnapshot(g, loc) {
     const first = S.msgs[g[0]];
     if (g.length === 1 && first.role === "user") {
@@ -324,7 +370,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       items.push({
         i, m, role: m.role, content: m.content, reasoning: m.reasoning, toolCallId: m.tool_call_id,
         open: !!m.open, wopen: !!m.wopen, error: m.error, stopped: !!m.stopped,
-        hasStats: !!st, stTokens: st ? st.tokens : undefined, stRate: st ? st.rate : undefined, stTtft: st ? st.ttft : undefined,
+        hasStats: !!st, stTokens: st ? st.tokens : undefined, stRate: st ? st.rate : undefined, stTtft: st ? st.ttft : undefined, stPrompt: st ? st.prompt : undefined, stAccept: st ? st.accept : undefined,
         calls: csnap,
       });
     }
@@ -341,7 +387,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       if (s.i !== i || s.m !== m || s.role !== m.role || s.content !== m.content || s.reasoning !== m.reasoning || s.toolCallId !== m.tool_call_id
         || s.open !== !!m.open || s.wopen !== !!m.wopen || s.error !== m.error || s.stopped !== !!m.stopped) return false;
       const st = m.stats;
-      if (s.hasStats !== !!st || (st && (s.stTokens !== st.tokens || s.stRate !== st.rate || s.stTtft !== st.ttft))) return false;
+      if (s.hasStats !== !!st || (st && (s.stTokens !== st.tokens || s.stRate !== st.rate || s.stTtft !== st.ttft || s.stPrompt !== st.prompt || s.stAccept !== st.accept))) return false;
       const calls = Array.isArray(m.tool_calls) ? m.tool_calls : null;
       const clen = calls ? calls.length : 0;
       if ((s.calls ? s.calls.length : 0) !== clen) return false;
@@ -371,7 +417,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       const name = pending ? pending.function.name : "think";
       const verb = t({ think: "chat.tpThink", live_state: "chat.tpState", search_docs: "chat.tpSearch", read_doc: "chat.tpRead" }[name] || "chat.tpThink");
       const err = m && m.error ? `<p class="er">${chatEsc(m.error)}</p>` : "";
-      return `<div class="cm a"><div class="bb"><div class="tch wkl"><span class="ti">${TICON[name] || TICON.think}</span>`
+      return `<div class="cm a live"><div class="bb"><div class="tch wkl"><span class="ti">${TICON[name] || TICON.think}</span>`
         + `<span class="tv">${chatEsc(verb)}</span>${HEXRUN()}</div>${err}</div></div>`;
     }
     const thinkRow = (i, m, sp, run) => `<div class="tc${m.open ? " open" : ""}"><button type="button" class="tch" data-th="${i}" aria-expanded="${!!m.open}">`
@@ -405,7 +451,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       h = wk + h;
     }
     if (!live && tail) st = statLine(tail.stats);
-    return `<div class="cm a">${h ? `<div class="bb">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
+    // under a finished reply: its figures, and a button for the whole answer as it was written
+    const copy = !live && ans >= 0 && chatSplit(S.msgs[ans]).body ? `<button type="button" class="cpy" data-copyall="${ans}">${CHAT_COPY}<span>${chatEsc(t("static.monitor.copy"))}</span></button>` : "";
+    return `<div class="cm a${live ? " live" : ""}">${h ? `<div class="bb">${h}</div>` : live ? `<div class="bb">${HEXRUN()}</div>` : ""}${st || copy ? `<div class="st">${st}${copy}</div>` : ""}</div>`;
   }
   function msgHtml(g, loc) {
     const first = S.msgs[g[0]];
@@ -430,26 +478,49 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   let frame = 0;
   // each turn is one element; only a turn whose markup changed is replaced, so a live Working row keeps its animation
-  const tpl = document.createElement("template"), drawn = new WeakMap();
+  // while a reply streams, only its blocks that changed are replaced too: a finished code block keeps its scroll, selection and button
+  const tpl = document.createElement("template"), drawn = new WeakMap(), source = new WeakMap();
+  const paint = el => { for (const c of el.querySelectorAll ? el.querySelectorAll(".cc code") : []) { const p = chatPaint(c.textContent, c.closest(".cc").dataset.lang); if (p.includes("<span")) c.innerHTML = p; } };
+  function merge(old, el) {
+    const was = old.querySelector && old.querySelector(".bb"), now = el.querySelector && el.querySelector(".bb");
+    if (!was || !now || !old.classList.contains("live")) return false;
+    const blocks = [...now.children];
+    blocks.forEach((b, k) => {
+      const src = b.outerHTML, cur = was.children[k];
+      if (cur && source.get(cur) === src) return;
+      paint(b); source.set(b, src);
+      if (cur) cur.replaceWith(b); else was.append(b);
+    });
+    while (was.children.length > blocks.length) was.lastElementChild.remove();
+    while (was.nextSibling) was.nextSibling.remove();
+    while (now.nextSibling) old.append(now.nextSibling);
+    old.className = el.className;
+    return true;
+  }
   function patch(parts) {
     parts.forEach((h, i) => {
       const old = log.children[i];
       if (old && drawn.get(old) === h) return;
       tpl.innerHTML = h;
       const el = tpl.content.firstElementChild;
-      drawn.set(el, h);
+      if (old && merge(old, el)) { drawn.set(old, h); return; }
+      drawn.set(el, h); paint(el);
       if (old) old.replaceWith(el); else log.appendChild(el);
     });
     while (log.children.length > parts.length) log.lastElementChild.remove();
   }
+  // the end of the conversation is followed while it is on screen; scrolled away, a button leads back to it
+  const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const jump = () => { const b = root.querySelector("[data-jump]"); if (b) b.hidden = nearEnd() || !S.msgs.length; };
+  let toEnd = false;
   function draw(follow = true) {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      const near = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+      const near = toEnd || nearEnd(); toEnd = false;
       const loc = S.msgs.length ? localeSig() : "";
       patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
       if (follow && near) log.scrollTop = log.scrollHeight;
-      usage(); buddy();
+      usage(); buddy(); jump();
     });
   }
   const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
@@ -502,9 +573,31 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function usage() {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
-    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
-    if (on()) used += saltyTokens;
+    // the last reply's own count of its prompt and answer, plus an estimate of what came after it; before a reply, all of it estimated
+    let from = S.msgs.length; while (from > 0 && !(S.msgs[from - 1].stats && S.msgs[from - 1].stats.ctx)) from--;
+    let used = S.msgs.slice(from).reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
+    if (from) used += S.msgs[from - 1].stats.ctx; else if (on()) used += saltyTokens;
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
+    const bar = root.querySelector(".cub i"); if (bar) { bar.style.width = max ? `${Math.min(100, used / max * 100).toFixed(1)}%` : "0"; bar.parentElement.hidden = !max; }
+  }
+  /* the line above the composer while a reply runs: what the server is doing with it, from the console's state stream. With several
+     requests running the slot is not known to be this one's, so only the time is shown. */
+  let started = 0, liveTimer = 0;
+  function liveLine() {
+    clearTimeout(liveTimer);
+    const el = root.querySelector(".lv"); if (!el) return;
+    el.hidden = !streaming;
+    if (!streaming) return;
+    const M = BTBar.snapshot() || {}, live = M.live || {}, busy = (M.slots || []).filter(s => s && s.is_processing), s = busy.length === 1 ? busy[0] : null;
+    const secs = t("ui.seconds", { n: num((performance.now() - started) / 1000, 0) });
+    let word = "", fig = "", part = 0;
+    if (s && s.state === "prefill") {
+      word = BTI18N.stateLabel("reading");
+      if (s.prefill_done > 0 && s.prompt_tokens > 0) { fig = t("chat.readingOf", { done: num(Math.min(s.prefill_done, s.prompt_tokens), 0), total: num(s.prompt_tokens, 0) }); part = Math.min(1, s.prefill_done / s.prompt_tokens); }
+    } else if (s && s.tok_s > 0) { word = BTI18N.stateLabel("generating"); fig = t("chat.statRate", { n: num(s.tok_s, 1) }); }
+    else if (!busy.length && live.queued > 0) word = BTI18N.stateLabel("queued");
+    el.innerHTML = `${HEXRUN()}<span>${chatEsc(word)}</span><b>${chatEsc(fig)}</b><span class="grow"></span><span>${chatEsc(secs)}</span><i style="width:${(part * 100).toFixed(1)}%"></i>`;
+    liveTimer = setTimeout(liveLine, 250);
   }
   const clock = () => { const d = new Date(), p = x => String(x).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
   const snapshot = () => chatSnapshot(chatSnapshotInput(BTBar.snapshot(), get("basalt.bench"), clock()));
@@ -513,14 +606,17 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     const th = root.querySelector("[data-think]"), tl = t(S.think ? "chat.thinkOn" : "chat.thinkOff");
     th.title = tl; th.setAttribute("aria-label", tl);
     th.setAttribute("aria-pressed", String(S.think));
-    root.querySelector("[data-send]").textContent = t(streaming ? "chat.stop" : "chat.send");
-    root.querySelector("[data-send]").classList.toggle("q", streaming);
+    const model = BTBar.model(), snd = root.querySelector("[data-send]");
+    snd.textContent = t(streaming ? "chat.stop" : "chat.send");
+    snd.classList.toggle("pri", !streaming);
+    snd.disabled = !streaming && !model; snd.title = snd.disabled ? t("chat.noModel") : "";
+    const wd = root.querySelector("[data-wide]"), wl = t(S.wide ? "chat.dock" : "chat.widen");
+    if (wd) { wd.title = wl; wd.setAttribute("aria-label", wl); wd.setAttribute("aria-pressed", String(!!S.wide)); }
     const cx = root.querySelector("[data-ctx]"), cl = docsErr ? t("chat.ctxNoDocs", { reason: docsErr }) : t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
     cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on())); cx.disabled = !!docsErr;
     const line = root.querySelector(".cx");
     line.hidden = !on();
     line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
-    const model = BTBar.model();
     root.querySelector(".mdl").textContent = model || t("chat.noModel");
     usage();
   }
@@ -564,13 +660,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         feed(dec.decode(value, { stream: true }));
       }
     } finally {
-      const n = usage && usage.completion_tokens != null ? usage.completion_tokens : chunks;
-      const s = {};
-      if (n) s.tokens = n;
-      if (timings && timings.predicted_per_second > 0) s.rate = timings.predicted_per_second;
-      else if (first && end > first && n > 1) s.rate = (n - 1) / ((end - first) / 1000);
-      if (timings && timings.prompt_ms >= 0) s.ttft = timings.prompt_ms; else if (first) s.ttft = first - t0;
-      m.stats = Object.keys(s).length ? s : null;
+      m.stats = chatStats({ usage, timings, chunks, first, end, t0 });
     }
     return { finish, calls: chatCalls(acc) };
   }
@@ -584,37 +674,64 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     ta.value = ""; S.draft = ""; resize();
     streaming = true; ctl = new AbortController();
     const signal = ctl.signal, salty = on();
-    streamingSalty = salty;
-    chrome(); draw();
+    streamingSalty = salty; started = performance.now(); toEnd = true;
+    chrome(); draw(); liveLine();
     await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
       stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
     streaming = false; streamingSalty = false; ctl = null;
-    save(); chrome(); draw();
+    save(); chrome(); draw(); liveLine();
   }
 
   function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
   function setOpen(v) {
+    const had = !v && document.activeElement && root.contains && root.contains(document.activeElement);
     S.open = !!v; root.classList.toggle("open", S.open); root.inert = !S.open; save();
+    document.body.classList.toggle("chat-open", S.open); setWide(S.wide);
     if (typeof BTBar !== "undefined") BTBar.refresh();
+    if (had) document.querySelector(".chatnav")?.focus();
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); }
+  }
+  function setWide(v) { S.wide = !!v; root.classList.toggle("wide", S.wide); document.body.classList.toggle("chat-wide", S.open && S.wide); save(); cover(); }
+  // what the chat covers whole cannot take the focus: the page when it is widened, the bar too on a phone
+  function cover() {
+    if (!document.querySelectorAll) return;
+    const phone = matchMedia("(max-width: 640px)").matches;
+    document.querySelectorAll("main, .tail").forEach(el => { el.inert = S.open && (S.wide || phone); });
+    document.querySelectorAll(".top").forEach(el => { el.inert = S.open && phone; });
   }
   function newChat() { ctl?.abort(); S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 
+  // copy, then say so on the button for a moment
+  function copied(b, text) {
+    BTBar.copy(text).then(ok => {
+      if (!ok) return;
+      const word = b.querySelector("span"), was = word && word.textContent;
+      b.classList.add("ok"); if (word) word.textContent = t("topbar.copied");
+      setTimeout(() => { b.classList.remove("ok"); if (word) word.textContent = was; }, 1400);
+    });
+  }
   function build() {
     root = document.createElement("aside");
     root.id = "chat"; root.inert = true; root.setAttribute("data-i18n-aria-label", "chat.title");
     root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="cx" hidden></span></span><span class="grow"></span>`
       + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
+      + `<button type="button" class="x wd" data-wide aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.500 2.500l-4.500 4.500M6.500 13.500h-4v-4M2.500 13.500l4.500-4.500"/></svg></button>`
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
-      + `</div><div class="clog" role="log" aria-live="off"></div>`
+      + `</div><div class="clog" role="log" aria-live="off" tabindex="0" data-i18n-aria-label="chat.title"></div>`
       + `<div class="buddy gone"><div class="bub"></div><button type="button" class="nin" data-buddy aria-label="Salty"><img src="web/salty.png" alt="" width="72" height="72"></button></div>`
-      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
+      + `<div class="cft"><button type="button" class="toend" data-jump data-i18n="static.main.jumpToLatest" hidden></button><div class="lv" hidden></div>`
+      + `<div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea>`
+      + `<div class="copt"><button type="button" class="tg" data-think aria-pressed="true">${TICON.think}<span data-i18n="chat.thinking"></span></button>`
+      + `<button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18.500c5 2 13 2 18 0M6 17.500 9.500 6.500c.5-1.700 2-2.500 3.500-2l5 1.500-3 1.500 3 10M7.200 13.500c3 1.200 6.500 1.200 9.700 0"/></svg><span>Salty</span></button><span class="grow"></span>`
+      + `<button type="button" class="btn" data-send></button></div></div>`
+      + `<div class="cuw"><span class="cub" aria-hidden="true"><i></i></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div></div>`;
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     ta.value = S.draft || "";
+    log.addEventListener("scroll", jump);
     ta.addEventListener("input", () => { S.draft = ta.value; save(); resize(); usage(); });
     ta.addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!streaming) send(); }
@@ -623,6 +740,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       const b = e.target.closest("button");
       if (!b) return;
       if (b.hasAttribute("data-send")) send();
+      else if (b.hasAttribute("data-jump")) { log.scrollTop = log.scrollHeight; jump(); }
+      else if (b.hasAttribute("data-wide")) { const end = nearEnd(); setWide(!S.wide); chrome(); if (end) log.scrollTop = log.scrollHeight; }
+      else if (b.dataset.copyall != null) { const m = S.msgs[+b.dataset.copyall]; if (m) copied(b, chatSplit(m).body); }
       else if (b.hasAttribute("data-buddy")) nextTip();
       else if (b.hasAttribute("data-close")) setOpen(false);
       else if (b.hasAttribute("data-new")) newChat();
@@ -632,8 +752,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.dataset.th != null) { const m = S.msgs[+b.dataset.th]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.wk != null) { const m = S.msgs[+b.dataset.wk]; if (m) { m.wopen = !m.wopen; save(); draw(false); } }
       else if (b.hasAttribute("data-copy")) {
-        const txt = b.closest(".cc").querySelector("code").textContent;
-        BTBar.copy(txt).then(ok => { if (!ok) return; b.classList.add("ok"); setTimeout(() => b.classList.remove("ok"), 1200); });
+        copied(b, b.closest(".cc").querySelector("code").textContent);
       }
     });
     document.addEventListener("keydown", e => {
