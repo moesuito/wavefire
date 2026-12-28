@@ -68,25 +68,12 @@ __device__ __forceinline__ int head_of_lane(int lane) {
 }
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     *reinterpret_cast<uint4*>(smem) = *reinterpret_cast<const uint4*>(gmem);
-#else
-    const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
-#endif
 }
 __device__ __forceinline__ void cp_async8(void* smem, const void* gmem) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     *reinterpret_cast<uint2*>(smem) = *reinterpret_cast<const uint2*>(gmem);
-#else
-    const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(s), "l"(gmem));
-#endif
 }
 __device__ __forceinline__ void cp_async_wait_all() {
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-    asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::);
-#endif
 }
 
 // Shared chunk rows hold the pool's fp16, int8 or packed Q4_0 data. Only int8 stages separate scales.
@@ -94,11 +81,7 @@ template <int KV_MODE> struct ChunkSmem {
     static constexpr int Q4_ROW = (HD / QK4_0) * sizeof(block_q4_0);
     static constexpr int ROW = KV_MODE == 0 ? HD * 2 : (KV_MODE == 5 || KV_MODE == 6) ? Q4_ROW : HD;
     static constexpr int NS = (KV_MODE == 0 || KV_MODE == 5 || KV_MODE == 6) ? 1 : NSC;
-#if defined(BASALT_BACKEND_HIP)
     static constexpr bool SHARE_KV = (KV_MODE == 0);
-#else
-    static constexpr bool SHARE_KV = false;
-#endif
     alignas(16) unsigned char k[CHUNK][ROW];
     alignas(16) unsigned char v[SHARE_KV ? 1 : CHUNK][SHARE_KV ? 16 : ROW];
     alignas(16) uint16_t ks[CHUNK][NS];
@@ -390,19 +373,7 @@ __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int
 
 // sigmoid gate with the fast-math sequence native_qsa_gate_apply compiles to
 __device__ __forceinline__ float gate_fast(float x, float raw) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return x * (1.0f / (1.0f + expf(-raw)));
-#else
-    float y;
-    asm("{\n\t.reg .f32 t, e, d, r;\n\t"
-        "mul.ftz.f32 t, %2, 0fBFB8AA3B;\n\t"
-        "ex2.approx.ftz.f32 e, t;\n\t"
-        "add.ftz.f32 d, e, 0f3F800000;\n\t"
-        "rcp.approx.ftz.f32 r, d;\n\t"
-        "mul.ftz.f32 %0, %1, r;\n\t}"
-        : "=f"(y) : "f"(x), "f"(raw));
-    return y;
-#endif
 }
 
 
@@ -504,11 +475,7 @@ __device__ __forceinline__ void attn_merge_dev(const AttnArgs& a, int h, int qi,
 constexpr int DCH = 256;   // the most cells one CTA takes
 constexpr int DTHREADS = 256;
 constexpr int DROW = HD + 16;   // smem row bytes: fragment loads from 8 cells land in distinct banks
-#if defined(BASALT_BACKEND_HIP)
 constexpr int D_STG = 1;
-#else
-constexpr int D_STG = 2;
-#endif
 struct DSmem {
     alignas(16) unsigned char k[D_STG][DT][DROW];
     alignas(16) unsigned char v[D_STG][DT][DROW];
@@ -525,21 +492,10 @@ __device__ __forceinline__ uint32_t pack_h2(float a, float b) {
     return *reinterpret_cast<const uint32_t*>(&h);
 }
 __device__ __forceinline__ void mma_16816(float* d, const uint32_t* a, uint32_t b0, uint32_t b1) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-#else
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
-                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-#endif
 }
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 __device__ __forceinline__ void cp_async_commit() {}
 template <int N> __device__ __forceinline__ void cp_async_wait() {}
-#else
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
-#endif
 
 __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -642,11 +598,7 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
         {
             const int cell = 8 * warp + g8;
             const unsigned char* kr = sm.k[buf][cell];
-#if defined(BASALT_HIP_GFX12)
 #pragma unroll 2
-#else
-#pragma unroll
-#endif
             for (int s = 0; s < HD / 16; ++s) {
                 const float scl = __half2float(__ushort_as_half(sm.ks[buf][cell][s / 4]));
                 const ushort w0 = *reinterpret_cast<const ushort*>(kr + 16 * s + 2 * c4);
@@ -689,11 +641,7 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
             o[nt][0] *= alA; o[nt][1] *= alA; o[nt][2] *= alB; o[nt][3] *= alB;
         }
         // P . V: this warp's 64 dimensions, 4 k-steps of 16 cells
-#if defined(BASALT_HIP_GFX12)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
         for (int ks = 0; ks < DT / 16; ++ks) {
             uint32_t pa[4];
             pa[0] = *reinterpret_cast<const uint32_t*>(&sm.p[g8][16 * ks + 2 * c4]);
@@ -901,31 +849,13 @@ __device__ __forceinline__ void v_wait(int pending) {   // cp.async groups still
 }
 
 __device__ __forceinline__ void ldsm_x4(uint32_t (&r)[4], const void* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
-#else
-    const unsigned s = (unsigned) __cvta_generic_to_shared(p);
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(s));
-#endif
 }
 __device__ __forceinline__ void ldsm_x4_t(uint32_t (&r)[4], const void* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     basalt::gpu::ldmatrix_x4_trans(r[0], r[1], r[2], r[3], p);
-#else
-    const unsigned s = (unsigned) __cvta_generic_to_shared(p);
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(s));
-#endif
 }
 __device__ __forceinline__ float v_ex2(float x) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return exp2f(x);
-#else
-    float y;
-    asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-#endif
 }
 // eight INT8 codes times their fp16 group scale, as eight fp16 (NInfer's sparse_gqa_expand): offset-binary bytes become
 // the exact halves 1024 + (code + 128), minus 1152 the code, then one rounding of the product
@@ -1102,11 +1032,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
             if (live) {
                 // four independent accumulators over the dimensions (k mod 4), added pairwise
                 float sq[4][4] = {};
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
                 for (int k = 0; k < HD / 16; ++k) {
                     uint32_t af[4];
                     ldsm_x4(af, &sm.tile[w * 16 + (lane & 7) + ((lane >> 3) & 1) * 8][k * 16 + (lane >> 4) * 8]);
@@ -1153,18 +1079,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
                 cp_async_commit();
             }
             if (live) {
-#if defined(BASALT_HIP_GFX11)
-                // RDNA3 WMMA aligns exponents across 4-element K groups even when P[k]==0; zero V[k] past n_ids
-                // so multi-row prefix packets match single-row calls bitwise.
-                const int kb = e0 + i * VT + w * 16 + 2 * lid;
-                const uint32_t kmask_lo = (kb < n_ids ? 0x0000ffffu : 0u) | (kb + 1 < n_ids ? 0xffff0000u : 0u);
-                const uint32_t kmask_hi = (kb + 8 < n_ids ? 0x0000ffffu : 0u) | (kb + 9 < n_ids ? 0xffff0000u : 0u);
-#endif
-#if defined(BASALT_HIP_GFX11)
-#pragma unroll 1
-#else
 #pragma unroll
-#endif
                 for (int n = 0; n < HD / 16; ++n) {
                     acc[n][0] *= al[0];
                     acc[n][1] *= al[1];
@@ -1172,12 +1087,6 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
                     acc[n][3] *= al[1];
                     uint32_t af[4];
                     ldsm_x4_t(af, &sm.tile[w * 16 + (lane & 7) + (lane >> 4) * 8][n * 16 + ((lane >> 3) & 1) * 8]);
-#if defined(BASALT_HIP_GFX11)
-                    af[0] &= kmask_lo;
-                    af[1] &= kmask_lo;
-                    af[2] &= kmask_hi;
-                    af[3] &= kmask_hi;
-#endif
                     mma_16816(acc[n], af, pb[0], pb[1]);
                 }
             }
@@ -1327,12 +1236,7 @@ template <int MODE> void opt_in(void (*kernel)(AttnArgs), size_t bytes) {
     static std::atomic<bool> done[64];
     const int dev = opt_in_device("qsa_dec_attn");
     if (!done[dev].load(std::memory_order_acquire)) {
-#if !defined(BASALT_BACKEND_HIP)
-        opt_in_check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes), "qsa_dec_attn");
-        cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
-#else
         (void) bytes; (void) kernel;
-#endif
         done[dev].store(true, std::memory_order_release);
     }
 }
@@ -1343,12 +1247,7 @@ template <int KIND> void opt_in_merge(void (*kernel)(AttnArgs), size_t bytes) {
     if (bytes > cap_set[dev].load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (bytes > cap_set[dev].load(std::memory_order_relaxed)) {
-#if !defined(BASALT_BACKEND_HIP)
-            opt_in_check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
-                         "qsa_dec_attn");
-#else
             (void) kernel;
-#endif
             cap_set[dev].store(bytes, std::memory_order_release);
         }
     }
@@ -1357,11 +1256,7 @@ template <int KIND> void opt_in_merge(void (*kernel)(AttnArgs), size_t bytes) {
 // The launch shapes (a row's arithmetic is the same in each): a one-row call takes one row a block with six helper warps
 // and all four tiles of a span staged at once; a wider call two rows a block (one sequence's whole-prefix rows share
 // the tiles), one tile staged ahead.
-#if defined(BASALT_BACKEND_HIP)
 constexpr int VNW_ONE = 8, VSTG_ONE = 2;
-#else
-constexpr int VNW_ONE = 8, VSTG_ONE = 4;
-#endif
 constexpr int VRP_WIDE = 2, VNW_WIDE = 2 * VRP_WIDE, VSTG_WIDE = 1;
 template <bool SEG, bool FP4 = false> void verify_attn_launch(AttnArgs a, int n_rows, cudaStream_t st, void* merge_after) {
     a.n_chunks = v_spans(a.cap);
@@ -1435,11 +1330,6 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         static std::atomic<bool> done[64];
         const int dev = opt_in_device("draft_attn");
         if (!done[dev].load(std::memory_order_acquire)) {
-#if !defined(BASALT_BACKEND_HIP)
-            opt_in_check(cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
-                         "draft_attn");
-            cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
-#endif
             done[dev].store(true, std::memory_order_release);
         }
         launch_pdl(draft_attn_chunk, dim3((unsigned) a.n_chunks, (unsigned) s.n_head_kv, 1u), dim3(DTHREADS), bytes, st, a);

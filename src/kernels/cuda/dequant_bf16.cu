@@ -8,9 +8,6 @@
 #include "basalt/core/progress.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 
 #include <cstdio>
 #include <cstdlib>

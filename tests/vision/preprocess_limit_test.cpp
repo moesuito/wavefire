@@ -228,7 +228,6 @@ int main() {
         check(!enc.encode({}, {0, 0}, out), "uninitialized CpuEncoder refuses encode");
         check(!enc.encode(std::vector<float>(4 * 768, 0.f), {16, 64}, out), "CpuEncoder refuses gx == 1");
         check(!enc.encode(std::vector<float>(4 * 768, 0.f), {64, 16}, out), "CpuEncoder refuses gy == 1");
-        check(!enc.encode_padded(img, out), "uninitialized CpuEncoder refuses encode_padded");
     }
 
     if (failures == 0) std::printf("preprocess limit: ok\n");

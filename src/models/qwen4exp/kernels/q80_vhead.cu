@@ -10,9 +10,6 @@
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/gpu/hip_mma.cuh"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -60,13 +57,7 @@ constexpr unsigned kLinkFail = 0x80000000u;
 constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for CUDA0's thresholds
 constexpr unsigned long long kLinkWaitNs = 200000000ull;  // either card waits this long for the other's input or list
 __device__ __forceinline__ unsigned long long dm_now_ns() {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
 
 // q80p_vhead_list's host block: the columns' counts, then per column n_out (row, logit bits) pairs
@@ -233,11 +224,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
 // stay live).  The MMA's k slots hold a quarter of the block for each lane group t: slot 4t.. the values 8t..8t+3 and slot
 // 16 + 4t.. the values 8t+4..8t+7, on both sides, so a fragment is two aligned 8-byte reads of a decoded row and of a
 // column's codes.  The tiles of a warp share a column group's fragments.
-#if defined(BASALT_BACKEND_HIP)
 constexpr int kWideWarps = 8, kWideMt = 1;
-#else
-constexpr int kWideWarps = 8, kWideMt = 2;
-#endif
 constexpr int kWideFrom = 6;   // q80p_mmvq runs windows of this many columns or more on the wide pass (the same bits)
 template <int NB>
 constexpr int kTileStride = 32 * NB + 32;   // bytes of a decoded row: padded so a half warp's 8-byte reads hit 32 banks
@@ -246,14 +233,8 @@ constexpr size_t kWideSmem = (size_t) kWideMt * 16 * (kTileStride<NB> + 4 * NB);
 
 __device__ __forceinline__ void mma_s8(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                        uint32_t b1) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     d[0] = d[1] = d[2] = d[3] = 0;
     basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a0, a1, a2, a3, b0, b1);
-#else
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
-                 : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(0));
-#endif
 }
 
 // x is the launch before's output: plain loads (no __restrict__, no __ldg), so none moves above pdl_wait.
@@ -347,145 +328,8 @@ __global__ void __launch_bounds__(kWideWarps * WARP) q80p_wide_kernel(const uint
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
-template <int NB>
-constexpr size_t kWideSmemGfx11 = (size_t) 16 * (kTileStride<NB> + 4 * NB);
-
-template <int NB>
-__global__ void __launch_bounds__(kWideWarps * WARP) q80p_wide_wmma_gfx11_kernel(const uint8_t* __restrict__ w,
-                                                                               const Q81Block* x,
-                                                                               float* __restrict__ y, int n_out,
-                                                                               int ncols) {
-#if defined(__GFX11__)
-    using v4i32 = int __attribute__((ext_vector_type(4)));
-    using v8i32 = int __attribute__((ext_vector_type(8)));
-    extern __shared__ __align__(16) uint8_t sm[];
-    constexpr int ROWS = 16, NT = kWideWarps * WARP;
-    constexpr size_t RB = q80p::row_bytes(NB);
-    float* const dw = reinterpret_cast<float*>(sm + (size_t) ROWS * kTileStride<NB>);
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int l_row = lane & 15, l_half = lane >> 4;
-    const int ngroups = (ncols + 15) / 16;
-    bool waited = false;
-    for (int rb = blockIdx.x * ROWS; rb < n_out; rb += gridDim.x * ROWS) {
-        __syncthreads();
-        for (int it = tid; it < ROWS * NB; it += NT) {
-            const int r = it / NB, b = it % NB;
-            const uint8_t* rp = w + (size_t) min(rb + r, n_out - 1) * RB;
-            const uint4 nib = __ldg(reinterpret_cast<const uint4*>(rp + q80p::nib_at(NB)) + b);
-            const uint2 tp = __ldg(reinterpret_cast<const uint2*>(rp + q80p::top_at(NB)) + b);
-            const uint2 lw = __ldg(reinterpret_cast<const uint2*>(rp + q80p::low_at(NB)) + b);
-            const uint32_t n4[4] = {nib.x, nib.y, nib.z, nib.w}, t2[2] = {tp.x, tp.y}, l2[2] = {lw.x, lw.y};
-            int v[8];
-#pragma unroll
-            for (int p = 0; p < 4; ++p) q80p::codes(n4[p], t2[p >> 1], l2[p >> 1], p, v[2 * p], v[2 * p + 1]);
-            uint4* dst = reinterpret_cast<uint4*>(sm + (size_t) r * kTileStride<NB> + 32 * b);
-            dst[0] = make_uint4((uint32_t) v[0], (uint32_t) v[1], (uint32_t) v[2], (uint32_t) v[3]);
-            dst[1] = make_uint4((uint32_t) v[4], (uint32_t) v[5], (uint32_t) v[6], (uint32_t) v[7]);
-            dw[r * NB + b] = __half2float(__ldg(reinterpret_cast<const half*>(rp + q80p::kScales) + b));
-        }
-        if (!waited) {
-            pdl_wait();
-            waited = true;
-        }
-        __syncthreads();
-        for (int cg = warp; cg < ngroups; cg += kWideWarps) {
-            const int nc = min(16, ncols - cg * 16);
-            const Q81Block* xg = x + (size_t) cg * 16 * NB;
-            const bool ok = l_row < nc;
-            float stack[5][8];
-#pragma unroll 1
-            for (int k = 0; k < 32; ++k) {
-                const int s = (k & 1) << 4 | (k & 2) << 2 | (k & 4) | (k & 8) >> 2 | (k & 16) >> 4;
-                float acc[8];
-#pragma unroll
-                for (int bi = 0; s + 32 * bi < NB; ++bi) {
-                    const int b = s + 32 * bi;
-                    v4i32 vb0 = {0, 0, 0, 0}, vb1 = {0, 0, 0, 0};
-                    float dx = 0.0f;
-                    if (ok) {
-                        const uint4* q = reinterpret_cast<const uint4*>(xg[(size_t) l_row * NB + b].qs);
-                        const uint4 q0 = q[0], q1 = q[1];
-                        __builtin_memcpy(&vb0, &q0, 16);
-                        __builtin_memcpy(&vb1, &q1, 16);
-                        dx = __low2float(xg[(size_t) l_row * NB + b].ds);
-                    }
-                    const uint4* a_ptr = reinterpret_cast<const uint4*>(sm + (size_t) l_row * kTileStride<NB> + 32 * b);
-                    const uint4 a0 = a_ptr[0], a1 = a_ptr[1];
-                    v4i32 va0, va1;
-                    __builtin_memcpy(&va0, &a0, 16);
-                    __builtin_memcpy(&va1, &a1, 16);
-                    v8i32 d = {0, 0, 0, 0, 0, 0, 0, 0};
-                    d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va0, true, vb0, d, false);
-                    d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va1, true, vb1, d, false);
-#pragma unroll
-                    for (int e = 0; e < 8; ++e) {
-                        const float w0 = dw[(l_half + 2 * e) * NB + b];
-                        const float dd = __fmul_rn(w0, dx);
-                        acc[e] = bi == 0 ? __fmul_rn(dd, __int2float_rn(d[e]))
-                                         : __fmaf_rn(dd, __int2float_rn(d[e]), acc[e]);
-                    }
-                }
-#pragma unroll
-                for (int e = 0; e < 8; ++e) {
-                    float v = acc[e];
-#pragma unroll
-                    for (int lvl = 0; lvl < 5; ++lvl) {
-                        if ((k >> lvl) & 1) v = stack[lvl][e] + v;
-                        else { stack[lvl][e] = v; break; }
-                    }
-                    if (k == 31) {
-                        const int col = cg * 16 + l_row, row = rb + l_half + 2 * e;
-                        if (ok && row < n_out) y[(size_t) col * n_out + row] = v;
-                    }
-                }
-            }
-        }
-    }
-#endif
-}
-
-template <int NB>
-void launch_wide_gfx11(const void* w, const void* x, float* y, int n_out, int ncols, cudaStream_t s) {
-    static std::atomic<bool> set[64];
-    static int grid[64];
-    const int dev = opt_in_device("q80p wide");
-    if (!set[dev].load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lk(opt_in_mutex());
-        if (!set[dev].load(std::memory_order_relaxed)) {
-            opt_in_check(cudaFuncSetAttribute(q80p_wide_wmma_gfx11_kernel<NB>,
-                                              cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                              (int) kWideSmemGfx11<NB>),
-                         "q80p wide");
-            int sms = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_wmma_gfx11_kernel<NB>, kWideWarps * WARP,
-                                                          kWideSmemGfx11<NB>);
-            grid[dev] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
-            set[dev].store(true, std::memory_order_release);
-        }
-    }
-    const int g = std::min(grid[dev], (n_out + 15) / 16);
-    launch_pdl(q80p_wide_wmma_gfx11_kernel<NB>, dim3((unsigned) g), dim3(kWideWarps * WARP), kWideSmemGfx11<NB>, s,
-               (const uint8_t*) w, (const Q81Block*) x, y, n_out, ncols);
-}
-#endif
-
 template <int NB>
 void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, cudaStream_t s) {
-#if defined(BASALT_BACKEND_HIP)
-    static int arch_major[64] = {};
-    int arch_dev = 0;
-    (void) cudaGetDevice(&arch_dev);
-    if (arch_major[arch_dev] == 0) {
-        cudaDeviceProp prop{};
-        arch_major[arch_dev] = (cudaGetDeviceProperties(&prop, arch_dev) == cudaSuccess) ? prop.major : -1;
-    }
-    if (arch_major[arch_dev] == 11) {
-        launch_wide_gfx11<NB>(w, x, y, n_out, ncols, s);
-        return;
-    }
-#endif
     static std::atomic<bool> set[64];
     static int grid[64];
     const int dev = opt_in_device("q80p wide");

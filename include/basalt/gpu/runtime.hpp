@@ -9,21 +9,6 @@
 #ifndef BASALT_GPU_RUNTIME_HPP
 #define BASALT_GPU_RUNTIME_HPP
 
-#if !defined(BASALT_BACKEND_HIP)
-
-#include <cuda_runtime.h>
-
-namespace basalt::gpu {
-inline constexpr bool kIsHip = false;
-inline constexpr bool kIsCuda = true;
-inline constexpr const char* kBackendName = "CUDA";
-}  // namespace basalt::gpu
-
-#else  // BASALT_BACKEND_HIP
-
-#ifndef __HIP_PLATFORM_AMD__
-#define __HIP_PLATFORM_AMD__ 1
-#endif
 
 #include <hip/hip_runtime.h>
 #if defined(__GNUC__) && !defined(__HIPCC__)
@@ -36,17 +21,6 @@ inline constexpr const char* kBackendName = "CUDA";
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp8.h>
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
-#ifndef BASALT_HIP_GFX11
-#define BASALT_HIP_GFX11 1
-#endif
-#endif
-#if defined(__gfx1200__) || defined(__gfx1201__)
-#ifndef BASALT_HIP_GFX12
-#define BASALT_HIP_GFX12 1
-#endif
-#endif
 #endif
 
 
@@ -166,7 +140,6 @@ inline constexpr cudaStreamCaptureStatus cudaStreamCaptureStatusInvalidated = hi
 
 // ---- Error handling -----------------------------------------------------------------------------
 inline const char* cudaGetErrorString(cudaError_t e) { return hipGetErrorString(e); }
-inline const char* cudaGetErrorName(cudaError_t e)   { return hipGetErrorName(e); }
 inline cudaError_t cudaGetLastError()                { return hipGetLastError(); }
 inline cudaError_t cudaPeekAtLastError()             { return hipPeekAtLastError(); }
 
@@ -175,7 +148,6 @@ inline cudaError_t cudaGetDeviceCount(int* count) { return hipGetDeviceCount(cou
 inline cudaError_t cudaGetDevice(int* device)     { return hipGetDevice(device); }
 inline cudaError_t cudaSetDevice(int device)      { return hipSetDevice(device); }
 inline cudaError_t cudaDeviceSynchronize()        { return hipDeviceSynchronize(); }
-inline cudaError_t cudaDeviceReset()              { return hipDeviceReset(); }
 inline cudaError_t cudaDriverGetVersion(int* v)   { return hipDriverGetVersion(v); }
 inline cudaError_t cudaRuntimeGetVersion(int* v)  { return hipRuntimeGetVersion(v); }
 
@@ -193,9 +165,6 @@ inline cudaError_t cudaDeviceCanAccessPeer(int* canAccessPeer, int device, int p
 }
 inline cudaError_t cudaDeviceEnablePeerAccess(int peerDevice, unsigned int flags) {
     return hipDeviceEnablePeerAccess(peerDevice, flags);
-}
-inline cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
-    return hipDeviceDisablePeerAccess(peerDevice);
 }
 inline cudaError_t cudaDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPriority) {
     return hipDeviceGetStreamPriorityRange(leastPriority, greatestPriority);
@@ -241,14 +210,14 @@ inline cudaError_t cudaFreeHost(void* ptr) {
 }
 inline cudaError_t cudaHostRegister(void* ptr, size_t size, unsigned int flags) {
     const hipError_t e = hipHostRegister(ptr, size, flags);
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
     if (e == hipSuccess) basalt::gpu::HostAlias::get().added(ptr, size);
 #endif
     return e;
 }
 inline cudaError_t cudaHostUnregister(void* ptr) {
     const hipError_t e = hipHostUnregister(ptr);
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
     if (e == hipSuccess) basalt::gpu::HostAlias::get().removed(ptr);
 #endif
     return e;
@@ -265,7 +234,7 @@ inline cudaError_t cudaPointerGetAttributes(cudaPointerAttributes* attributes, c
 }
 
 // ---- Memory transfers & memset ------------------------------------------------------------------
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
 // Host memory whose address HIP mistakes for registered RAM (gpu/host_alias.hpp) is copied via a pinned buffer.
 inline bool host_alias_reroute(const void* dst, const void* src, size_t count, cudaMemcpyKind kind) {
     return count > 0 && (kind == hipMemcpyHostToDevice || kind == hipMemcpyDeviceToHost) &&
@@ -273,7 +242,7 @@ inline bool host_alias_reroute(const void* dst, const void* src, size_t count, c
 }
 #endif
 inline cudaError_t cudaMemcpy(void* dst, const void* src, size_t count, cudaMemcpyKind kind) {
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
     if (host_alias_reroute(dst, src, count, kind)) {
         return basalt::gpu::HostAlias::get().copy(dst, src, count, kind, nullptr);
     }
@@ -282,7 +251,7 @@ inline cudaError_t cudaMemcpy(void* dst, const void* src, size_t count, cudaMemc
 }
 inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t count, cudaMemcpyKind kind,
                                    cudaStream_t stream = nullptr) {
-#if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
+#if BASALT_PLATFORM_WINDOWS
     if (host_alias_reroute(dst, src, count, kind)) {
         return basalt::gpu::HostAlias::get().copy(dst, src, count, kind, stream);
     }
@@ -520,7 +489,6 @@ template <typename T>
 __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
     return ::__shfl_up_sync(mask, var, delta, width);
 }
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__))
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     const int x = static_cast<int>(bits);
     int r;
@@ -531,10 +499,8 @@ __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     else                     r = __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, false, true);
     return static_cast<uint32_t>(r);
 }
-#endif
 template <typename T>
 __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, int width = 32) {
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__))
     if (warpSize == 32 && __builtin_constant_p(laneMask) && __builtin_constant_p(width) &&
         (width == 32 || width == 16 || width == 8 || width == 4 || width == 2) &&
         laneMask > 0 && laneMask < width &&
@@ -548,7 +514,6 @@ __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, i
             return out;
         }
     }
-#endif
     return ::__shfl_xor_sync(mask, var, laneMask, width);
 }
 __device__ __forceinline__ uint64_t ballot_sync(uint64_t mask, int predicate) {
@@ -649,170 +614,12 @@ __device__ __forceinline__ uint32_t byte_perm(uint32_t x, uint32_t y, uint32_t s
 #define __reduce_xor_sync(mask, v)  basalt_hip_warp::reduce_xor_sync(static_cast<uint64_t>(mask), (v))
 #define __syncwarp(...)             basalt_hip_warp::syncwarp(__VA_ARGS__)
 
-#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)
-#ifndef BASALT_HIP_GFX103
-#define BASALT_HIP_GFX103 1
-#endif
-namespace basalt_hip_gfx103 {
-using v2f16   = _Float16 __attribute__((ext_vector_type(2)));
-using v4i32   = int __attribute__((ext_vector_type(4)));
-using v8i32   = int __attribute__((ext_vector_type(8)));
-using v8f32   = float __attribute__((ext_vector_type(8)));
-using v16f16  = _Float16 __attribute__((ext_vector_type(16)));
-using v16bf16 = short __attribute__((ext_vector_type(16)));
-
-// Wave32 16x16x16 WMMA emulators for RDNA 2 (gfx103x) matching gfx11 fragment & accumulator layout:
-// - Input A: lane l holds row (l & 15), k = 0..15 (replicated across both 16-lane halves).
-// - Input B: lane l holds col (l & 15), k = 0..15 (replicated across both 16-lane halves).
-// - Output C/D: lane l holds col (l & 15), element i in 0..7 holds row = 2*i + (l >> 4).
-template <typename VecA, typename VecB>
-__device__ __forceinline__ v8f32 wmma_f32_16x16x16_f16_w32(VecA a, VecB b, v8f32 c) {
-    static_assert(sizeof(VecA) == 32 && sizeof(VecB) == 32);
-    const int half = static_cast<int>(__lane_id()) >> 4;
-    uint32_t a32[8];
-    v2f16 b2[8];
-    __builtin_memcpy(a32, &a, 32);
-    __builtin_memcpy(b2, &b, 32);
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        const int src = 2 * i + half;
-        float acc = c[i];
-#pragma unroll
-        for (int p = 0; p < 8; ++p) {
-            const uint32_t ap = __shfl(a32[p], src, 32);
-            v2f16 a2;
-            __builtin_memcpy(&a2, &ap, 4);
-            acc = __builtin_amdgcn_fdot2(a2, b2[p], acc, false);
-        }
-        c[i] = acc;
-    }
-    return c;
-}
-
-template <typename VecA, typename VecB>
-__device__ __forceinline__ v8f32 wmma_f32_16x16x16_bf16_w32(VecA a, VecB b, v8f32 c) {
-    static_assert(sizeof(VecA) == 32 && sizeof(VecB) == 32);
-    const int half = static_cast<int>(__lane_id()) >> 4;
-    uint32_t a32[8], b32[8];
-    __builtin_memcpy(a32, &a, 32);
-    __builtin_memcpy(b32, &b, 32);
-    float bf[16];
-#pragma unroll
-    for (int p = 0; p < 8; ++p) {
-        bf[2 * p]     = __uint_as_float(b32[p] << 16);
-        bf[2 * p + 1] = __uint_as_float(b32[p] & 0xffff0000u);
-    }
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        const int src = 2 * i + half;
-        float acc = c[i];
-#pragma unroll
-        for (int p = 0; p < 8; ++p) {
-            const uint32_t ap = __shfl(a32[p], src, 32);
-            acc = fmaf(__uint_as_float(ap << 16), bf[2 * p], acc);
-            acc = fmaf(__uint_as_float(ap & 0xffff0000u), bf[2 * p + 1], acc);
-        }
-        c[i] = acc;
-    }
-    return c;
-}
-
-template <typename VecA, typename VecB>
-__device__ __forceinline__ v8i32 wmma_i32_16x16x16_iu8_w32(bool sign_a, VecA a_in, bool sign_b, VecB b_in, v8i32 c) {
-    static_assert(sizeof(VecA) == 16 && sizeof(VecB) == 16);
-    v4i32 a, b;
-    __builtin_memcpy(&a, &a_in, 16);
-    __builtin_memcpy(&b, &b_in, 16);
-    const int half = static_cast<int>(__lane_id()) >> 4;
-    if (sign_a && sign_b) {
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int src = 2 * i + half;
-            int acc = c[i];
-#pragma unroll
-            for (int p = 0; p < 4; ++p) {
-                const int ap = __shfl(a[p], src, 32);
-                acc = __builtin_amdgcn_sdot4(ap, b[p], acc, false);
-            }
-            c[i] = acc;
-        }
-    } else if (!sign_a && !sign_b) {
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int src = 2 * i + half;
-            unsigned acc = static_cast<unsigned>(c[i]);
-#pragma unroll
-            for (int p = 0; p < 4; ++p) {
-                const unsigned ap = static_cast<unsigned>(__shfl(a[p], src, 32));
-                acc = __builtin_amdgcn_udot4(ap, static_cast<unsigned>(b[p]), acc, false);
-            }
-            c[i] = static_cast<int>(acc);
-        }
-    } else if (!sign_a && sign_b) {
-        int b_sum = 0;
-#pragma unroll
-        for (int p = 0; p < 4; ++p) b_sum = __builtin_amdgcn_sdot4(0x01010101, b[p], b_sum, false);
-        b_sum <<= 7;
-        int ax[4];
-#pragma unroll
-        for (int p = 0; p < 4; ++p) ax[p] = static_cast<int>(static_cast<unsigned>(a[p]) ^ 0x80808080u);
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int src = 2 * i + half;
-            int acc = c[i] + b_sum;
-#pragma unroll
-            for (int p = 0; p < 4; ++p) {
-                const int ap = __shfl(ax[p], src, 32);
-                acc = __builtin_amdgcn_sdot4(ap, b[p], acc, false);
-            }
-            c[i] = acc;
-        }
-    } else {
-        int a_sum = 0;
-        int bx[4];
-#pragma unroll
-        for (int p = 0; p < 4; ++p) {
-            a_sum = __builtin_amdgcn_sdot4(0x01010101, a[p], a_sum, false);
-            bx[p] = static_cast<int>(static_cast<unsigned>(b[p]) ^ 0x80808080u);
-        }
-        a_sum <<= 7;
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int src = 2 * i + half;
-            int acc = c[i] + __shfl(a_sum, src, 32);
-#pragma unroll
-            for (int p = 0; p < 4; ++p) {
-                const int ap = __shfl(a[p], src, 32);
-                acc = __builtin_amdgcn_sdot4(ap, bx[p], acc, false);
-            }
-            c[i] = acc;
-        }
-    }
-    return c;
-}
-}  // namespace basalt_hip_gfx103
-
-#define __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c) \
-    basalt_hip_gfx103::wmma_f32_16x16x16_f16_w32((a), (b), (c))
-#define __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c) \
-    basalt_hip_gfx103::wmma_f32_16x16x16_bf16_w32((a), (b), (c))
-#define __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(sa, a, sb, b, c, clamp) \
-    basalt_hip_gfx103::wmma_i32_16x16x16_iu8_w32((sa), (a), (sb), (b), (c))
-#endif
 
 __device__ __forceinline__ int __dp4a(int a, int b, int c) {
-#if defined(BASALT_HIP_GFX103)
-    return __builtin_amdgcn_sdot4(a, b, c, false);
-#else
     return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
-#endif
 }
 __device__ __forceinline__ uint32_t __dp4a(uint32_t a, uint32_t b, uint32_t c) {
-#if defined(BASALT_HIP_GFX103)
-    return __builtin_amdgcn_udot4(a, b, c, false);
-#else
     return static_cast<uint32_t>(__builtin_amdgcn_sudot4(false, static_cast<int>(a), false, static_cast<int>(b), static_cast<int>(c), false));
-#endif
 }
 __device__ __forceinline__ __half2 __hmax2(__half2 a, __half2 b) {
     return __halves2half2(__hmax(__low2half(a), __low2half(b)), __hmax(__high2half(a), __high2half(b)));
@@ -938,17 +745,11 @@ __device__ __forceinline__ int __vabs4(int a) {
 #define cudaMemcpyToSymbol hipMemcpyToSymbol
 #endif
 
-#endif  // BASALT_BACKEND_HIP
 #endif  // BASALT_GPU_RUNTIME_HPP
 
 // ---- Optional cuBLAS / cuBLASLt (outside main guard so late #define BASALT_GPU_INCLUDE_BLAS works) ----
-#if !defined(BASALT_BACKEND_HIP) && defined(BASALT_GPU_INCLUDE_BLAS) && !defined(BASALT_GPU_RUNTIME_BLAS_HPP)
-#define BASALT_GPU_RUNTIME_BLAS_HPP
-#include <cublas_v2.h>
-#include <cublasLt.h>
-#endif
 
-#if defined(BASALT_BACKEND_HIP) && defined(BASALT_GPU_INCLUDE_BLAS) && !defined(BASALT_GPU_RUNTIME_BLAS_HPP)
+#if defined(BASALT_GPU_INCLUDE_BLAS) && !defined(BASALT_GPU_RUNTIME_BLAS_HPP)
 #define BASALT_GPU_RUNTIME_BLAS_HPP
 #include <hipblaslt/hipblaslt.h>
 using cublasStatus_t               = hipblasStatus_t;

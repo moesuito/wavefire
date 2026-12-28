@@ -48,10 +48,8 @@ bool parse_gpu_spec(const std::string& text, GpuSpec& out, std::string& err);
 /// Parses "" (One) or "peer", "split" or "tensor"; false with `err` for anything else.
 bool parse_gpu_mode(const std::string& text, GpuMode& out, std::string& err);
 
-/// Whether the card can be the main card: compute capability 12.0, or unknown (nothing to check against).
+/// Whether the card can be the main card: RDNA 4, or unknown (nothing to check against).
 bool gpu_main_supported(const GpuCard& c);
-/// Whether the card can be a second card: as the main card, or 8.9 in a build with -DPEER_ADA=ON.
-bool gpu_peer_supported(const GpuCard& c);
 
 /// "GPU 1 (RTX 5060 Ti)": the visible number the user types, and the name when known.
 std::string gpu_label(const std::vector<GpuCard>& visible, int index);
@@ -75,13 +73,11 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
 /// What a model runs: the most cards each mode takes, 0 = the model does not run it.
 struct GpuModes {
     int peer = 0, split = 0, tensor = 0;
-    bool peer_ada = false;          ///< its peers' kernels are among those -DPEER_ADA=ON / -DPEER_AMPERE=ON compile for an older card
 };
 
 /// Empty when `model` runs the choice's mode on that many cards of `visible`; else the refusal naming the model and the
-/// modes it runs, or the peer card its peer kernels are not built for.
-std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, const GpuModes& modes,
-                            const std::vector<GpuCard>& visible = {});
+/// modes it runs.
+std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, const GpuModes& modes);
 
 /// The visible cards: CUDA_VISIBLE_DEVICES when set (integers read as nvidia-smi numbers), else every card the NVIDIA
 /// management library lists, with what that library says about each. HIP: the cards its runtime lists. `known` false:

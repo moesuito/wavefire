@@ -104,7 +104,6 @@ DeviceRates device_rates(int ordinal) {
     }
     // per lane and direction, after line encoding: 8b/10b to generation 2, 128b/130b from generation 3 on
     static constexpr double kLaneBytes[] = {0, 0.25e9, 0.5e9, 0.985e9, 1.969e9, 3.938e9, 7.877e9};
-#if defined(BASALT_BACKEND_HIP)
     int integrated = 0;
     const bool asked = hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated, ordinal) == hipSuccess;
     if (!asked) (void) hipGetLastError();
@@ -129,33 +128,6 @@ DeviceRates device_rates(int ordinal) {
         (void) hipGetLastError();
     }
     return r;
-#else
-    const platform::DynLib lib = platform::DynLib::open_nvml();
-    if (!lib) return r;
-    const auto init = lib.sym<int (*)()>("nvmlInit_v2");
-    const auto shut = lib.sym<int (*)()>("nvmlShutdown");
-    const auto by_bus = lib.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
-    const auto gen = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
-    const auto width = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
-    const auto clk = lib.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetMaxClockInfo");
-    if (!init || !by_bus || init() != 0) return r;
-    void* h = nullptr;
-    unsigned g = 0, w = 0, mhz = 0;
-    if (by_bus(bus.c_str(), &h) == 0) {
-        // an integrated GPU hangs off no PCIe link, yet its driver answers generation 1 at width x1, both with
-        // NVML_SUCCESS: a plan built on that 0.25 GB/s "link" is worse off than on nothing, which is what a card
-        // NVML cannot open leaves as unknown.
-        int integrated = 0;
-        const bool asked = cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, ordinal) == cudaSuccess;
-        if (!asked) cudaGetLastError();   // a probe that failed leaves its code for whatever reads the last error next
-        const bool on_link = !asked || integrated == 0;
-        if (on_link && gen && width && gen(h, &g) == 0 && width(h, &w) == 0 && g >= 1 && g <= 6)
-            r.link_bytes = kLaneBytes[g] * w;
-        if (clk && clk(h, 1 /* NVML_CLOCK_SM */, &mhz) == 0) r.sm_hz = (double) sms * mhz * 1e6;
-    }
-    if (shut) shut();
-    return r;
-#endif
 }
 
 namespace {
@@ -274,7 +246,7 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(cudaGetDeviceCount(&count), "cudaGetDeviceCount");
     if (count == 0) {
-        throw CudaError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + cuda_cc_dotted(), -1);
+        throw CudaError("no GPU is present; this build needs an RDNA 4 Radeon (" + cuda_cc_name() + ")", -1);
     }
     if (ordinal < 0 || ordinal >= count) {
         throw CudaError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
@@ -300,13 +272,9 @@ DeviceInfo device_info(int ordinal) {
     check(cudaDriverGetVersion(&d.driver_version), "cudaDriverGetVersion");
     check(cudaRuntimeGetVersion(&d.runtime_version), "cudaRuntimeGetVersion");
 
-    // The binary holds code for one compute capability only; a card of another compute capability is refused here rather than failing
-    // at its first kernel launch.
+    // The binary holds code for RDNA 4 only: another card is refused here rather than failing at its first kernel launch.
     if (!cuda_cc_is_ours(d.cc_major, d.cc_minor)) {
-        throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
-                            std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +
-                            cuda_cc_dotted(),
-                        -1);
+        throw CudaError("device " + d.name + " (" + p.gcnArchName + ") is not RDNA 4; this build's kernels are for " + cuda_cc_name(), -1);
     }
     return d;
 }

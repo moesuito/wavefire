@@ -12,7 +12,7 @@
 
 #include <cmath>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 #define DRAFT_CUM_HD __host__ __device__
 #else
 #define DRAFT_CUM_HD
@@ -127,7 +127,6 @@ DRAFT_CUM_HD inline bool draft_rule_keep(const float* probs, int j, const DraftR
     return c * r.cost[j + 1] >= e * (r.cost[j + 2] - r.cost[j + 1]);
 }
 
-#if !defined(__CUDA_ARCH__)
 /// One request stream's state for DraftRule: NInfer's SequenceSpeculativeState (decayed attempts and accepts by depth
 /// under a Beta(2.4, 1) prior; deeper depths take a weaker prior when the first is weak) and the measured round time by
 /// window size (an EMA per size, read through a weighted line over the sizes).
@@ -213,6 +212,5 @@ struct DraftRuleAdapt {
         return best_t;
     }
 };
-#endif
 
 }  // namespace basalt::core

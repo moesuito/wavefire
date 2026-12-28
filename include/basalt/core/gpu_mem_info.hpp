@@ -81,7 +81,6 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
                 *free_bytes = std::min(nvml_free, *total_bytes);
             }
         }
-#if defined(BASALT_BACKEND_HIP)
         if (!basalt::platform::cgroup_root().empty()) {
             int d = 0;
             char pci[32] = {};
@@ -92,7 +91,6 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
                 (void) cudaGetLastError();
             }
         }
-#endif
         return e;
     }
     size_t own_free = 0, own_total = 0;
@@ -103,24 +101,6 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
     }
     *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, basalt::platform::available_memory());
     return e;
-}
-
-/// Whether the current device shares the host's physical RAM pool (an integrated GPU without a dedicated carve-out
-/// reported by NVML, such as GB10 / DGX Spark).
-inline bool current_device_unified_memory() {
-    if (!current_device_integrated()) return false;
-    size_t own_free = 0, own_total = 0;
-    return !nvml_device_memory(own_free, own_total);
-}
-
-/// Maximum auto-selected CPU pool workers on an AMD integrated APU (UMA), so CPU offload
-/// does not saturate shared DRAM bandwidth and starve the iGPU. Returns 0 when uncapped.
-inline int uma_auto_pool_worker_cap() {
-#if defined(BASALT_BACKEND_HIP)
-    return current_device_integrated() ? 4 : 0;
-#else
-    return 0;
-#endif
 }
 
 }  // namespace basalt::core

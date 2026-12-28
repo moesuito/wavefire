@@ -18,8 +18,8 @@
       "cacheVariables": {
         "BASALT_BACKEND": "HIP",
         "BASALT_MODELS": "all",
-        "BASALT_HIP_ARCHES": "gfx1201;gfx1100;gfx1101",
-        "CMAKE_HIP_ARCHITECTURES": "gfx1201;gfx1100;gfx1101"
+        "BASALT_HIP_ARCHES": "gfx1200;gfx1201",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1200;gfx1201"
       }
     },
     {
@@ -36,8 +36,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BASALT_BACKEND": "HIP",
         "BASALT_MODELS": "all",
-        "BASALT_HIP_ARCHES": "gfx1201;gfx1100;gfx1101",
-        "CMAKE_HIP_ARCHITECTURES": "gfx1201;gfx1100;gfx1101",
+        "BASALT_HIP_ARCHES": "gfx1200;gfx1201",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1200;gfx1201",
         "CMAKE_C_COMPILER": "$env{HIP_PATH}/bin/clang.exe",
         "CMAKE_CXX_COMPILER": "$env{HIP_PATH}/bin/clang++.exe",
         "CMAKE_HIP_COMPILER": "$env{HIP_PATH}/bin/clang++.exe",

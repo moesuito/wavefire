@@ -17,7 +17,6 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -108,9 +107,7 @@ Verifier::~Verifier() {
         slot.compare_exchange_strong(me, nullptr);
     }
     const OnDevice on_device(device_);
-#if defined(BASALT_BACKEND_HIP)
     if (hip_launch_thr_.joinable()) hip_launch_thr_.join();
-#endif
     if (cs_) cudaStreamSynchronize(cs_);
     if (cm_) cudaStreamSynchronize(cm_);
     if (lz_s_) cudaStreamSynchronize(lz_s_);
@@ -273,7 +270,6 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, const SessionSta
             basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff), (int64_t) (T * K)));
     }
     nat_xq_ = b.take<uint8_t>(T * nat_act);
-    xh16_ = b.take<uint16_t>(T * N);
     hit_scratch_ = b.take<uint8_t>(std::max<uint64_t>(
         basalt::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff), nat_scratch));
     head_mixed_ = b.take<float>(T * N); head_inj_ = b.take<float>(HC);
@@ -329,7 +325,6 @@ void Verifier::prepare_device() {
     basalt::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
     basalt::kernels::hc_fused_init();
     basalt::kernels::wait_abort_init();
-    basalt::kernels::mid_chain_init();
 }
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -507,12 +502,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         int sms = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_ >= 0 ? device_ : 0);
         fin_blocks_ = sms;
-        // Qwen4-35B-A3B's windows of five to eight rows take the mid chain on every card (bitwise the three kernels it
-        // replaces there, and faster); Flash-Next's keep them at 160 SMs or more
-        mid_max_t_ = sms < 160 || basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape
-                         ? basalt::kernels::kMidChainMaxT : 4;
         gdn_in_place_ = basalt::core::exp_flag("gdn_in_place", 1) != 0;
-        mid_rec_flags_ = basalt::core::exp_flag("mid_rec_flags", 0) != 0;
     }
     if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_) ||
         cudaStreamCreateWithFlags(&lz_s_, cudaStreamNonBlocking) != cudaSuccess ||

@@ -1,5 +1,5 @@
 """Reasoning effort from llama.cpp-protocol clients: /props chat_template_caps, reasoning_budget, preserve_reasoning, and the
-effort vocabulary rendered by both models' templates. No engine, no pack."""
+effort vocabulary rendered by the template. No engine, no pack."""
 from __future__ import annotations
 
 import http.client
@@ -10,12 +10,6 @@ from pathlib import Path
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, anthropic_to_messages, openai_to_messages
 from serve.handler import serve
-from serve.models.deepseek41 import DeepSeek41, DeepseekTemplate
-from serve.models.ernie55 import Ernie55
-from serve.models.gemma4 import Gemma4
-from serve.models.glm5next import Glm5Next
-from serve.models.hy4flash import Hy4Flash
-from serve.models.inkling2 import Inkling2
 from serve.models.qwen import Qwen
 from serve.models.qwen4 import Qwen4
 from serve.router import Router
@@ -36,12 +30,6 @@ def qwen_service():
     tok = ByteTokenizer()
     return Service(MockEngine(tok, "</think>ok", max_context=4096), tok, ChatTemplate.from_file(TEMPLATE),
                    model_name="qwen", dialect=Qwen())
-
-
-def deepseek_service():
-    tok = ByteTokenizer()
-    return Service(MockEngine(tok, "</think>ok", max_context=4096), tok, DeepseekTemplate(), model_name="ds",
-                   dialect=DeepSeek41())
 
 
 def harness_body(effort, caps=None, preserve=False):
@@ -66,7 +54,7 @@ def harness_body(effort, caps=None, preserve=False):
 
 class Caps(unittest.TestCase):
     def test_each_dialect_names_every_capability(self):
-        for dialect in (Qwen(), DeepSeek41()):
+        for dialect in (Qwen(), Qwen4()):
             self.assertEqual(set(dialect.caps), set(CAP_NAMES), dialect.name)
             self.assertTrue(all(isinstance(v, bool) for v in dialect.caps.values()))
 
@@ -76,15 +64,13 @@ class Caps(unittest.TestCase):
             self.assertIn(needle, source)
         self.assertTrue(all(Qwen.caps.values()))
 
-    def test_deepseek_caps_are_what_its_encoder_has(self):
-        from serve.models import deepseek41_encoding as enc
-        self.assertIn("drop_thinking", enc.encode_messages.__code__.co_varnames)
-        self.assertIn("reasoning_effort", enc.encode_messages.__code__.co_varnames)
-        self.assertTrue(all(DeepSeek41.caps.values()))
-
     def test_props_reports_the_shown_and_named_models_caps(self):
-        qwen, ds = qwen_service(), deepseek_service()
-        router = Router([qwen, ds])
+        class NoLevels(Qwen):
+            caps = {**Qwen.caps, "supports_reasoning_effort": False}
+        tok = ByteTokenizer()
+        qwen, other = qwen_service(), Service(MockEngine(tok, "</think>ok", max_context=4096), tok, ChatTemplate.from_file(TEMPLATE),
+                                              model_name="other", dialect=NoLevels())
+        router = Router([qwen, other])
         httpd = serve(router, port=0)
         try:
             def props(path):
@@ -96,7 +82,7 @@ class Caps(unittest.TestCase):
                 finally:
                     c.close()
             self.assertEqual(props("/props?model=qwen")[1]["chat_template_caps"], Qwen.caps)
-            self.assertEqual(props("/props?model=ds")[1]["chat_template_caps"], DeepSeek41.caps)
+            self.assertEqual(props("/props?model=other")[1]["chat_template_caps"], NoLevels.caps)
             self.assertEqual(props("/props")[1]["chat_template_caps"], Qwen.caps)
             self.assertEqual(props("/props?model=nope")[0], 404)
         finally:
@@ -114,15 +100,8 @@ class EffortTiers(unittest.TestCase):
     TIERS = ("max", "xhigh", "high", "medium", "low")
 
     def test_every_dialect_lists_the_tiers_its_template_takes(self):
-        for dialect in (Qwen(), Qwen4(), DeepSeek41(), Ernie55(), Glm5Next(), Hy4Flash()):
+        for dialect in (Qwen(), Qwen4()):
             self.assertEqual(dialect.supported_efforts(), [*self.TIERS, "none"], dialect.name)
-
-    def test_inkling2_has_a_minimal_level_of_its_own(self):
-        self.assertEqual(Inkling2().supported_efforts(), [*self.TIERS, "minimal", "none"])
-
-    def test_gemma4_takes_no_levels_only_the_switch(self):
-        self.assertFalse(Gemma4.caps["supports_reasoning_effort"])
-        self.assertEqual(Gemma4().supported_efforts(), ["none"])
 
     def test_an_aliased_tier_is_listed_as_the_client_spells_it(self):
         # Qwen4's encoder knows xhigh, high and low: `medium` runs as its `high`, `max` and `xhigh` as its `xhigh`,
@@ -243,7 +222,7 @@ class Budget(unittest.TestCase):
             self.kw(chat_template_kwargs={"preserve_reasoning": "yes"})
 
     def test_preserve_reaches_each_template(self):
-        for svc, kept, dropped in ((qwen_service(), True, False), (deepseek_service(), True, False)):
+        for svc, kept, dropped in ((qwen_service(), True, False),):
             msgs = HISTORY
             with self.subTest(model=svc.model):
                 yes = svc.render_prompt(msgs, None, {"preserve_reasoning": True})
@@ -259,14 +238,14 @@ class Vocabulary(unittest.TestCase):
         msgs, tools, kw = openai_to_messages({"messages": HISTORY[:1], "reasoning_effort": effort})
         return svc.render_prompt(msgs, tools, kw)
 
-    def test_every_accepted_effort_renders_on_both_models(self):
-        for svc in (qwen_service(), deepseek_service()):
+    def test_every_accepted_effort_renders(self):
+        for svc in (qwen_service(),):
             for effort in self.ACCEPTED:
                 with self.subTest(model=svc.model, effort=effort):
                     self.assertTrue(self.render(svc, effort))
 
     def test_minimal_is_off_without_the_level(self):
-        for svc in (qwen_service(), deepseek_service()):
+        for svc in (qwen_service(),):
             msgs, tools, kw = openai_to_messages({"messages": HISTORY[:1], "reasoning_effort": "minimal"})
             self.assertEqual(svc.thinking_kwargs(kw), {"enable_thinking": False}, svc.model)
             self.assertEqual(svc.render_prompt(msgs, tools, kw),
@@ -278,21 +257,14 @@ class Vocabulary(unittest.TestCase):
             self.assertIn(f"Reasoning effort is set to {word}", self.render(svc, effort), effort)
         self.assertNotIn("Reasoning effort is set to", self.render(svc, "medium"))     # medium is the model's own
 
-    def test_deepseek_levels(self):
-        svc = deepseek_service()
-        for effort, n in (("low", 50), ("medium", 75), ("high", 75), ("xhigh", 100), ("max", 100), ("40", 40)):
-            self.assertIn(f"Reasoning Effort: {n} ", self.render(svc, effort), effort)
-        self.assertNotIn("Reasoning Effort", self.render(svc, "none"))
-        self.assertEqual(self.render(svc, "medium"), self.render(svc, "high"))      # medium is the model's own, high
-
-    def test_a_number_is_deepseeks_alone(self):
+    def test_a_number_is_no_level(self):
         with self.assertRaises(ValueError):
             self.render(qwen_service(), "40")
         with self.assertRaises(ValueError):
             openai_to_messages({"messages": HISTORY, "reasoning_effort": "huge"})
 
     def test_anthropic_and_responses_efforts_render(self):
-        for svc in (qwen_service(), deepseek_service()):
+        for svc in (qwen_service(),):
             for effort in ("low", "medium", "high", "xhigh", "max"):
                 msgs, tools, kw = anthropic_to_messages({"messages": HISTORY[:1], "output_config": {"effort": effort}})
                 self.assertTrue(svc.render_prompt(msgs, tools, kw), (svc.model, effort))
@@ -301,16 +273,14 @@ class Vocabulary(unittest.TestCase):
 class HarnessReplay(unittest.TestCase):
     """The body quecto-harness sends, with and without the caps /props reports, renders the effort it asked for."""
     WANT = {"qwen": {"xhigh": "effort is set to xhigh", "high": "effort is set to xhigh", "medium": "",
-                     "low": "effort is set to low"},
-            "ds": {"xhigh": "Reasoning Effort: 100 ", "high": "Reasoning Effort: 75 ", "medium": "Reasoning Effort: 75 ",
-                   "low": "Reasoning Effort: 50 "}}
+                     "low": "effort is set to low"}}
 
     def prompt(self, svc, body):
         msgs, tools, kw = openai_to_messages(body)
         return svc.render_prompt(msgs, tools, kw)
 
     def test_efforts_with_and_without_caps(self):
-        for svc in (qwen_service(), deepseek_service()):
+        for svc in (qwen_service(),):
             caps = svc.dialect.caps
             for with_caps in (None, caps):
                 for effort in ("low", "medium", "high", "xhigh"):
@@ -325,7 +295,7 @@ class HarnessReplay(unittest.TestCase):
                             self.assertNotIn("effort is set to", prompt)
 
     def test_off_with_and_without_caps(self):
-        for svc in (qwen_service(), deepseek_service()):
+        for svc in (qwen_service(),):
             for with_caps in (None, svc.dialect.caps):
                 with self.subTest(model=svc.model, caps=with_caps is not None):
                     msgs, tools, kw = openai_to_messages(harness_body("off", with_caps))
@@ -336,7 +306,7 @@ class HarnessReplay(unittest.TestCase):
                     self.assertNotIn("effort is set", prompt)
 
     def test_preserve_follows_the_caps(self):
-        for svc in (qwen_service(), deepseek_service()):
+        for svc in (qwen_service(),):
             with self.subTest(model=svc.model):
                 self.assertIn("THOUGHT-ONE", self.prompt(svc, harness_body("xhigh", svc.dialect.caps, preserve=True)))
                 self.assertNotIn("THOUGHT-ONE", self.prompt(svc, harness_body("xhigh", svc.dialect.caps, preserve=False)))

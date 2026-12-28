@@ -1,5 +1,7 @@
 # Qwen3.8-Flash-Next
 
+This model is not tested in this project. The page stays because Qwen4-35B-A3B runs on the same engine and its pages build on this one.
+
 Runs with the same command as any model: `basalt serve PACK`. What it supports next to the others: [models](index.md). Rounding and
 quality: [precision](../precision/qwen38-flash-next.md).
 

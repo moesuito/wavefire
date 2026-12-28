@@ -14,12 +14,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/log.hpp"
 
-#if defined(BASALT_BACKEND_HIP)
 #include <hipcub/block/block_scan.hpp>
 namespace cub = hipcub;
-#else
-#include <cub/block/block_scan.cuh>
-#endif
 #include "basalt/gpu/runtime.hpp"
 
 #include <cstdint>
@@ -279,7 +275,6 @@ __device__ void emit_cells(const uint64_t* sel, const Query& q, unsigned* bits, 
     }
     if (q.last_cells != RB) {
         const unsigned score = (unsigned) (local >> 32);
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         unsigned best = score;
         for (int off = 16; off > 0; off >>= 1) {
             const unsigned o = __shfl_xor_sync(~0u, best, off, 32);
@@ -290,10 +285,6 @@ __device__ void emit_cells(const uint64_t* sel, const Query& q, unsigned* bits, 
             const unsigned o = __shfl_xor_sync(~0u, id, off, 32);
             if (o < id) id = o;
         }
-#else
-        const unsigned best = __reduce_min_sync(~0u, score);
-        const unsigned id = __reduce_min_sync(~0u, score == best ? (unsigned) local : ~0u);
-#endif
         if ((tid & 31) == 0) atomicMin(&low, ((unsigned long long) best << 32) | id);
     }
     __syncthreads();

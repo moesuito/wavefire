@@ -301,10 +301,4 @@ std::vector<int64_t> sample_frames(int64_t total, double src_fps, double fps, in
     return idx;
 }
 
-std::string group_label(double t) {
-    char b[64];
-    std::snprintf(b, sizeof b, "Time: %.1fs", t);
-    return b;
-}
-
 }  // namespace basalt::models::museglimmer::vision

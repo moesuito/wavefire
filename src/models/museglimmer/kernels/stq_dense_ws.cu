@@ -51,14 +51,10 @@ struct DynWsPolicy {
 
 template<int T_MAX>
 union Ws4Smem {
-#if defined(BASALT_HIP_GFX12)
     struct {   // 8 KiB (live during the K-loop): a half's trellis and the tiles' operands
         uint32_t wsmem[kDecodeWarps][256];
         uint32_t apack[kDecodeWarps][2][32][4];
     };
-#else
-    uint32_t wsmem[kDecodeWarps][2][256];    // 8 KiB (live during the K-loop)
-#endif
     float part[2][kDecodeWarps][T_MAX][16];  // 8 KiB (ws16) or 16 KiB (ws32), live after the K-loop
 };
 
@@ -76,7 +72,6 @@ __device__ __forceinline__ void ws4_stage(const DenseRowsArgs& a, unsigned bx, u
     const int b0 = warp * nb / kDecodeWarps, b1 = (warp + 1) * nb / kDecodeWarps;
     const uint32_t* pair_tiles = (m == 0 ? a.w0 : a.w1) + (size_t) pb * (size_t) kt_n * (size_t) n;
 
-#if defined(BASALT_HIP_GFX12)
     constexpr int NG = G_MAX / 2;
     bk::pdl_wait();
     const int l_r = lane & 15, l_h = lane >> 4;
@@ -166,98 +161,6 @@ __device__ __forceinline__ void ws4_stage(const DenseRowsArgs& a, unsigned bx, u
             }
         }
     }
-#else
-    auto issue_half = [&](int stage, int hidx) {
-        const uint4* src4 = (const uint4*) (pair_tiles + (size_t) (4 * hidx) * (size_t) n);
-        uint4* dst4 = (uint4*) sm.wsmem[warp][stage];
-        if (lane < n) cp_async_cg_16(dst4 + lane, src4 + lane);
-        if constexpr (!Policy::kStatic || Policy::kN > 32) {
-            if (lane + 32 < n) cp_async_cg_16(dst4 + lane + 32, src4 + lane + 32);
-        }
-        cp_async_commit();
-    };
-    if (b0 < b1) issue_half(0, 2 * b0);
-    bk::pdl_wait();
-
-    const int gid = lane >> 2, tig = lane & 3;
-    const int kt_stride = a.T * 4;
-    const uint2* __restrict__ hi_m = (const uint2*) a.hi + (size_t) m * (size_t) kt_n * (size_t) kt_stride + tig;
-    const float* __restrict__ inv_m = a.inv + (size_t) m * (size_t) nb * (size_t) a.T;
-    int t_off[G_MAX];
-#pragma unroll
-    for (int g = 0; g < G_MAX; ++g) t_off[g] = 4 * min(tok0 + 8 * g + gid, a.T - 1);
-
-    float rh0[G_MAX][4] = {};
-    float rh1[G_MAX][4] = {};
-
-    if (b0 < b1) {
-        int stage = 0;
-#pragma unroll 1
-        for (int b = b0; b < b1; ++b) {
-            uint32_t dh0[G_MAX][2] = {};
-            uint32_t dh1[G_MAX][2] = {};
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const bool has_next = (half == 0) || (b + 1 < b1);
-                if (has_next) issue_half(stage ^ 1, 2 * b + half + 1);
-                if (has_next) cp_async_wait<1>();
-                else cp_async_wait<0>();
-                __syncwarp();
-                const uint32_t* cur = sm.wsmem[warp][stage];
-                const uint2* xh_i = hi_m + (size_t) (8 * b + 4 * half) * (size_t) kt_stride;
-#pragma unroll 1
-                for (int i = 0; i < 4; ++i) {
-                    uint2 hv[G_MAX];
-#pragma unroll
-                    for (int g = 0; g < G_MAX; ++g) hv[g] = __ldg(xh_i + t_off[g]);
-                    xh_i += kt_stride;
-                    const uint32_t* t0 = cur + i * n;
-                    const uint32_t* t1 = t0 + W;
-                    uint32_t w0[LW::NW], af[4];
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w0[j] = t0[lw.idx[j]];
-                    Policy::frag(lw, w0, pp, af);
-#pragma unroll
-                    for (int g = 0; g < G_MAX; ++g) mma16816_f16(dh0[g], af, hv[g].x, hv[g].y);
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w0[j] = t1[lw.idx[j]];
-                    Policy::frag(lw, w0, pp, af);
-#pragma unroll
-                    for (int g = 0; g < G_MAX; ++g) mma16816_f16(dh1[g], af, hv[g].x, hv[g].y);
-                }
-                __syncwarp();
-                stage ^= 1;
-            }
-            const float* inv_b = inv_m + (size_t) b * (size_t) a.T;
-#pragma unroll
-            for (int g = 0; g < G_MAX; ++g) {
-                const int c0 = min(tok0 + 8 * g + 2 * tig, a.T - 1);
-                const int c1 = min(tok0 + 8 * g + 2 * tig + 1, a.T - 1);
-                fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], __ldg(inv_b + c0), __ldg(inv_b + c1));
-            }
-        }
-    }
-    // Signal dependents only after the K-loop: launching them earlier parks their blocks on SM slots while they wait.
-    bk::pdl_launch_dependents();
-    __syncthreads();
-    const int n_tok = min(T_MAX, a.T - tok0);
-#pragma unroll
-    for (int g = 0; g < G_MAX; ++g) {
-        const int lc0 = 8 * g + 2 * tig, lc1 = lc0 + 1;
-        if (lc0 < n_tok) {
-            sm.part[0][warp][lc0][gid] = rh0[g][0];
-            sm.part[0][warp][lc0][gid + 8] = rh0[g][2];
-            sm.part[1][warp][lc0][gid] = rh1[g][0];
-            sm.part[1][warp][lc0][gid + 8] = rh1[g][2];
-        }
-        if (lc1 < n_tok) {
-            sm.part[0][warp][lc1][gid] = rh0[g][1];
-            sm.part[0][warp][lc1][gid + 8] = rh0[g][3];
-            sm.part[1][warp][lc1][gid] = rh1[g][1];
-            sm.part[1][warp][lc1][gid + 8] = rh1[g][3];
-        }
-    }
-#endif
     __syncthreads();
     float* om = a.out + (size_t) m * (size_t) a.T * (size_t) a.rows;
     for (int idx = (int) threadIdx.x; idx < 32 * n_tok; idx += 32 * kDecodeWarps) {

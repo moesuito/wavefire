@@ -13,12 +13,7 @@
 
 #include "basalt/core/trace_ring.hpp"
 
-#if defined(BASALT_NVTX) && BASALT_NVTX
-#include <nvtx3/nvToolsExt.h>
-#define BASALT_TRACE_NVTX 1
-#else
 #define BASALT_TRACE_NVTX 0
-#endif
 
 namespace basalt::core::trace {
 
@@ -51,52 +46,16 @@ inline const char* site_name(Site s) {
 
 enum class Category : uint32_t { command = 1, kReserved = 16 };
 
-#if BASALT_TRACE_NVTX
-inline nvtxStringHandle_t* site_strings() {
-    static nvtxStringHandle_t strings[(int) Site::kGeneric + 1] = {};
-    return strings;
-}
-
-inline nvtxDomainHandle_t domain() {
-    static nvtxDomainHandle_t d = [] {
-        const nvtxDomainHandle_t h = nvtxDomainCreateA("basalt");
-        for (int i = 0; i <= (int) Site::kGeneric; ++i) site_strings()[i] = nvtxDomainRegisterStringA(h, site_name((Site) i));
-        nvtxDomainNameCategoryA(h, (uint32_t) Category::command, "command");
-        return h;
-    }();
-    return d;
-}
-
-inline nvtxEventAttributes_t attrs(Site s, int64_t payload) {
-    (void) domain();   // registers the site strings before the first handle is read
-    nvtxEventAttributes_t a = {};
-    a.version = NVTX_VERSION;
-    a.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
-    a.messageType = NVTX_MESSAGE_TYPE_REGISTERED;
-    a.message.registered = site_strings()[(int) s <= (int) Site::kGeneric ? (int) s : (int) Site::kGeneric];
-    a.category = (uint32_t) Category::command;
-    a.payloadType = NVTX_PAYLOAD_TYPE_INT64;
-    a.payload.llValue = payload;
-    return a;
-}
-#endif
 
 class Scope {
 public:
     explicit Scope(Site s, double* out_ms = nullptr, int64_t payload = 0, int32_t slot = -1)
         : site(s), out_ms(out_ms), payload(payload), slot(slot), ring_(ring_on.load(std::memory_order_relaxed)) {
         if (out_ms != nullptr || ring_) t0 = Clock::now();
-#if BASALT_TRACE_NVTX
-        const nvtxEventAttributes_t a = attrs(s, payload);
-        nvtxDomainRangePushEx(domain(), &a);
-#endif
     }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
     ~Scope() {
-#if BASALT_TRACE_NVTX
-        nvtxDomainRangePop(domain());
-#endif
         if (out_ms == nullptr && !ring_) return;
         const Clock::time_point t1 = Clock::now();   // the one clock read, used for out_ms and the event alike
         if (out_ms != nullptr) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -117,27 +76,15 @@ private:
 class Range {
 public:
     explicit Range(Site s) {
-#if BASALT_TRACE_NVTX
-        const nvtxEventAttributes_t a = attrs(s, 0);
-        nvtxDomainRangePushEx(domain(), &a);
-#else
         (void) s;
-#endif
     }
     Range(const Range&) = delete;
     Range& operator=(const Range&) = delete;
     ~Range() {
-#if BASALT_TRACE_NVTX
-        nvtxDomainRangePop(domain());
-#endif
     }
 };
 
 inline void mark(Site s, int64_t payload = 0, int32_t slot = -1) {
-#if BASALT_TRACE_NVTX
-    const nvtxEventAttributes_t a = attrs(s, payload);
-    nvtxDomainMarkEx(domain(), &a);
-#endif
     if (ring_on.load(std::memory_order_relaxed)) {
         const uint64_t t = now_ns();
         push_event(1, t, t, (uint8_t) s, payload, slot);

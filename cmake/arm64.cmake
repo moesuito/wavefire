@@ -9,7 +9,7 @@
 # without FMA outside its AVX files) nor like MSVC's Arm64 output. The kernels ask for the FMAs they want (vfmaq).
 function(basalt_arm64_global_flags)
   if(NOT MSVC)
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>)
   endif()
 endfunction()
 

@@ -68,7 +68,7 @@ measurable bias on this corpus. The scorers take either.
 
 ## Build a reference
 
-One NVIDIA GPU and the BF16 checkpoint. vLLM is the only reference engine, and it is not a Basalt dependency: install it only to build
+An NVIDIA GPU (vLLM and the scripts below use CUDA) and the BF16 checkpoint. vLLM is the only reference engine, and it is not a Basalt dependency: install it only to build
 a reference. A model that does not fit the card runs with CPU offload; the settings are recorded in the file's metadata.
 
 The scripts download nothing and the repository ships no data. The sources are public datasets under MIT or Apache-2.0

@@ -49,10 +49,6 @@ struct DraftWeights {
 
 /// A ring's cells: the window and a block past it (a block's own cells never cover a position the window still reads).
 inline int64_t draft_ring_cells(const DraftGeometry& d) { return (int64_t) d.window + 64; }
-/// One session's rings, in bytes (fp16 keys and values of every drafter layer).
-inline uint64_t draft_ring_bytes(const DraftGeometry& d) {
-    return (uint64_t) d.layers * 2 * draft_ring_cells(d) * d.n_kv * d.hd * 2;
-}
 
 /// The drafter's scratch beside a forward's (Shared's, R rows): the taps' sum and a block's buffers.
 struct DraftScratch {

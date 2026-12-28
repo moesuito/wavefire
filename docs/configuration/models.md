@@ -8,9 +8,8 @@ and starts the next, or [parks](#parking-models-in-ram) it.
   "version": 2,
   "engine": { "conversation-cache-disk-mib": 32768, "idle-sleep": 300, "vram-reserve-mib": 500 },
   "models": [
-    { "alias": "Flash-Next", "model": "flash-next.basalt", "gpu": "all", "gpu-mode": "peer", "kv": "int8", "max-context": 262144, "max-running": 4,
-      "vision": "dynamic" },
-    { "alias": "DeepSeek", "model": "deepseek.basalt", "gpu": "all", "gpu-mode": "peer", "max-context": 1048576, "vision": "dynamic" }
+    { "alias": "Qwen4", "model": "Qwen4-35B-A3B-NVFP4.basalt", "kv": "nvfp4", "max-context": 262144, "vision": "dynamic" },
+    { "alias": "Muse", "model": "Muse-Glimmer-1.5-30B-STQ.basalt", "kv": "nvfp4", "max-context": 131072 }
   ],
   "server": { "host": "127.0.0.1", "port": 8080 }
 }
@@ -36,7 +35,7 @@ Each entry is checked before anything loads, by the engine's own rules:
 | Value the model refuses (`max-context` past its maximum) | stops the start | stops the start |
 | Unknown name | stops the start | stops the start |
 
-`kv` takes each model's own values (`fp8` or `fp16` for DeepSeek); another value stops the start. Two aliases that are the same, or two entries sharing a cache
+`kv` takes each model's own values (`fp8` only on Muse Glimmer 1.5); another value stops the start. Two aliases that are the same, or two entries sharing a cache
 directory, stop the start too.
 
 What the settings alone can say (a malformed file, a missing model file, a taken port) is checked first and exits at once. The server then
@@ -74,7 +73,7 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 | Metrics | per model (`GET /metrics?model=NAME`) |
 
 `POST /v1/load` with `{"model": NAME}` swaps ahead of a request. `/health` and `/metrics` show the swap's progress. The console prints
-`[server] swap: Flash-Next -> DeepSeek, 2 waiting`.
+`[server] swap: Qwen4 -> Muse, 2 waiting`.
 
 ## Parking models in RAM
 

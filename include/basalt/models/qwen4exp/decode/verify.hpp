@@ -38,9 +38,7 @@
 
 #include <array>
 #include <atomic>
-#if defined(BASALT_BACKEND_HIP)
 #include <thread>
-#endif
 #include <chrono>
 #include <map>
 #include <cstdint>
@@ -742,14 +740,12 @@ private:
     bool ple_side_[2] = {};          // the window's graph computes them there (the host raises h_flag_[8] with the rows), per graph variant (exec_, exec_nr_)
     cudaGraphExec_t exec_[basalt::kernels::kVerifySoloMaxT + 1] = {};
     cudaGraphExec_t exec_nr_[basalt::kernels::kVerifySoloMaxT + 1] = {};   // the doorbell variant of a stage that is all-resident otherwise
-#if defined(BASALT_BACKEND_HIP)
     // On Windows WDDM HIP, hipGraphLaunch on a 1,700+ node graph can block mid-submission waiting for
     // command-buffer space while Layer 0's wait_flag_ge kernel spins for serve_poll() on the host thread.
     // Launching the graph on a helper thread breaks the deadlock; run_end() and ~Verifier() join it.
     std::thread hip_launch_thr_;
     std::atomic<int> hip_launch_err_{0};
     std::atomic<bool> hip_launch_done_{true};
-#endif
     cudaGraphExec_t commit_exec_[2] = {};   // the commit by its form: every GDN layer, or the first with the later ones lazy (lazy_on)
     struct SoloGraphs {
         cudaGraphExec_t exec[basalt::kernels::kVerifySoloMaxT + 1] = {}, exec_nr[basalt::kernels::kVerifySoloMaxT + 1] = {}, commit[2] = {};
@@ -810,9 +806,7 @@ private:
     void stage_commit(int n_keep);
     bool commit_in_window() const;   // the last window wrote its own commit (a one-row window, every GDN layer in place)
     int fin_blocks_ = 0;
-    int mid_max_t_ = 4;
-    bool gdn_in_place_ = true;   // a one-row window's mid chain writes the GDN state in place (--exp gdn_in_place=0: the commit replays it)
-    bool mid_rec_flags_ = false;   // --exp mid_rec_flags=1: the mid chain's rec heads wait on per-tile flags
+    bool gdn_in_place_ = true;   // a one-row window writes the GDN state in place (--exp gdn_in_place=0: the commit replays it)
     // Lazy GDN layers (lazy_on): the commit graph and the finisher take only the first GDN layer; the later ones are
     // committed inside the next solo window, on lz_s_ from the previous layer's FFN read (that layer's own items and,
     // until the previous layer's combine has its CPU rows, later ones), joined before the layer's GDN kernels.  The
@@ -871,14 +865,6 @@ private:
     static constexpr int64_t kPcieGroupRows = 4;                  // the PCIe call's groups side by side (of <= 16)
     uint8_t* hit_xq_ = nullptr;
     uint8_t* nat_xq_ = nullptr;   // q8_1 activations for a native pack's grouped experts
-    uint16_t* xh16_ = nullptr;    // f16 (NVFP4) or bf16 (MXFP8) activation rows for the tensor-core experts (tile_type)
-    // the format of layer l's routed experts when this card runs them on tensor cores (kernels/moe_ffn.hpp's tiles, 2048 x
-    // 512), 0 when it does not: NVFP4 (40) in the zero-doorbell graph; MXFP8 (46) in every window, the tiles being its
-    // decode kernels (the device-planned tail's and the host-planned windows' groups too)
-    int tile_type(int64_t l) const;
-    int tile_format(int64_t l) const;   // the layer's tile format whatever the residency (tile_type's, before the all-resident gate)
-    // the zero-doorbell graph's routed experts of layer l on the tiles
-    bool tile_layer(int64_t l) const { return ar_on() && tile_type(l) != 0; }
     float* hit_xs_ = nullptr;
     void* hit_scratch_ = nullptr;
     void* v8_descs_ = nullptr;    // Exl3ExpertDesc[n_layers * n_expert] for v8 per-expert PAIR1 layers (null when uniform)
@@ -952,8 +938,6 @@ static_assert(Verifier::batch_graph_bucket(65, 256) == 80 && Verifier::batch_gra
 static_assert(Verifier::batch_graph_bucket(65, 70) == 70 && Verifier::batch_graph_count(16) == 16);
 static_assert(Verifier::batch_graph_count(64) == 36 && Verifier::batch_graph_count(128) == 40 && Verifier::batch_graph_count(256) == 48);
 
-/// The loaded hc8 table (model_file.hpp) has a copy of `name` of this shape.
-bool hc8_table_has(const std::string& name, int rows, int cols);
 /// Registers the table's copy of `name` on the current device, keyed by the bf16 matrix `w` or, with w == nullptr, by
 /// the copy itself (the key is returned); its bytes are copied from the table in `reads`' pass.  nullptr: no such
 /// copy, or no VRAM.

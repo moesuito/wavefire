@@ -53,8 +53,7 @@ Before the parked read continues, newly admitted slots with zero or one output t
 can pass through the server's stream parser too. A parked partition belongs to the exact
 prompt; a changed suffix can reuse its valid prefix but does not inherit the partition. The extra turn runs at most
 sixty-four batch rounds, applies leading active-slot stops, and gives pending control commands their place. It is
-best-effort when a slot waits for KV room. Only single-GPU Inkling reads opt in; other adapters keep their
-existing prompt scheduling.
+best-effort when a slot waits for KV room. No adapter opts in today.
 
 ## Restored conversation buffers
 

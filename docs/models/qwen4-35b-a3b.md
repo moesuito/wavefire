@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B
 
 Qwen's first Qwen4 release, on the Qwen4-Exp architecture (`qwen4exp`, the one [Flash-Next](qwen38-flash-next.md) runs) at its own
-widths. Runs on one Blackwell GPU with the same command as any model: `basalt serve PACK`. What it supports next to the others:
+widths. Runs on one RDNA 4 card with the same command as any model: `basalt serve PACK`. What it supports next to the others:
 [models](index.md). Rounding and quality: [precision](../precision/qwen4-35b-a3b.md).
 
 ## Pack
@@ -99,9 +99,8 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 - **One card:** on a 32 GB card every expert is resident, and the n-gram table's rows are read from the SSD as they
   are needed (`--ple-io ram` locks the table in RAM instead, which reads its rows faster and takes the RAM).
 - **16 GB cards:** the experts that do not fit stay in RAM in the shared expert tier, with the adaptive swaps placing the
-  ones a conversation uses. On an RTX 5060 Ti alone (`"gpu": "1"`) drafting, images, video, tools and parallel slots all
-  run. The shipped profile (`data/profiles/qwen4exp-40x256.prof`) was learned on that card.
-- **Context:** `--max-context`, default 8,192, up to 1,048,576. `--kv` default `fp16`; `int8` (recommended) or `nvfp4`. At 1,048,576 cells every expert stays in VRAM with `--kv nvfp4` (RTX 5090, NVFP4 pack).
+  ones a conversation uses. The shipped profile is `data/profiles/qwen4exp-40x256.prof`.
+- **Context:** `--max-context`, default 8,192, up to 1,048,576. `--kv` default `fp16`; `int8` (recommended) or `nvfp4`. At 1,048,576 cells every expert stays in VRAM with `--kv nvfp4` on a 32 GB card (NVFP4 pack).
   `--kv-resident N` keeps N cells in VRAM and the rest in pinned RAM ([KV cache formats](#kv-cache-formats)).
 - **Slots:** one request runs at a time unless `--max-running N` asks for up to 64, each slot's cells and recurrent state
   from the KV pool ([running](../running.md#concurrent-requests)). Requests beyond the slots queue
@@ -113,14 +112,6 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
   (the main card runs the whole stack); with a layer split the MTP drafts, as the block drafter does not run there. The server's
   `gpu-mode pool` runs one single-card engine per card, each needing room for the model and its KV cache, with `--max-running`
   per card ([GPUs](../configuration/gpus.md#request-pooling)).
-
-On two 16 GiB RTX 5070 Ti cards at 250 W each, the stock NVFP4 pack on v0.7.2 read a 519,647-token cold prompt at
-13,389 tok/s when the worker logged `do not fit CUDA1's slots; read on CUDA0`. With more expert slots on the peer,
-the worker assigned it layers 20–39 and read the same prompt at 24,067 tok/s. Median time to first content fell
-from 39.27 to 21.75 s across three paired runs at the same 524,288-token capacity. GPU order, expert placement,
-n-gram residency and drafting settings changed together. In a separate native decode comparison, conversation and
-structured output gained 4.0% and 15.2%, while prose lost 2.6%.
-[Both configurations, per-run measurements and reproduction steps](https://github.com/jemo19/basalt/tree/5ecca56057ccebaf23d373755b5a5ff0f76513e1)
 
 ## Drafting
 
@@ -165,42 +156,8 @@ suite v2 ([precision](../precision/qwen4-35b-a3b.md#activations)). Prompt reads 
 FP4 products. With experts spilled, batched output is not bitwise the solo output: a row's expert can run on the card in a
 wide window and on the CPU alone ([continuous batching](../architecture/continuous.md)).
 
-RTX 5090 at 400 W, `--kv int8`, `--ple-io ram`, `--max-context 262144`, one request at a time (`bench.sh`, the second of two runs).
-Decode, tok/s:
-
-| Test | Drafter off (`--spec 0`) | MTP (`--drafter mtp`) | DFlash 2 (the default on one card and beside a peer) |
-| --- | ---: | ---: | ---: |
-| Conversation | 313 | 392 | 445 |
-| Structured output | 313 | 529 | 1,080 |
-| Prose | 313 | 346 | 369 |
-
-Prompt read, tok/s (one request through the server, the second of two):
-
-| Prompt | tok/s |
-| --- | ---: |
-| 16K tokens | 32,715 |
-| 32K tokens | 31,173 |
-
-Concurrent structured-output requests of 4096 tokens each (DFlash 2, `--max-context 16384`), aggregate tok/s while all run:
-
-| Requests | 1 | 4 | 8 | 32 |
-| --- | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B | 1,059 | 2,398 | 3,386 | 5,581 |
-
 ### KV cache formats
 
-`--kv nvfp4` (E2M1 codes, an E4M3 scale per 16 values, Hadamard-rotated) runs on the tensor-core attention for verify and batch windows, so it takes batch windows and all 64 slots (`tools/batch_identity.py` holds at 2, 16 and 64 slots). It is opt-in: about +0.004 to +0.008 KLD against int8 on quality suite v2 ([precision](../precision/qwen4-35b-a3b.md#kv-cache)). RTX 5090, Qwen4-35B-A3B NVFP4 pack, tok/s as int8 then NVFP4:
+`--kv nvfp4` (E2M1 codes, an E4M3 scale per 16 values, Hadamard-rotated) runs on the tensor-core attention for verify and batch windows, so it takes batch windows and all 64 slots (`tools/batch_identity.py` holds at 2, 16 and 64 slots). It is opt-in: about +0.004 to +0.008 KLD against int8 on quality suite v2 ([precision](../precision/qwen4-35b-a3b.md#kv-cache)).
 
-| Test | int8 | nvfp4 |
-| --- | ---: | ---: |
-| Conversation | 494 | 540 |
-| Structured output | 1,157 | 1,177 |
-| Prose | 407 | 403 |
-| C=1 / 4 / 16 / 32 concurrent | 918 / 2,151 / 4,311 / 5,220 | 972 / 2,207 / 4,315 / 5,291 |
-| C=64, steady / whole run | 5,222 / 4,155 | 5,198 / 4,934 |
-| Deep decode, 128K / 500K / 1M | 387 / 383 / 288 | 422 / 377 / 291 |
-| Cold prompt read, 128K / 500K / 1M | 29.6K / 23.2K / 18.1K | 31.6K / 24.9K / 19.4K |
-
-The cells a little below int8 (prose, C=64 steady, 500K) differ in acceptance, not speed: the time per window is equal or lower.
-
-`--kv-resident N` streams the cache from pinned RAM. With `q4_0` and `nvfp4` the streamed cache takes the fused decode prelude and its slots share batch windows (the resolve runs on parallel blocks, PDL-linked), and its output is bitwise the resident cache's. Streamed `nvfp4` on the same card at 32K: structured output 1,152 tok/s against 1,178 resident, and 16 concurrent requests 4,359 against 4,488. At 128K and 500K it is 7 to 9% below resident (the PCIe page copies) and frees 2.7 GiB at 500K. Streamed `fp16` and `k8v4` still take turns.
+`--kv-resident N` streams the cache from pinned RAM. With `q4_0` and `nvfp4` the streamed cache takes the fused decode prelude and its slots share batch windows (the resolve runs on parallel blocks, PDL-linked), and its output is bitwise the resident cache's. Streamed `fp16` and `k8v4` still take turns.

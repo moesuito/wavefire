@@ -115,6 +115,16 @@ class Nvfp4RepackTest(unittest.TestCase):
 GDN = 2 * S.GDN_K_HEADS * S.GDN_HEAD + S.GDN_V_HEADS * S.GDN_HEAD      # q, k, then the value channels
 
 
+class RoundingTest(unittest.TestCase):
+    def test_e2m1(self):
+        x = np.array([0.25, 0.26, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 5.1, 100, -0.75, -0.1], np.float32)
+        np.testing.assert_array_equal(C.e2m1_round(x), [0, 1, 2, 2, 4, 4, 6, 6, 7, 7, 10, 0])
+
+    def test_e4m3(self):
+        x = np.array([0.0, -0.0, 1.0625, 1.1875, -1.0625, 448.0, 500.0, -1000.0, 2.0 ** -10, 3 * 2.0 ** -10])
+        np.testing.assert_array_equal(C.E4M3[C.e4m3_round(x)], [0, 0, 1.0, 1.25, -1.0, 448, 448, -448, 0, 2.0 ** -8])
+
+
 class CheckpointMtpFiniteTest(unittest.TestCase):
     def test_a_non_finite_value_is_refused(self):
         def write(root, bad=None, dt="BF16", code=0):

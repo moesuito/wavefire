@@ -135,11 +135,4 @@ void wait_abort_release() {
     }
 }
 
-void wait_abort_clear() {
-    for (int d = 0; d < kAbortDevs; ++d) {
-        volatile unsigned long long* const w = g_abort_host[d].load(std::memory_order_acquire);
-        if (w != nullptr) *w = 0;
-    }
-}
-
 }  // namespace basalt::kernels

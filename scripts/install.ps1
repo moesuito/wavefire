@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [string]$Arch = "",
-    [switch]$AllRdna,
     [string]$Models = "all",
     [string]$BuildDir = "build-hip",
     [ValidateSet("Auto", "Ninja", "VS2022")]
@@ -11,8 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$AllRdnaArchs = "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201"
-$SupportedRdna = @("gfx1030", "gfx1031", "gfx1032", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201")
+$SupportedRdna = @("gfx1200", "gfx1201")
 $MinCMakeVersion = [version]"3.30.0"
 
 function Write-Info {
@@ -131,16 +129,13 @@ function Get-DetectedRdnaArchs {
     return ($detected -join ";")
 }
 
-if ($AllRdna) {
-    $TargetArchs = $AllRdnaArchs
-    Write-Info "target architectures (-AllRdna): $TargetArchs"
-} elseif (-not [string]::IsNullOrWhiteSpace($Arch)) {
+if (-not [string]::IsNullOrWhiteSpace($Arch)) {
     $TargetArchs = $Arch
     Write-Info "target architectures (-Arch): $TargetArchs"
 } else {
     $TargetArchs = Get-DetectedRdnaArchs
     if ([string]::IsNullOrWhiteSpace($TargetArchs)) {
-        Fail "could not auto-detect a supported RDNA 2 / 3 / 3.5 / 4 GPU. Pass -Arch gfx1201 (or your target) or -AllRdna."
+        Fail "no RDNA 4 GPU found. Pass -Arch 'gfx1200;gfx1201' to build without the card."
     }
     Write-Info "auto-detected GPU target(s): $TargetArchs"
 }

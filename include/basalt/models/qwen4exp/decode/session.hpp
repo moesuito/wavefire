@@ -150,20 +150,6 @@ bool session_copy_state(SessionState& dst, const SessionState& src, const ModelG
                         int64_t layer_hi, int64_t cell0, int64_t cell1, const DeviceCopy& copy, std::string& err,
                         const DeviceCopy2D& copy_2d = {});
 
-/// One token: layers 0..47 in order, each a `block_layer`, and the residual is updated in place.
-///
-/// `parts` is (k, n_embd) DEVICE memory, filled by the caller - by the CPU expert pool and the VRAM-resident experts.
-/// `moe_layer` consumes it directly; the doorbell protocol's job is to let it be produced DURING the layer rather
-/// than before it, which is a change to *when* the host runs, not to what this function computes.
-///
-/// `sync_every_layer` inserts a device synchronisation and an error check after EVERY layer.  That is a
-/// debug mode, and it is deliberately a parameter rather than a compile-time choice: the errors
-/// it catches (a kernel reading a buffer that a later layer writes) are invisible otherwise, and the synchronisation
-/// it costs is exactly what the fast path avoids.
-bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t pos, int32_t pos_base,
-                   SessionState& s, const float* parts, void* stream, bool sync_every_layer,
-                   std::string& err);
-
 // ================================ the captured form ================================
 
 /// ONE GRAPH PER LAYER, because a graph bakes in its POINTERS and every layer has different weights AND different
@@ -257,15 +243,6 @@ struct SessionGraphs {
     /// Cumulative, like `ms_to_ring`; divide by `calls_total * n_layers`.
     double ms_host = 0;
 };
-
-/// Captures all 48 layer graphs.  Idempotent: a second call is a no-op.
-///
-/// `pos`/`pos_base` are baked in ONLY through the fixed-address pinned staging in each `QsaState`, which the
-/// replay re-reads every token - so the position is data, not an argument.  That is the whole reason rounds
-/// 211-214 moved the per-token counts into device buffers.
-bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionState& s, const float* parts,
-                     SessionGraphs& gr, std::string& err, bool split = false, int64_t layer_lo = 0,
-                     int64_t layer_hi = -1);
 
 /// One token by REPLAYING the captured graphs.  Identical arithmetic to `session_token`; the only difference is
 /// that ~2,000 kernel launches become 48 graph launches.
@@ -398,10 +375,6 @@ struct SessionLoopScratch {
     void free();
 };
 
-bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, SessionGraphs& gr,
-                  PoolFn pool, HitFn hits, void* user, bool overlap, void* stream, std::string& err,
-                  float* dump_layers = nullptr, SessionLoopScratch* scratch = nullptr);
-
 // ================================ THE WHOLE TOKEN AS ONE GRAPH ================================
 //
 // Every graph launch costs submission latency, and the per-layer loop above makes 96 of them per token.  The token
@@ -444,11 +417,6 @@ struct TokenHits {
     bool on() const { return d_res && cache_base && d_slot && d_dst && d_count && x_q8 && x_scale && scratch && hit_out; }
 };
 
-bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, SessionState& s, float* parts_dev,
-                           const float* y_miss_host, size_t parts_bytes, TokenGraph& tg, std::string& err,
-                           const TokenHits* hits = nullptr);
-bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, TokenGraph& tg,
-                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err);
 void token_graph_free(TokenGraph& tg);
 
 }  // namespace basalt::core

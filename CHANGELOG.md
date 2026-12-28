@@ -41,6 +41,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Project
 
+- **The engine now holds only what we test: RDNA 4 cards and two models, Qwen4-35B-A3B and Muse Glimmer 1.5.** The other models, the kernels for RDNA 2, 3 and 3.5, the CUDA build and the image and speech code are gone. The compiled kernels were compared before and after for `gfx1200` and `gfx1201`: they are the same, except that the compiler orders the unchanged int8 head kernel differently. The full tree is on the branch `archive/caldera-base`. Builds now default to `gfx1200;gfx1201` and refuse other targets, and the presets for other cards are gone (`hip-release` builds RDNA 4).
 - Wavefire starts as its own project from Caldera c79dff0b5, with a roadmap, a contribution guide and CI for RDNA 4.
 
 ### Known problems

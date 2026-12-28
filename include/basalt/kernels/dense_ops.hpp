@@ -21,11 +21,8 @@ void add_scaled(float* x, const float* y, const float* scale, int64_t n, void* s
 /// The BF16 residual stream: x += y * (*scale) (scale null: 1) in fp32, rounded once; and conversions to and from FP32.
 void add_scaled(uint16_t* x, const float* y, const float* scale, int64_t n, void* stream);
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream);
-void to_f32(const uint16_t* x, float* y, int64_t n, void* stream);
 /// rms_norm_rows of BF16 rows (FP32 math and output).
 void rms_norm_rows(const uint16_t* x, const float* w, float* out, int64_t rows, int64_t cols, float eps, void* stream);
-/// y[i] *= scale  (n values).
-void scale_values(float* y, const float* scale, int64_t n, void* stream);
 /// h[i] = silu(g[i] * sg) * (u[i] * su)  (n values; g, u and h may each have their own row stride: rows x width).
 void swiglu_scaled(const float* g, const float* u, const float* sg, const float* su, float* h, int64_t rows,
                    int64_t width, int64_t ld_gu, void* stream);
@@ -39,9 +36,6 @@ void swiglu_clamped(const float* g, const float* u, float limit, float* h, int64
 /// y[t][n] = x[t] . w[n]  for BF16 rows w [N][K]: the small BF16 projections of a prompt chunk. Few outputs over a long K
 /// run as 8-output tiles a warp (the same bits); `tiles` false keeps the one-warp form (the parity's reference).
 void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64_t N, int64_t K, void* stream, bool tiles = true);
-/// out[i] = the value of q8_1 activation i (32 values a block, fp16 scale): lets a kernel that wants fp32 activations
-/// multiply exactly the values the q8_1 path would have used.
-void dequant_q8_1_rows(const void* xq, float* out, int64_t n, void* stream);
 /// y[t][n] = x[t] . w[n]  for fp32 rows w [N][K] (a router's gate over a prompt chunk), in fp32, each output summed in k order
 /// (K a multiple of 16).
 void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N, int64_t K, void* stream);
@@ -76,11 +70,6 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
                      float eps, const RopeSpec& rope, const int32_t* pos, int64_t T, int n_head, int n_kv,
                      float* q_out, uint16_t* k_cache, uint16_t* v_cache, int64_t cell0, void* stream, int hd = 256,
                      bool gated = true, int64_t cap = 0, const int32_t* cell0_dev = nullptr, KvInt8 q8 = {}, KvFar far_kv = {});
-/// attn_qk_prepare for a batch window's segments in one launch (gated, hd 256) reading segment bounds, positions and
-/// cache addresses from device memory (`meta`, `kv[k * kv_stride]`); bitwise one call per segment.
-void attn_qk_prepare_segs_dev(const float* q_full, const float* k, const float* v, const float* q_norm, const float* k_norm,
-                              float eps, const RopeSpec& rope, const int32_t* pos, int rows, int n_head, int n_kv,
-                              float* q_out, const AttnBatchMeta* meta, const AttnSegKv* kv, int kv_stride, void* stream);
 /// attn_qk_prepare for a batch window's segments in one launch (gated, hd 256): rows row0[k] .. row0[k + 1] are segment k's,
 /// written to its caches (kc/vc or q8, far) from cell *cell0[k] on; the same bits as one call a segment.
 struct PrepSegs {
@@ -103,18 +92,6 @@ void attn_qk_prepare_bf16(const uint16_t* q_full, const uint16_t* k, const uint1
                           int hd = 256, bool gated = true, int64_t cap = 0);
 /// out[t][h][d] = attn[t][h][d] * sigmoid(q_full[t][h][hd + d])  (hd = 256).
 void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, int n_head, void* stream);
-/// attn_gate's rows rounded to E4M3 for the out projection: codes [T][n_head * 256], scales[T] = amax / 448 per token
-/// (prefill::fp8::quantize of attn_gate's output, bitwise).
-void attn_gate_e4m3(const float* attn, const float* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream);
-void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream);
-void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales,
-                    void* stream);
-/// attn_gate's rows rounded to BF16 (out [T][n_head * 256]) and each token's largest |value| as stored (rowmax[T], for
-/// prefill::fp4_dense::quantize_amax).
-void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
-                    void* stream);
-void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
-                    void* stream);
 
 /// A block drafter's two-tap grouped dynamic convolution along a block's rows (DFlash 2):
 /// out[t][c] = sum over o in {0, 1} of (base[o][c] + dyn[t][o * groups + c / group]) * x[t - o][c], x[-1] = 0.
@@ -189,8 +166,6 @@ struct TreePath {
     int32_t idx[32];
     int32_t len;
 };
-void compact_tree_rec(float* dacc, int H, float* rec_h, float* rec_qkv, float* rec_gate, float* rec_beta, int n_gdn,
-                      int batch_stride, int C, int HV, TreePath path, void* stream);
 
 /// Compact accepted tree KV cells (`pos0 + path.idx[k] -> pos0 + k`) across all attention layers in a single kernel launch.
 struct KvCompactPlan {
@@ -200,7 +175,6 @@ struct KvCompactPlan {
     uint32_t bytes[kMaxPlanes];
     int n_planes;
 };
-void compact_tree_kv(const KvCompactPlan& plan, int64_t pos0, TreePath path, void* stream);
 
 /// Output of GPU SpecInfer multi-child tree rejection sampling.
 struct TreeVerifyOut {
@@ -208,8 +182,5 @@ struct TreeVerifyOut {
     int32_t tokens[32];   // accepted draft tokens + final bonus token (length = len)
     int32_t len;          // 1..T (accepted = len - 1)
 };
-/// SpecInfer multi-child rejection sampling over a verified DraftTree at temperature > 0.
-void tree_verify_sample(const float* logits, int n_vocab, int T, const DraftTree* tree, const int32_t* fallback_picks,
-                        float temperature, uint64_t seed, uint64_t counter, TreeVerifyOut* out, void* stream);
 
 }  // namespace basalt::kernels

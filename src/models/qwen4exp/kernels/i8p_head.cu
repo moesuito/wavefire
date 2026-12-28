@@ -49,7 +49,6 @@ __device__ __forceinline__ void load_row(const uint8_t* __restrict__ w, int64_t 
         const uint4* h = reinterpret_cast<const uint4*>(row + i8p::hi4_at(blk, row_idx));
         const uint4* l = reinterpret_cast<const uint4*>(row + i8p::lo4_at(blk, row_idx));
         if constexpr (Stream) {
-#if defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX11)
             using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
             const v4u32 hv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(h));
             b[i].hi4 = make_uint4(hv[0], hv[1], hv[2], hv[3]);
@@ -57,19 +56,6 @@ __device__ __forceinline__ void load_row(const uint8_t* __restrict__ w, int64_t 
                 const v4u32 lv = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(l));
                 b[i].lo4 = make_uint4(lv[0], lv[1], lv[2], lv[3]);
             }
-#elif defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-            const uint32_t* h32 = reinterpret_cast<const uint32_t*>(h);
-            b[i].hi4 = make_uint4(__builtin_nontemporal_load(h32 + 0), __builtin_nontemporal_load(h32 + 1),
-                                  __builtin_nontemporal_load(h32 + 2), __builtin_nontemporal_load(h32 + 3));
-            if constexpr (Low) {
-                const uint32_t* l32 = reinterpret_cast<const uint32_t*>(l);
-                b[i].lo4 = make_uint4(__builtin_nontemporal_load(l32 + 0), __builtin_nontemporal_load(l32 + 1),
-                                      __builtin_nontemporal_load(l32 + 2), __builtin_nontemporal_load(l32 + 3));
-            }
-#else
-            b[i].hi4 = __ldcs(h);
-            if constexpr (Low) b[i].lo4 = __ldcs(l);
-#endif
         } else {
             b[i].hi4 = __ldg(h);
             if constexpr (Low) b[i].lo4 = __ldg(l);
@@ -139,11 +125,7 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
         if (ids == nullptr && row0 < n_rows) load_row<true, true>(w, row0, lane, cur);
         pdl_wait();
         if (ids != nullptr && row0 < n_rows)
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
             load_row<true, true>(w, max(ids[row0], 0), lane, cur);
-#else
-            load_row<true, false>(w, max(ids[row0], 0), lane, cur);
-#endif
         load_x<NC>(x, sx);
         if (tid < NC) sa[tid] = xs[tid];
         __syncthreads();
@@ -151,11 +133,7 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
             const int r = ids != nullptr ? max(ids[i], 0) : i;
             if (i + stride < n_rows) {
                 const int rn = ids != nullptr ? max(ids[i + stride], 0) : i + stride;
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
                 if (ids != nullptr) load_row<true, true>(w, rn, lane, nxt);
-#else
-                if (ids != nullptr) load_row<true, false>(w, rn, lane, nxt);
-#endif
                 else load_row<true, true>(w, rn, lane, nxt);
             }
             int s[NC];
@@ -189,18 +167,10 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
     }
     __syncthreads();
     const int n = cnt;
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
     if (warp < n) load_row<true, true>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
-#else
-    if (warp < n) load_row<true, false>(w, r0 + (int) (list[warp] & 0xffffu), lane, cur);
-#endif
     for (int i = warp; i < n; i += WPB) {
         if (i + WPB < n)
-#if defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
             load_row<true, true>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
-#else
-            load_row<true, false>(w, r0 + (int) (list[i + WPB] & 0xffffu), lane, nxt);
-#endif
         int s[NC];
         row_sums<NC>(cur, sx, lane, s);
         const uint32_t e = list[i];
@@ -214,177 +184,23 @@ __global__ void __launch_bounds__(NT, 3) i8p_rows_kernel(const uint8_t* __restri
     }
 }
 
-// Flush one warp's disjoint chunk of rows' maximum lower edges into the histogram (lane j holds column j's).
+// One resident wave of the exact pass for its column count.
 template <int NC>
-__device__ __forceinline__ void emit_max(float (&lmax)[NC], const int* bad, int lane, VScratch* vs) {
-#pragma unroll
-    for (int j = 0; j < NC; ++j) {
-        if (lane == j && !bad[j] && lmax[j] > __int_as_float(0xff800000)) {
-            const float m = fminf(fmaxf(lmax[j], -1000.0f), 1000.0f);
-            const int bin = min(VHIST - 1, max(0, (int) floorf(m * VBIN) + VHIST / 2));
-            atomicAdd(&vs->hist[j][bin], 1u);
-        }
-        lmax[j] = __int_as_float(0xff800000);
-    }
-}
-
-// Every row's upper edge into y; each warp flushes disjoint row-chunk maximum lower edges to the histogram, and the last
-// block turns the histogram into the columns' thresholds: the lower edge of the bin holding the K-th largest chunk
-// maximum, at or below the K-th largest lower edge and so at or below the K-th largest exact logit.  Warps and chunks
-// hold disjoint rows, so their maxima are K distinct rows' edges.
-template <int NC>
-__global__ void __launch_bounds__(NT) i8p_screen_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
-                                                    const int8_t* x, const float* xs, float* __restrict__ y, int n_out,
-                                                    const int* __restrict__ k, VScratch* __restrict__ vs) {
-    __shared__ __align__(16) int4 sx[NC][2][i8p::kBlocks];
-    __shared__ int off[NC][2];   // the sum's offsets of the lower and the upper edge: -128 sum x + 15 sum_{x<0|x>0} x
-    __shared__ float sa[NC];
-    __shared__ int bad[NC];
-    __shared__ bool last;
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int keep = __ldg(k);   // set before the launch
-    const int row0 = blockIdx.x * WPB + warp, stride = gridDim.x * WPB;
-    i8p::Block cur[2], nxt[2];
-    if (keep != 0 && row0 < n_out) load_row<false, true>(w, row0, lane, cur);   // constant
-    pdl_wait();
-    if (keep == 0) return;   // the exact pass takes every row
-    load_x<NC>(x, sx);
-    if (tid < NC) {
-        sa[tid] = xs[tid];
-        bad[tid] = (__float_as_uint(sa[tid]) & 0x7f800000u) == 0x7f800000u;   // not finite: every row exact
-    }
-    __syncthreads();
-    // the column sums: a warp a column, lane L its blocks L and L + 32 (|x| <= 127)
-    for (int j = warp; j < NC; j += WPB) {
-        int sum = 0, sabs = 0;
-#pragma unroll
-        for (int i = 0; i < 2; ++i)
-#pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const int4 v = sx[j][h][lane + 32 * i];
-                const int vv[4] = {v.x, v.y, v.z, v.w};
-#pragma unroll
-                for (int c = 0; c < 4; ++c) {
-                    sum = __dp4a(vv[c], 0x01010101, sum);
-                    sabs = __dp4a((int) __vabs4((unsigned) vv[c]), 0x01010101, sabs);
-                }
-            }
-        sum = __reduce_add_sync(0xffffffffu, sum);
-        sabs = __reduce_add_sync(0xffffffffu, sabs);
-        if (lane == 0) {   // sum_{x<0} x = (sum - sum |x|) / 2, sum_{x>0} x = (sum + sum |x|) / 2: both exact
-            off[j][0] = -128 * sum + 15 * ((sum - sabs) / 2);
-            off[j][1] = -128 * sum + 15 * ((sum + sabs) / 2);
-        }
-    }
-    __syncthreads();
-    const int chunk = max(1, n_out / VTARGET);
-    int sub_cnt = 0;
-    float lmax[NC];
-#pragma unroll
-    for (int j = 0; j < NC; ++j) lmax[j] = __int_as_float(0xff800000);
-    const int lo = lane < NC ? off[lane][0] : 0, hi = lane < NC ? off[lane][1] : 0;
-    const float sal = lane < NC ? sa[lane] : 0.0f;
-    for (int row = row0; row < n_out; row += stride) {
-        if (row + stride < n_out) load_row<false, true>(w, row + stride, lane, nxt);
-        uint32_t h[2][8];
-        i8p::hi4(cur[0], h[0]);
-        i8p::hi4(cur[1], h[1]);
-        int c = 0;   // lane j: column j's sum of (u >> 4) x
-#pragma unroll
-        for (int j = 0; j < NC; ++j) {
-            int v = dot_block(h[0], sx[j][0][lane], sx[j][1][lane], 0);
-            v = dot_block(h[1], sx[j][0][lane + 32], sx[j][1][lane + 32], v);
-            v = __reduce_add_sync(0xffffffffu, v);
-            if (lane == j) c = v;
-        }
-        if (lane < NC) {
-            const float swr = __ldg(sw + row);
-            y[(size_t) lane * n_out + row] = i8_value(16 * c + hi, sal, swr);
-            const float l = i8_value(16 * c + lo, sal, swr);
-#pragma unroll
-            for (int j = 0; j < NC; ++j)
-                if (lane == j) lmax[j] = fmaxf(lmax[j], l);
-        }
-        cur[0] = nxt[0];
-        cur[1] = nxt[1];
-        if (++sub_cnt == chunk) {
-            emit_max<NC>(lmax, bad, lane, vs);
-            sub_cnt = 0;
-        }
-    }
-    if (sub_cnt > 0) emit_max<NC>(lmax, bad, lane, vs);
-    __syncthreads();
-    if (tid == 0) {
-        __threadfence();
-        last = atomicAdd(&vs->done, 1u) == gridDim.x - 1;
-    }
-    __syncthreads();
-    if (!last) return;
-    __threadfence();
-    const unsigned want = (unsigned) min(max(keep, 1), kI8pKeepMax);
-    for (int c = warp; c < NC; c += WPB) {
-        unsigned v[VHIST / 32], tot[VHIST / 32];   // lane l of row i: bin 32 i + l
-#pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
-#pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
-        unsigned run = 0, row_v = 0;
-        int rw = -1;
-#pragma unroll
-        for (int i = VHIST / 32 - 1; i >= 0; --i)
-            if (rw < 0) {
-                if (run + tot[i] >= want) { rw = i; row_v = v[i]; }
-                else run += tot[i];
-            }
-        int bin = -1;
-        if (rw >= 0) {
-            unsigned suf = row_v;   // this bin's count and those of the bins above it in the row
-#pragma unroll
-            for (int o = 1; o < 32; o <<= 1) {
-                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
-                if (lane + o < 32) suf += u;
-            }
-            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= want);
-            bin = rw * 32 + 31 - __clz((int) m);
-        }
-        if (lane == 0)   // fewer than K maxima, the lowest bin, or a column without a finite scale: every row
-            vs->thr[c] = bin > 0 && !bad[c] ? (float) (bin - VHIST / 2) / VBIN : __int_as_float(0xff800000);
-        for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
-    }
-    if (tid == 0) vs->done = 0u;
-}
-
-// One resident wave of each kernel: the screen's for eight columns at every column count (its blocks, so its
-// thresholds, do not depend on the window's width), the exact pass's for its own column count.
-template <int NC>
-void grids(int& screen, int& rows, int& arch_flag) {
+int resident_grid() {
     static std::atomic<bool> set[64];
-    static int g[64][3];
+    static int g[64];
     const int dev = opt_in_device("i8p head");
     if (!set[dev].load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!set[dev].load(std::memory_order_relaxed)) {
-            int sms = 0, a = 0, b = 0;
+            int sms = 0, b = 0;
             cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, i8p_screen_kernel<kCols>, NT, 0);
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, i8p_rows_kernel<NC>, NT, 0);
-            g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
-            g[dev][1] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
-            int g12 = 0;
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-            hipDeviceProp_t prop{};
-            if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
-                if (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) g12 = 1;
-                else if (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) g12 = 2;
-            }
-#endif
-            g[dev][2] = g12;
+            g[dev] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
         }
     }
-    screen = g[dev][0];
-    rows = g[dev][1];
-    arch_flag = g[dev][2];
+    return g[dev];
 }
 
 void check(const char* what) {
@@ -407,22 +223,18 @@ const float* row_scales(const void* planes, int n_out) {
     return basalt::prefill::i8::plane_scales(const_cast<void*>(planes), n_out, i8p::kIn);
 }
 
-// the exact pass over n_rows rows (ids, or every row), or with k the screen and the listed rows
+// the exact pass over n_rows rows (ids, or every row); with k (the verify head) always one resident wave
 template <int NC>
 void launch(const uint8_t* w, const float* sw, Act x, float* y, int n_rows, int ld, const int32_t* ids, const int* k,
             VScratch* vs, cudaStream_t s) {
-    int screen = 0, grid = 0;
-    int arch_flag = 0;
-    grids<NC>(screen, grid, arch_flag);
-    if ((arch_flag == 1 || (arch_flag == 2 && NC >= 6)) && k != nullptr) {
+    int grid = resident_grid<NC>();
+    if (k != nullptr) {
         // 4-bit bitplane screening on 2048-dim heads prunes too few rows on gfx12 to amortize the
         // extra 50% weight-bandwidth pass; run the streaming nontemporal exact pass directly.
         launch_pdl(i8p_rows_kernel<NC>, dim3((unsigned) grid), dim3(NT), 0, s, w, sw, x.codes, x.scales, y, n_rows, ld, ids,
                    0, (const int*) nullptr, (const VScratch*) nullptr);
         return;
     }
-    if (k != nullptr)
-        launch_pdl(i8p_screen_kernel<NC>, dim3((unsigned) screen), dim3(NT), 0, s, w, sw, x.codes, x.scales, y, n_rows, k, vs);
     if ((long long) grid * kListCap < n_rows) grid = (n_rows + kListCap - 1) / kListCap;
     const int per_block = (n_rows + grid - 1) / grid;
     grid = (n_rows + per_block - 1) / per_block;
@@ -481,7 +293,6 @@ __global__ void __launch_bounds__(NT) i8p_pack_kernel(uint8_t* __restrict__ w, i
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 // Windows past eight columns on RDNA 4: 16 columns a block of the grid's second axis, 32 rows a block of its first.  A warp
 // takes 256 of K, its planes from memory to registers and its codes through the int8 tensor cores; the sums are exact, so a
 // column's bits are the warp-a-row kernels'.
@@ -490,7 +301,6 @@ constexpr int kWideTo = 32;   // past two passes over the weights the product be
 __global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
                                                              const int8_t* __restrict__ x, const float* __restrict__ xs,
                                                              float* __restrict__ y, int n_rows, int ncols) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     using v2i32 = int __attribute__((ext_vector_type(2)));
     using v8i32 = int __attribute__((ext_vector_type(8)));
@@ -549,16 +359,7 @@ __global__ void __launch_bounds__(NT, 4) i8p_wide_gfx12_kernel(const uint8_t* __
         const int r = row0 + t * 16 + rr;
         if (r < n_rows) y[(size_t) (col0 + c) * n_rows + r] = i8_value(v, xs[col0 + c], sw[r]);
     }
-#else
-    (void) w; (void) sw; (void) x; (void) xs; (void) y; (void) n_rows; (void) ncols;
-#endif
 }
-bool is_gfx12() {
-    int screen = 0, rows = 0, arch = 0;
-    grids<8>(screen, rows, arch);
-    return arch == 1;
-}
-#endif
 
 void need(bool ok, const char* who, int n_in, int n_out, int ncols) {
     if (!ok) {
@@ -584,11 +385,9 @@ void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int nc
     if (ncols <= kCols)
         launch_cols((const uint8_t*) planes, row_scales(planes, n_out), x, y, n_out, n_out, nullptr, ncols, nullptr, nullptr,
                     (cudaStream_t) stream);
-#if defined(BASALT_BACKEND_HIP)
-    else if (ncols <= kWideTo && is_gfx12())
+    else if (ncols <= kWideTo)
         launch_pdl(i8p_wide_gfx12_kernel, dim3((unsigned) ((n_out + kWideRows - 1) / kWideRows), (unsigned) ((ncols + kWideCols - 1) / kWideCols)),
                    dim3(NT), 0, (cudaStream_t) stream, (const uint8_t*) planes, row_scales(planes, n_out), x.codes, x.scales, y, n_out, ncols);
-#endif
     else {   // a wider window on the int8 tensor cores: prefill/i8_gemm's product, its stages decoded from the planes
         const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
         basalt::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,
@@ -614,25 +413,6 @@ void i8p_vhead(const void* planes, int n_in, int n_out, const void* x_key, int n
     need(i8p_supported(n_in) && n_out > 0 && ncols >= 1 && ncols <= kCols && planes && y &&
              k && scratch,
          "i8p_vhead", n_in, n_out, ncols);
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-    static int gfx11_cache = -1;
-    if (gfx11_cache < 0) {
-        int dev = 0;
-        hipDeviceProp_t prop{};
-        if (hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess) {
-            gfx11_cache = (prop.gcnArchName[0] == 'g' && prop.gcnArchName[1] == 'f' && prop.gcnArchName[2] == 'x' &&
-                           prop.gcnArchName[3] == '1' && prop.gcnArchName[4] == '1') ? 1 : 0;
-        } else {
-            gfx11_cache = 0;
-        }
-    }
-    if (gfx11_cache == 1) {
-        launch_cols((const uint8_t*) planes, row_scales(planes, n_out), act_of(x_key, n_in, ncols), y, n_out, n_out, nullptr,
-                    ncols, nullptr, nullptr, (cudaStream_t) stream);
-        check("i8p_vhead");
-        return;
-    }
-#endif
     launch_cols((const uint8_t*) planes, row_scales(planes, n_out), act_of(x_key, n_in, ncols), y, n_out, n_out, nullptr,
                 ncols, k, (VScratch*) scratch, (cudaStream_t) stream);
     check("i8p_vhead");

@@ -7,9 +7,6 @@
 #pragma once
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 #include <cstdint>
 
 namespace basalt::kernels::q80p {

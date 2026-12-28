@@ -22,13 +22,9 @@ __device__ __forceinline__ float warp_sum(float v) {
 __device__ __forceinline__ float sigmoidf_(float x) { return 1.0f / (1.0f + expf(-x)); }
 
 __device__ __forceinline__ uint4 gr_stream16(const uint4* p) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     const v4u32 v = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(p));
     return make_uint4(v[0], v[1], v[2], v[3]);
-#else
-    return __ldg(p);
-#endif
 }
 
 // 8 bf16 packed in a uint4 against 8 floats.
@@ -379,22 +375,11 @@ __global__ void __launch_bounds__(THREADS) gr_norm_split_kernel(GrMulti m) {
 }
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     *reinterpret_cast<uint4*>(smem) = *reinterpret_cast<const uint4*>(gmem);
-#else
-    const unsigned sa = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(sa), "l"(gmem) : "memory");
-#endif
 }
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 __device__ __forceinline__ void cp_async_commit() {}
 __device__ __forceinline__ void cp_async_wait1() {}
 __device__ __forceinline__ void cp_async_wait0() {}
-#else
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
-__device__ __forceinline__ void cp_async_wait1() { asm volatile("cp.async.wait_group 1;\n" ::: "memory"); }
-__device__ __forceinline__ void cp_async_wait0() { asm volatile("cp.async.wait_group 0;\n" ::: "memory"); }
-#endif
 
 // `dot8` with its 8 activations as two float4: the same eight fmaf in the same order
 __device__ __forceinline__ float dot8v(const uint4 w, const float4 x0, const float4 x1) {

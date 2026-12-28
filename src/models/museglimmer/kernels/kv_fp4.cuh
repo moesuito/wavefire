@@ -37,15 +37,8 @@ __device__ __forceinline__ uint32_t kv4_code(float v) {
     return m | ((__float_as_uint(v) >> 31) << 3);
 }
 
-/// An E2M1 code's value: its sign, exponent and mantissa bits land on an fp16's bits 15 and 11..9, which is the value times
-/// 2^-14.
-__device__ __forceinline__ float kv4_value(uint32_t code) {
-    return __half2float(__ushort_as_half((unsigned short) (((code & 8u) << 12) | ((code & 7u) << 9)))) * 16384.0f;
-}
-
 /// Eight channels from four code bytes (channel 2i in byte i's low nibble) and their group's scale byte, as four fp16 pairs.
 __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     // Without a branch, so a tile's loads need not wait for each other. A code's fp16 pattern has a zero low byte: a byte
     // shuffle looks up four high bytes at once and the signs go on beside them. The scale's bits read as an fp32 of exponent
     // bias 127 are off by 2^120, a zero exponent included.
@@ -60,24 +53,6 @@ __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code
         return *reinterpret_cast<const uint32_t*>(&v);
     };
     return make_uint4(pair(0x040c000cu), pair(0x050c010cu), pair(0x060c020cu), pair(0x070c030cu));
-#else
-    const float s = kv4_scale_value(scale_code);
-    __half2 h[4];
-#pragma unroll
-    for (int e = 0; e < 4; ++e) {
-        const uint32_t b = (codes >> (8 * e)) & 0xffu;
-        __half2 p = __floats2half2_rn(kv4_value(b & 15u) * s, kv4_value(b >> 4) * s);
-#ifdef BASALT_BACKEND_HIP
-        // Preserve the E2M1 sign bit on -0.0 (code 8) so decoded fp16 bits match host dequantization.
-        uint32_t u;
-        __builtin_memcpy(&u, &p, 4);
-        u |= ((b & 8u) << 12) | ((b & 0x80u) << 24);
-        __builtin_memcpy(&p, &u, 4);
-#endif
-        h[e] = p;
-    }
-    return *reinterpret_cast<uint4*>(h);
-#endif
 }
 
 }  // namespace basalt::models::museglimmer

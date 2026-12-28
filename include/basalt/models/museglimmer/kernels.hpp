@@ -57,7 +57,7 @@ constexpr const char* kv_name(KvType t) {
 /// every layer.
 constexpr KvType layer_kv(KvType t, bool window) { return t == KvType::N4 && window ? KvType::F16 : t; }
 /// Bytes of one code (I8, F8) or value (F16).
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 __host__ __device__
 #endif
 constexpr int kv_elem_bytes(KvType t) { return t == KvType::F16 ? 2 : 1; }
@@ -66,7 +66,7 @@ constexpr int kKvGroup4 = 16;  ///< N4: channels an E4M3 scale
 /// Bytes of a cell (one position's keys, or values, of n_kv heads of hd): the codes [n_kv][hd], then for I8 the scales
 /// [n_kv][hd / kKvGroup] (fp16), padded to 16 bytes. N4: the packed codes [n_kv][hd / 2] (channel 2i in byte i's low
 /// nibble), then the scales [n_kv][hd / 16] (E4M3 bytes), padded to 16 bytes.
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 __host__ __device__
 #endif
 constexpr int64_t kv_cell_bytes(KvType t, int n_kv, int hd) {
@@ -87,7 +87,7 @@ struct SegKv {
 };
 /// Head `h`'s first element (of `eb` bytes) in cell `cell` of a cache of n_kv heads of `hd` elements, cells `cs` bytes apart
 /// (0: end to end).
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 __host__ __device__
 #endif
 inline int64_t kv_elem(int64_t cs, int64_t cell, int n_kv, int h, int hd, int eb) {
@@ -107,7 +107,7 @@ struct KvSegs {
 /// sit at their own positions.
 constexpr int kTreeSlots = 1 + 64;
 /// The cell position of key `key` of a row whose table is `t` (null: the key's own position).
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__)
 __host__ __device__
 #endif
 inline int64_t tree_cell(const int32_t* t, int64_t key) {
@@ -191,8 +191,6 @@ struct AttnPrompt {
     float* out = nullptr;                ///< [rows][n_head][hd]
 };
 void attn_prompt(const AttnPrompt& a, int rows, void* stream);
-/// gfx11: attn_prompt on the matrix units; false where it does not apply or `room` (idle device memory) is too small.
-bool attn_prompt_g11(const AttnPrompt& a, int rows, void* room, size_t room_bytes, void* stream);
 
 // ---- glue -------------------------------------------------------------------------------------------------------------
 
@@ -222,26 +220,8 @@ void ffn_end(const FfnEnd& f, int rows, int width, void* stream);
 /// out[r][i] = cap * tanh(in[r][i] * mult / cap) for i < n: the head's rows (`ld_in` apart, its padding rows left out)
 /// into the logits (`n` apart).
 void softcap_rows(const float* in, int64_t ld_in, int rows, int64_t n, float mult, float cap, float* out, void* stream);
-/// True when the active device supports the fused gfx12 BF16/NVFP4 WMMA drafter GEMM kernels (runtime arch check on HIP).
-bool bf16_gemm_scaled_supported();
-/// y[t * ld + r] = (*scale) * sum_k w[r * K + k] * act[t * K + k] (BF16 inputs, FP32 accum, device scalar scale).
-/// Native gfx12 WMMA implementation on HIP so DFlash-2 prompt taps never initialize rocBLAS (~2.4 GiB WDDM memory).
-bool bf16_gemm_scaled(int rows, int cols, int K, const float* scale, const void* w, const void* act, float* y, int64_t ld, void* stream);
 /// Same as bf16_gemm_scaled, decoding NVFP4_PLANES weights directly on the fly (eliminates the 84.5 MiB wb_ scratch).
 bool bf16_gemm_scaled_nvfp4(int rows, int cols, int K, const float* scale, const uint8_t* w_planes, const void* act, float* y, int64_t ld, void* stream);
 
-/// gfx11: a prompt chunk's NVFP4 products with FP16 activations act[tokens][K] = value * f (kernels/prompt_g11.cu).
-/// dst[t * ld + r] = scale * sum w[r][k] value[t][k]; rows a multiple of 128, K of 64.
-bool prompt_g11_here();
-void prompt_g11_product(const void* w, const float* scale, int64_t rows, int64_t K, const uint16_t* act, float f, int tokens, float* dst,
-                        int64_t ld, void* stream);
-/// Only the matrix's rows r0 .. r0 + rows - 1 (multiples of 128), at their places in dst.
-void prompt_g11_rows(const void* w, const float* scale, int64_t all_rows, int64_t r0, int64_t rows, int64_t K, const uint16_t* act, float f,
-                     int tokens, float* dst, int64_t ld, void* stream);
-/// dst[t][r] = FP16 of out_f * silu(gate) * up, saturated.
-void prompt_g11_swiglu(const void* gate, const void* up, const float* sg, const float* su, int64_t rows, int64_t K, const uint16_t* act,
-                       float f, int tokens, uint16_t* dst, float out_f, void* stream);
-/// out = FP16 of f * x, or with `w` of f * rms(x) * w; saturated.
-void prompt_g11_f16(const float* x, const float* w, float eps, int rows, int cols, float f, uint16_t* out, void* stream);
 
 }  // namespace basalt::models::museglimmer

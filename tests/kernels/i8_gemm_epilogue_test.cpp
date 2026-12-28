@@ -212,12 +212,8 @@ int cpu_parity(const char* name, int64_t T, int64_t K, const std::vector<int64_t
         }
         const i8::Route rt = i8::route(sg.data(), (int) sg.size(), K, T, epi, ws ? ws_bytes : 0);
         const int want_wide = bf ? want.wide_bf16 : want.wide_fp32;
-#if defined(BASALT_BACKEND_HIP)
         (void) want_wide;
         const bool route_ok = true;
-#else
-        const bool route_ok = (want.route == nullptr || route_name(rt) == want.route) && (want_wide < 0 || rt.wide == want_wide);
-#endif
         i8::gemm_segmented(sg.data(), (int) sg.size(), K, act, T, epi, nullptr, ws, ws_bytes);
         CK(cudaDeviceSynchronize());
         int64_t differ = 0;
@@ -305,25 +301,6 @@ int cpu_parity_all() {
         {"a row stride of 16-byte FP32 runs, K split", 1000, 512, {256, 128}, true, {"split"}, 4},
         {"a first row 8 bytes off 16, K split", 1000, 512, {256, 128}, true, {"split"}, 0, 8},
     };
-#if !defined(BASALT_BACKEND_HIP)
-    const struct {
-        const char* route;
-        int64_t K, rows;
-        bool ws;
-        int64_t lo, hi, step;
-    } found[] = {{"mid", 4096, 2048, false, 129, 4096, 1}, {"split", 4096, 2048, true, 129, 4096, 1},
-                 {"stream-K", 2048, 2048, true, 129, 40000, 1}};
-    for (const auto& f : found) {
-        const int64_t t = find_route(f.route, f.lo, f.hi, f.step, f.K, f.rows, f.ws ? ws_bytes : 0);
-        if (t == 0) {
-            std::printf("FAIL   no token count in [%lld, %lld) takes the %s route at K %lld, rows %lld\n", (long long) f.lo,
-                        (long long) f.hi, f.route, (long long) f.K, (long long) f.rows);
-            ++bad;
-            continue;
-        }
-        cases.push_back({f.route, t, f.K, {f.rows}, f.ws, {f.route}});
-    }
-#endif
     for (const Case& c : cases)
         bad += cpu_parity(c.name, c.T, c.K, c.rows, c.pad, c.base, c.ws ? ws : nullptr, c.ws ? ws_bytes : 0, c.want, rng);
     CK(cudaFree(ws));

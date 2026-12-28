@@ -11,9 +11,6 @@
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/gpu/hip_mma.cuh"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
 #include <atomic>
 #include <cmath>
 

@@ -44,15 +44,6 @@ struct AttnBlock {
 void launch_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, const AttnBlock* blocks, int count, int n,
                       int heads, float* out, cudaStream_t s);
 
-/// attn_g11.cu: the same on gfx11's matrix units (here(): this device has them, BASALT_GLIMMER_VISION=0 off). q, k, v are fp16
-/// tiles of 16 rows, [heads][ceil(n / 16)][6][16][16], written by launch_qkv_g11 (launch_qkv's values); query rows 16 t .. + 15
-/// read key tiles [span[2 t], span[2 t + 1]). Every window but the last starts and ends on a tile; rows from n on hold no key.
-bool attention_g11_here();
-void launch_qkv_g11(const float* g, const float* bias, const int32_t* order, const float* inv_freq, int gw, int r0, int rows, int n,
-                    int heads, uint16_t* q, uint16_t* k, uint16_t* v, cudaStream_t s);
-void launch_attention_g11(const uint16_t* q, const uint16_t* k, const uint16_t* v, const int32_t* span, int n, int heads, float* out,
-                          cudaStream_t s);
-
 /// x[r0 + t][c] += g[t][c] + bias[c] for `rows` rows of `cols`.
 void launch_bias_residual(float* x, const float* g, const float* bias, int rows, int cols, cudaStream_t s);
 

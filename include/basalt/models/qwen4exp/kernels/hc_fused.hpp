@@ -105,8 +105,6 @@ void hc8_prepare(const uint16_t* w, int rows, int cols);
 /// bf16 matrix `w` like hc8_prepare, or, with w == nullptr, by the copy itself like hc8_adopt (the key is returned).
 /// nullptr: no VRAM, or a bad shape; `*q` null with a key: `w` has its copy already.
 const void* hc8_register(const uint16_t* w, int rows, int cols, int8_t** q, uint16_t** s);
-/// The 8-bit copy of w (q, its scales, the bytes of both), or false when there is none.
-bool hc8_lookup(const void* w, const int8_t** q, const uint16_t** s, size_t* bytes = nullptr);
 /// Bytes held by the 8-bit copies.
 size_t hc8_bytes();
 /// The bf16 matrices are dropped from VRAM: the 8-bit copies are all there is.

@@ -188,8 +188,6 @@ void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64
 // ---- the MTP draft layer (src/core/mtp/)
 /// R[t][c][:] = h[t][c][:] + e[t][:]  (the embedding branch added to every stream).
 void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_embd, int hc, int n_tok, void* stream);
-/// Every routed expert is resident (slot = expert id): slot[i] = ids[i], dst[i] = i, *count = n.
-void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream);
 /// dst row i = src row ids[i] (row_bytes each, multiple of 16), for n rows.
 void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int64_t n, uint8_t* dst, void* stream);
 /// ids[t] = table[ids[t]] for n entries (a subset index back to a token id).
@@ -200,12 +198,6 @@ void row_top_prob(const float* logits, int n_rows, int n_vocab, const int32_t* i
 /// when that row is 0.  The draft round takes its draft row from the catch-up with it (MTP_REUSE_ROW).
 void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, float* mixed, int64_t mixed_stride,
                   const int32_t* row_dev, void* stream);
-/// For draft steps that are conditional (IF) graph nodes (MTP_COND): handle h[0] <- the cumulative rule of
-/// draft_cum.hpp for chain step j (hist[0..j) the earlier steps' probabilities, probs[*row] step j's) against the
-/// threshold whose float bits are at *th_bits, and h[1..n) <- 0 (n <= 8).
-/// False (nothing launched) when the build has no conditional graph nodes.
-bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, const int32_t* row,
-                    const int32_t* th_bits, void* stream, const float* hist, int j);
 /// The draft round's staging in one launch: each of up to 6 int segments (dst, host-mapped src, count) by a block of its
 /// own, and `n_f` floats (a multiple of 4, 16-byte aligned) from `f_src` to `f_dst` by the other blocks; the same copies
 /// as copy_i32_from_mapped and copy_from_mapped.
@@ -217,8 +209,6 @@ void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f
 bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
                   float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
                   const float* hist, void* stream);
-/// Dense-attention step records for `n` cells: [cell, cell+1, (cell+1)/4, cell+1] from cells[i] (device memory).
-void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream);
 /// A sliding attention window: for `n` step records (kStepCount ints each, n_kv at [1]) the selection becomes the
 /// last `window` cells: ids[q * ids_stride + j] = max(0, n_kv - window) + j and the record's width = the count.
 void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream);

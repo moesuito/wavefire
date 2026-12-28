@@ -99,10 +99,6 @@ void stq_rms_norm_f32(const float* x, const float* w, float eps, int rows, int w
 void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y, int64_t ld_y, int M,
                      const StqPromptScratch& sc, void* stream);
 
-/// Fused gate + up + SwiGLU for M in 1..kChunk, writing FP32 [M][rows] into `y_f32` and/or BF16 [M][rows] into `act_h`.
-void stq_prompt_swiglu(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16, float* y_f32,
-                       uint16_t* act_h, int M, const StqPromptScratch& sc, void* stream);
-
 /// Fused dense STQ prompt MLP for M in 1..kChunk: strips gate+up in L2-friendly chunks of kStripRows, fuses SwiGLU
 /// with down's input Hadamard + scaling, then runs down into y[M][ld_y].
 void stq_prompt_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x, bool x_bf16,

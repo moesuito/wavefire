@@ -910,9 +910,8 @@ class ConvertDispatchTest(unittest.TestCase):
             base.write_bytes(b"")
             for other in (["--requant-dense-q6k", str(base)], ["--verify", str(base), "--gguf", str(base)],
                           ["--into", str(base), "--undo-dir", str(t / "u"), "--roll-back"],
-                          ["--into", str(base), "--undo-dir", str(t / "u"), "--dspark", str(base)],
-                          ["--dspark", str(base), "--gguf", str(base)], ["--dfly", str(base), "--nvfp4"],
-                          ["--mlp-nvfp4"], ["--experts-mxfp8", "1"]):
+                          ["--into", str(base), "--undo-dir", str(t / "u"), "--dmtp", str(base)],
+                          ["--experts-mxfp8", "1"]):
                 r = self.run_convert(*other, "--out", str(out), "--exl3", str(t / "ck"))
                 self.assertEqual(r.returncode, 2, other)
                 self.assertIn("--exl3 takes", r.stderr, other)
@@ -932,8 +931,8 @@ class NgramFromBaseFlagTest(unittest.TestCase):
 class MetaTest(unittest.TestCase):
     def test_the_replaced_sections_provenance_is_dropped(self):
         base = {"format": 2, "name": "n", "checkpoint": {"dir": "x"}, "exl3": {"dir": "y"}, "sections_from": {"path": "z"},
-                "dense_requant": {"to": "Q6_K", "tensors": ["a"]}, "mtp": {"layers": [1]}, "license": {}, "dspark": {}}
-        self.assertEqual(convert.exl3_meta(base), {k: base[k] for k in ("format", "name", "mtp", "license", "dspark")})
+                "dense_requant": {"to": "Q6_K", "tensors": ["a"]}, "mtp": {"layers": [1]}, "license": {}, "dflash2": {}}
+        self.assertEqual(convert.exl3_meta(base), {k: base[k] for k in ("format", "name", "mtp", "license", "dflash2")})
 
 
 

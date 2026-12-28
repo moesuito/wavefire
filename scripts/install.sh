@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ALL_RDNA_ARCHS="gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
+RDNA4_ARCHS="gfx1200;gfx1201"
 MIN_CMAKE_VERSION="3.30.0"
 
 ARCH=""
-ALL_RDNA=0
 MODELS="all"
 BUILD_DIR="build-hip"
 PRESET=""
@@ -16,9 +15,7 @@ usage() {
 Usage: ./scripts/install.sh [options]
 
 Options:
-  --arch <targets>     Explicit HIP GPU target(s), semicolon-separated (e.g. gfx1201)
-  --all-rdna           Build fat binary for all supported RDNA 2 / 3 / 3.5 / 4 GPUs:
-                       gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
+  --arch <targets>     HIP GPU target(s), semicolon-separated: gfx1200, gfx1201 (default: the cards found here)
   --models <list>      Value for -DBASALT_MODELS (default: all)
   --build-dir <dir>    Build directory when configuring directly (default: build-hip)
   --preset <name>      Use a specific CMake configure/build preset (e.g. hip-release)
@@ -57,10 +54,6 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || die "--arch requires a value"
       ARCH="$2"
       shift 2
-      ;;
-    --all-rdna)
-      ALL_RDNA=1
-      shift
       ;;
     --models)
       [[ $# -ge 2 ]] || die "--models requires a value"
@@ -169,7 +162,7 @@ detect_gpu_archs() {
     [[ -n "${line}" ]] || continue
     [[ "${line}" == "gfx000" ]] && continue
     case "${line}" in
-      gfx1030|gfx1031|gfx1032|gfx1100|gfx1101|gfx1102|gfx1103|gfx1150|gfx1151|gfx1200|gfx1201)
+      gfx1200|gfx1201)
         local dup=0 existing
         for existing in "${found[@]:-}"; do
           if [[ "${existing}" == "${line}" ]]; then
@@ -192,17 +185,14 @@ detect_gpu_archs() {
   echo "${found[*]}"
 }
 
-if [[ "${ALL_RDNA}" -eq 1 ]]; then
-  TARGET_ARCHS="${ALL_RDNA_ARCHS}"
-  info "target architectures (--all-rdna): ${TARGET_ARCHS}"
-elif [[ -n "${ARCH}" ]]; then
+if [[ -n "${ARCH}" ]]; then
   TARGET_ARCHS="${ARCH}"
   info "target architectures (--arch): ${TARGET_ARCHS}"
 else
   if TARGET_ARCHS="$(detect_gpu_archs)"; then
     info "auto-detected GPU target(s): ${TARGET_ARCHS}"
   else
-    die "no supported RDNA 2 / 3 / 3.5 / 4 GPU detected via rocm_agent_enumerator. Pass --arch <gfx...> or --all-rdna."
+    die "no RDNA 4 GPU detected via rocm_agent_enumerator. Pass --arch \"${RDNA4_ARCHS}\" to build without the card."
   fi
 fi
 

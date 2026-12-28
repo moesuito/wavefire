@@ -86,11 +86,7 @@ __device__ __forceinline__ void warm_keys(const Prep& p, int rows) {
         const int64_t cell = key % c.cap;
         const int64_t off = (int64_t) j * 128 < len ? (int64_t) j * 128 : len - 1;
         const uint8_t* a = static_cast<const uint8_t*>(kind ? c.v : c.k) + cell * (kind ? vs : ks) + off;
-#if !defined(__HIPCC__)
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a));
-#else
         (void) a;
-#endif
     }
 }
 
@@ -309,7 +305,6 @@ void attn_decode(const Attn& a, int rows, void* stream) {
     if (rows <= 0) return;
     check_shape(a.sh);
     cudaStream_t st = (cudaStream_t) stream;
-    if (attn_g11(a, rows, st)) return;
     attn_chunks(a, rows, st);
     bk::launch_pdl(attn_merge_kernel, dim3((unsigned) (rows * a.sh.n_head)), dim3(kHeadDim), 0, st, a, rows);
     check("attn_merge");

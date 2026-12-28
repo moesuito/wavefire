@@ -35,10 +35,4 @@ private:
     window_clock::Timer t;
 };
 
-/// a graph replay, timed as launch
-inline cudaError_t timed_graph_launch(cudaGraphExec_t g, cudaStream_t s) {
-    window_clock::Timer t(window_clock::Part::launch);
-    return cudaGraphLaunch(g, s);
-}
-
 }  // namespace basalt::core::window_sync

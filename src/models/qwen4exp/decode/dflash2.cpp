@@ -713,18 +713,8 @@ bool Dflash2Drafter::commit(int lane, int sess, int row0, int n, int64_t pos, cu
 }
 
 bool Dflash2Drafter::commit_after(cudaEvent_t after, int sess, int n, int64_t pos, cudaStream_t s, std::string& err) {
-#if defined(BASALT_BACKEND_HIP)
     if (after && cudaStreamWaitEvent(s, after, 0) != cudaSuccess) { err = "dflash2: an early commit could not wait"; return false; }
     return commit(0, sess, 0, n, pos, s, err);
-#else
-    if (cudaStreamWaitEvent(early_, after, 0) != cudaSuccess) { err = "dflash2: an early commit could not wait"; return false; }
-    if (!commit(0, sess, 0, n, pos, early_, err)) return false;
-    if (cudaEventRecord(early_done_, early_) != cudaSuccess || cudaStreamWaitEvent(s, early_done_, 0) != cudaSuccess) {
-        err = "dflash2: an early commit could not be joined";
-        return false;
-    }
-    return true;
-#endif
 }
 
 bool Dflash2Drafter::commit_window(const int* sess, const int* row0, const int* n, const int64_t* pos, int count,

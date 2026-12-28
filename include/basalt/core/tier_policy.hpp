@@ -338,10 +338,6 @@ inline float update_bus_share(float share, bool bus_busy) {
     return next < kBusShareMin ? kBusShareMin : next > kBusShareMax ? kBusShareMax : next;
 }
 
-/// The second card's share is queued before its plan, so its grouped kernels run this many groups side by side and stride
-/// over the rest: about the experts a window of `n_tok` rows sends it.
-inline int64_t peer_groups(int n_tok) { return 2 * (int64_t) n_tok + 1; }
-
 /// Copies of at most kPieceBytes needed for `bytes`.
 inline int pieces(uint64_t bytes) { return (int) ((bytes + kPieceBytes - 1) / kPieceBytes); }
 

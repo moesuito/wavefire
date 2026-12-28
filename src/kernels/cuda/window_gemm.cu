@@ -4,9 +4,6 @@
 #include "window_gemm_kernels.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -248,9 +245,6 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-#if !defined(BASALT_BACKEND_HIP)
-            cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-#endif
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem);
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);
@@ -429,8 +423,6 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
         if (c.fmt == Format::Nvfp4 && c.m[i].rows % 128 != 0) refuse("NVFP4 rows not a multiple of 128", c);
         if (c.m[i].row_scales && c.fmt != Format::F8) refuse("a scale per row on a matrix other than F8", c);
     }
-    static const bool g11 = [] { const char* e = std::getenv("BASALT_WG_G11"); return !e || std::atoi(e) != 0; }();
-    if (g11 && detail::nvfp4_g11(c, act, T, stream)) return check("window gemm: g11");
     const int64_t pr = part_rows(c);
     if (p.ks > 1 && ((size_t) groups * p.ks * kRows * pr > ws.partial_floats || (size_t) groups * p.tiles > ws.tickets_n))
         refuse("workspace too small", c);

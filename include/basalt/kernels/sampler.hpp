@@ -130,14 +130,9 @@ bool sampler_wide_reserve(int n_vocab, void* stream);
 // The device bytes sampler_wide_reserve takes for `n_vocab` entries (a plan counts them); 0 when the sort cannot size itself.
 size_t sampler_wide_bytes(int n_vocab);
 
-// The greedy pick (no penalties) on a thread-block cluster of 8 CTAs per row (needs thread-block clusters): the same token as
-// sample_tokens' one-block argmax.  False (nothing launched) where it
-// cannot run: a device without thread-block clusters.  Device pointers; capturable.
-bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* out, void* stream);
-
-// The draft head's tail in one launch (MTP_FUSE_TOP): sample_greedy_cluster's pick, its probability summed as
+// The draft head's tail in one launch (MTP_FUSE_TOP): the greedy pick, its probability summed as
 // row_top_prob sums it (verify_kernels.hpp), then map_ids through `map` (nullptr: none).  Bitwise those three calls;
-// false (nothing launched) where sample_greedy_cluster cannot run.  Device pointers; capturable.
+// false (nothing launched) on RDNA 4, which has no kernel for it.  Device pointers; capturable.
 bool sample_greedy_top_prob(const float* logits, int n_tokens, int n_vocab, const int32_t* map, int* out, float* probs,
                             void* stream);
 

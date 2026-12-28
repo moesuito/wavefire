@@ -62,17 +62,11 @@ struct Verifier::WindowRecorder {
     // L2 at its end
     // (the fused read is built for Flash-Next's widths only)
     // the fused read: Flash-Next's widths, and the 2048-wide shape's build of it (no router there)
-#if defined(BASALT_BACKEND_HIP)
     const bool dec_hc = kernels::hc_fused_supported() && !g.dense() &&
                         basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape &&
                         N == 2048 &&
                         LayerView(wt, v_.lb_).get("hc_attn_down.weight") != nullptr &&
                         kernels::hc_fp8_mix_has(LayerView(wt, v_.lb_).get("hc_attn_down.weight")->data);
-#else
-    const bool dec_hc = kernels::hc_fused_supported() && !g.dense() &&
-                        (basalt::models::qwen4exp::shape_is_flash() ||
-                         basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape);
-#endif
     // the dense chain's kernels (pdl.hpp) may start during the previous kernel's tail.  Only where that previous kernel
     // is one of them or another plain kernel; never with the profile's stamps.
     const bool pdl = v_.pdl_rec_ && !v_.prof_on_;
@@ -88,14 +82,9 @@ struct Verifier::WindowRecorder {
     bool lazy = false;
     kernels::GdnCommitLayers lazy_args{};
     bool lz_open = false;   // a lazy launch not joined yet
-    bool ring_fork = false;   // the group's ring stream is joined in post
-    int mid_ord = 0;   // the mid chain's launches so far in this graph
-    bool glue_on = false;   // post's gate/up launch plans the group's VRAM share
     bool comb_def = false;   // post left the routed experts' combine to the next layer's first read (or flush_comb)
     void flush_comb();
     int comb_columns(int64_t l) const;
-    bool sh_read = false;   // the FFN read gave the shared expert its gate and q8_1 rows; post's combine gates it
-    kernels::DmRouteArgs glue_ring;   // the ring's work for post's gate/up launch
 
     bool fuse_head_gr = false;
 };

@@ -107,13 +107,8 @@ bool Verifier::capture(int T, std::string& err) {
 bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags) {
     if (ex != nullptr && stale) {
         stale = false;
-#if defined(BASALT_BACKEND_HIP)
         hipGraphExecUpdateResult info{};
         if (hipGraphExecUpdate(ex, graph, nullptr, &info) == hipSuccess && info == hipGraphExecUpdateSuccess) return true;
-#else
-        cudaGraphExecUpdateResultInfo info{};
-        if (cudaGraphExecUpdate(ex, graph, &info) == cudaSuccess) return true;
-#endif
         (void) cudaGetLastError();   // not the same work (the driver says why in info): a new instance
         cudaGraphExecDestroy(ex);
         ex = nullptr;

@@ -205,7 +205,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             return false;
         }
     }
-#if defined(BASALT_BACKEND_HIP)
     if (hip_launch_thr_.joinable()) hip_launch_thr_.join();
     hip_launch_err_.store(0, std::memory_order_relaxed);
     hip_launch_done_.store(true, std::memory_order_release);
@@ -260,10 +259,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             hip_launch_done_.store(true, std::memory_order_release);
         });
     }
-#else
-    const bool hip_async_launch = false;
-    const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
-#endif
     in_place_run_ = T == 1 ? (ar_off_ ? 1 : 0) : -1;
     if (!hip_async_launch && next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
@@ -297,18 +292,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     fl_.early_sample = early_sample;
     fl_.probe = probe;
     if (ar_on()) {
-#if !defined(BASALT_BACKEND_HIP)
-        if (do_ple) {
-            const Clock::time_point tp = Clock::now();
-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
-                release_gpu_waits(5000);
-                (void) peer_released();
-                return false;
-            }
-            ms_host += ms_since(tp);
-        }
-        ar_handoff();
-#endif
     } else {
     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0] || lb_ == 1) && do_ple;
@@ -365,11 +348,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             const auto now = Clock::now();
             if (now - fl_.last_flush > std::chrono::microseconds(2000)) {
                 fl_.last_flush = now;
-#if defined(BASALT_BACKEND_HIP)
                 const cudaError_t q = hip_launch_done_.load(std::memory_order_acquire) ? cudaStreamQuery(cs_) : cudaErrorNotReady;
-#else
-                const cudaError_t q = cudaStreamQuery(cs_);
-#endif
                 if (q != cudaErrorNotReady && *seq < want) {
                     const bool drained = release_gpu_waits(5000);
                     err = "verify: layer " + std::to_string(l) + " never rang (" +
@@ -492,14 +471,12 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     const int T = fl_.T;
     const int64_t pos0 = fl_.pos0;
     const bool sampled = fl_.sampled, biased = fl_.biased, early_sample = fl_.early_sample, probe = fl_.probe;
-#if defined(BASALT_BACKEND_HIP)
     if (hip_launch_thr_.joinable()) hip_launch_thr_.join();
     const cudaError_t hip_le = (cudaError_t) hip_launch_err_.load(std::memory_order_acquire);
     if (hip_le != cudaSuccess) {
         err = std::string("verify: launch: ") + cudaGetErrorString(hip_le);
         return false;
     }
-#endif
     progress_at("verify window: waiting for the GPU to finish the window (flags A/B/M raised)", (int64_t) T);
     // a window the GPU never finishes (a spin kernel that never sees its flag) holds the host here; the stall watchdog
     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel

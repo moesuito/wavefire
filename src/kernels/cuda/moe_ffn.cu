@@ -5,10 +5,6 @@
 #include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -217,13 +213,6 @@ void combine(uint16_t* resid, const float* y, const float* wgt, const float* sga
              int hidden, void* stream) {
     if (T <= 0) return;
     combine_kernel<float><<<T, 256, 0, (cudaStream_t) stream>>>(resid, y, wgt, sgate, ld, shared, n_used, hidden);
-    check("moe combine");
-}
-
-void combine_f16(uint16_t* resid, const uint16_t* y, const float* wgt, const float* sgate, int ld, const float* shared, int T,
-                 int n_used, int hidden, void* stream) {
-    if (T <= 0) return;
-    combine_kernel<__half><<<T, 256, 0, (cudaStream_t) stream>>>(resid, reinterpret_cast<const __half*>(y), wgt, sgate, ld, shared, n_used, hidden);
     check("moe combine");
 }
 
