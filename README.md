@@ -29,7 +29,7 @@ Tokens per second on an RX 9060 XT 16 GB:
 | Qwen4-35B-A3B, NVFP4 | 2,200 to 2,580 | 101 to 111 | 240 |
 | Muse Glimmer 1.5 30B, 3-bit | 855 | 47 | 218 |
 
-Windows 11, 16K-token prompt, VRAM overclocked to 2,800 MHz. How each number was measured is in the [changelog](CHANGELOG.md).
+Windows 11, 16K-token prompt. How each number was measured is in the [changelog](CHANGELOG.md).
 
 ## Requirements
 
