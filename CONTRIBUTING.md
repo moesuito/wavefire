@@ -84,7 +84,7 @@ Every kernel here is to be written for RDNA 4. Compiling as HIP is not enough: a
 3. **Weights are read once a tile, straight to registers.** Shared memory holds weights only when several waves of the block use the same ones, as in the prompt products, and then with rows spread over the LDS banks.
 4. **Sizes measured on RDNA 4.** Rows a block, tile width, unrolling, shared memory and the widths where one kernel hands over to the next come from a measurement on such a card, not from the kernel it replaces.
 5. **No scratch memory.** `ScratchSize` is 0 for every variant the engine launches. Add `-Rpass-analysis=kernel-resource-usage` to the compile command to see it, with the registers and the LDS. A local array indexed by lane is enough to cause it.
-6. **Guarded products.** See [rules for code](#rules-for-code).
+6. **Guarded products and shuffles.** See [rules for code](#rules-for-code).
 7. **Few launches.** An empty launch costs about 2.5 us, and a stage runs in every layer. Steps that only pass rows to each other are one kernel.
 8. **It reads at the card's speed.** The weights per second of the microbenchmark, or the reason they cannot get there.
 
@@ -103,7 +103,7 @@ A pull request that only adds a well-measured failed experiment is a good pull r
 
 - **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
 - **Native kernels.** A new or rewritten kernel meets [the definition above](#what-a-native-kernel-is).
-- **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
+- **Guard matrix products and lane shuffles.** They read other lanes. When a result is used only under a condition that differs between lanes, the compiler may move the instruction into that branch: a matrix product then reads garbage from the lanes outside it, and a shuffle reads 0. An empty `asm` on the result keeps it where it is. It happened to int8 products and to the draft tree's search.
 - **Decode comes first.** A faster prompt must not slow down generation.
 - **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.
 - **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).
