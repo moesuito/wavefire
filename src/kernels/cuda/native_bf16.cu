@@ -563,7 +563,7 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_pair: even n_in/ldx, aligned pointers, rows in both");
     const cudaStream_t st = (cudaStream_t) stream;
     const int n_out = (int) (n0 + n1);
-    if (n_in == 2048 && !is_gfx11()) {
+    if (n_in == 2048) {
         constexpr int RB = 8;
         const dim3 g((unsigned) ((n_out + RB - 1) / RB), (unsigned) ((n_tok + 15) / 16));
         if (n_tok <= 4) launch_pdl(bf16_f32_mmvf_pair_x2048_kernel<4, RB>, g, dim3(256), 0, st, x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_tok);
