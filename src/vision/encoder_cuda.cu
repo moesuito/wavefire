@@ -323,7 +323,7 @@ struct CudaEncoder::Impl {
         if (!create(e)) return false;
         const int new_nmax = max_tokens * K * K;
         const Work w = work((size_t) new_nmax);
-        if (bytes < dev_weights() + w.total()) { e = "the encoder's device region is too small"; return false; }
+        if (bytes < wbytes + w.total()) { e = "the encoder's device region is too small"; return false; }
         const basalt::core::OnDevice od(device);
         struct AttachGuard {
             Impl* self;

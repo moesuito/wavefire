@@ -1179,4 +1179,4 @@ uint64_t ple_run_scratch_bytes() {
     return basalt::kernels::ple_block_scratch_bytes() + basalt::kernels::ple_hc_dim() * sizeof(float);
 }
 
-// namespace basalt::core
+}  // namespace basalt::core
