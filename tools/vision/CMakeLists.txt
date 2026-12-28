@@ -5,12 +5,6 @@
 #   cmake --build build-vision --target basalt-vision
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  if(NOT DEFINED BASALT_BACKEND)
-    set(BASALT_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA or HIP")
-  endif()
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(_basalt_cuda_arch_default ON)
-  endif()
   project(basalt_vision CXX HIP)
   include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/target_arch.cmake)
   set(CMAKE_CXX_STANDARD 20)

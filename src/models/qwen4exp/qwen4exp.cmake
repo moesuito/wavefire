@@ -54,11 +54,8 @@ set(_qwen4exp_kernels_cu_srcs
   src/models/qwen4exp/kernels/i8p_head.cu
   src/models/qwen4exp/kernels/dense_sk.cu
   src/models/qwen4exp/kernels/dense_sk_q8.cu
-  src/models/qwen4exp/kernels/mid_chain.cu
-  src/models/qwen4exp/kernels/mid_chain_a3b.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
-  src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
 )
@@ -124,11 +121,8 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/i8p_head.cu
   src/models/qwen4exp/kernels/dense_sk.cu
   src/models/qwen4exp/kernels/dense_sk_q8.cu
-  src/models/qwen4exp/kernels/mid_chain.cu
-  src/models/qwen4exp/kernels/mid_chain_a3b.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
-  src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
 )

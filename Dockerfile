@@ -9,7 +9,9 @@
 # Override target architectures for a smaller/faster build:
 #   docker build --build-arg BASALT_HIP_ARCHES="gfx1201" -t basalt .
 #
-# The host needs a supported RDNA GPU and the ROCm kernel driver (/dev/kfd,
+# Untested: this project tests on Windows.
+#
+# The host needs an RDNA 4 GPU and the ROCm kernel driver (/dev/kfd,
 # /dev/dri). Building needs no GPU: the engine is compiled offline for the
 # configured BASALT_HIP_ARCHES. On SELinux-enforcing hosts (Fedora, Bazzite)
 # running rootless Podman, pass `--security-opt label=disable` so the container
@@ -39,8 +41,8 @@ FROM rocm/dev-ubuntu-24.04:${ROCM_TAG} AS builder
 # architecture ids from BASALT_BUILTIN_MODELS (see cmake/models.cmake) builds only those, for hosts that serve a subset.
 ARG BASALT_MODELS=all
 
-# Target RDNA architectures passed to CMake (-DBASALT_HIP_ARCHES).
-ARG BASALT_HIP_ARCHES="gfx1201;gfx1200;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1030"
+# Target RDNA 4 architectures passed to CMake (-DBASALT_HIP_ARCHES).
+ARG BASALT_HIP_ARCHES="gfx1200;gfx1201"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

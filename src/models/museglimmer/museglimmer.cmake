@@ -4,8 +4,7 @@ add_library(museglimmer_stq_mxfp8 STATIC src/models/museglimmer/kernels/stq_prom
 target_include_directories(museglimmer_stq_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
 target_link_libraries(museglimmer_stq_mxfp8 PUBLIC ${_gpu_runtime_target})
 set(_museglimmer_kernel_cu_srcs src/models/museglimmer/kernels/attn.cu src/models/museglimmer/kernels/attn_mma.cu
-  src/models/museglimmer/kernels/attn_g11.cu src/models/museglimmer/kernels/prompt_g11.cu
-  src/models/museglimmer/kernels/attn_prompt.cu src/models/museglimmer/kernels/attn_prompt_g11.cu
+  src/models/museglimmer/kernels/attn_prompt.cu
   src/models/museglimmer/kernels/glue.cu
   src/models/museglimmer/kernels/stq_dense.cu src/models/museglimmer/kernels/stq_dense_ws.cu
   src/models/museglimmer/kernels/stq_prompt.cu)
