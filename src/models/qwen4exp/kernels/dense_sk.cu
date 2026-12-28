@@ -1086,11 +1086,12 @@ __global__ void __launch_bounds__(256, CH == 4 ? 4 : 3) dense_sk_wmma_gfx11_32_k
 #endif
 }
 
-// gfx12 int8 WMMA tile kernel for 2..8 tokens (16 rows/CTA, 8 warps/CTA, zero LDS activation staging, exact chain order).
+// gfx12 int8 WMMA tile kernel for 2..16 tokens (16 rows/CTA, 8 warps/CTA, zero LDS activation staging, exact chain order).
+// A product holds sixteen columns whatever the window has, so T = 16 takes any wider window in tiles, the last one short.
 template <int T, int CH>
 __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx12_kernel(const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
                                                                   const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-                                                                  const uint8_t* __restrict__ x) {
+                                                                  const uint8_t* __restrict__ x, int ncols) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
     static_assert(CH == 4 || CH == 8, "K = 2048 or 4096");
     using v2i32 = int __attribute__((ext_vector_type(2)));
@@ -1099,6 +1100,7 @@ __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx12_kernel(const uint8
     __shared__ float part[4][Q][T][16];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, l = lane & 15, half = lane >> 4;
     const int h = warp & 3, odd = warp >> 2;
+    const int nt = T > 8 ? min(T, ncols - (int) blockIdx.y * T) : T;   // the tile's columns
     x += (size_t) blockIdx.y * T * NB * kQ81B;
     const int g = blockIdx.x * 16;
     const bool second = g >= n0;
@@ -1123,7 +1125,7 @@ __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx12_kernel(const uint8
             for (int e = 0; e < 8; ++e) acc[e] = 0.0f;
         int xs[4] = {0, 0, 0, 0};
         v2i32 xb[8] = {};
-        if (l < T) {
+        if (l < nt) {
             using gi32 = const __attribute__((address_space(1))) int;
             using gv2 = const __attribute__((address_space(1), aligned(4))) v2i32;
             const uint8_t* bp = x + ((size_t) l * NB + 16 * c + 4 * h) * kQ81B;
@@ -1152,14 +1154,14 @@ __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx12_kernel(const uint8
 #pragma unroll
             for (int j = 0; j < 8; ++j) wv[ii][j] = dense_stream16(wr + chunk(i + 2) * 512 + j * 16);
         asm volatile("" : : "v"(acc[0]));
-        if (i >= 1 && l < T) {
+        if (i >= 1 && l < nt) {
             const int q = odd + (i == 1 ? 0 : 2 * i - 2);
 #pragma unroll
             for (int e = 0; e < 8; ++e) part[h][q][l][half * 8 + e] = acc[e];
         }
     }
     __syncthreads();
-    if (tid < T * 16) {
+    if (tid < nt * 16) {
         const int t = tid >> 4, r = tid & 15;
         float v[4];
 #pragma unroll
@@ -1173,7 +1175,7 @@ __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx12_kernel(const uint8
             __fmul_rn((v[0] + v[1]) + (v[2] + v[3]), rs);
     }
 #else
-    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x;
+    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x; (void) ncols;
 #endif
 }
 #endif
@@ -1183,7 +1185,7 @@ template <int T, int CH>
 __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmma_gfx12_32_kernel(
     const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
     const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-    const uint8_t* __restrict__ x) {
+    const uint8_t* __restrict__ x, int ncols) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
     static_assert(CH == 4 || CH == 8, "K = 2048 or 4096");
     using v2i32 = int __attribute__((ext_vector_type(2)));
@@ -1192,6 +1194,7 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
     __shared__ float part[2][4][Q][T][16];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, l = lane & 15, half = lane >> 4;
     const int h = warp & 3, odd = warp >> 2;
+    const int nt = T > 8 ? min(T, ncols - (int) blockIdx.y * T) : T;   // the tile's columns
     x += (size_t) blockIdx.y * T * NB * kQ81B;
     const int g = blockIdx.x * 32;
     const bool second = g >= n0;
@@ -1211,7 +1214,7 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
         }
         int xs[4] = {0, 0, 0, 0};
         v2i32 xb[8] = {};
-        if (l < T) {
+        if (l < nt) {
             using gi32 = const __attribute__((address_space(1))) int;
             using gv2 = const __attribute__((address_space(1), aligned(4))) v2i32;
             const uint8_t* bp = x + ((size_t) l * NB + 16 * c + 4 * h) * kQ81B;
@@ -1264,7 +1267,7 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
             }
         }
         asm volatile("" : : "v"(acc0[0]), "v"(acc1[0]));
-        if (i >= 1 && l < T) {
+        if (i >= 1 && l < nt) {
             const int q = odd + (i == 1 ? 0 : 2 * i - 2);
 #pragma unroll
             for (int e = 0; e < 8; ++e) {
@@ -1274,7 +1277,7 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
         }
     }
     __syncthreads();
-    if (tid < T * 16) {
+    if (tid < nt * 16) {
         const int t = tid >> 4, r = tid & 15;
         const float* rscales = reinterpret_cast<const float*>(wm + (size_t) n_out * K);
         float* y = (second ? y1 : y0) + (size_t) blockIdx.y * T * n_out;
@@ -1292,7 +1295,7 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
         }
     }
 #else
-    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x;
+    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x; (void) ncols;
 #endif
 }
 
@@ -1358,13 +1361,13 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
         if (dev >= 0 && dev < 64 && arch_major[dev] == 12 && T >= 2 && n0 % 32 == 0 && n1 % 32 == 0) {
             launch_pdl(dense_sk_wmma_gfx12_32_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 32), (unsigned) tiles),
                        dim3(256u), (size_t) 0, s,
-                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
+                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, T);
             return;
         }
         if (dev >= 0 && dev < 64 && arch_major[dev] == 12 && T >= 2 && n0 % 16 == 0 && n1 % 16 == 0) {
             launch_pdl(dense_sk_wmma_gfx12_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 16), (unsigned) tiles),
                        dim3(256u), (size_t) 0, s,
-                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
+                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, T);
             return;
         }
     }
@@ -1372,6 +1375,32 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
     launch_pdl(dense_sk_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / kRowsPerCta), (unsigned) tiles), dim3(kRowsPerCta * 32), (size_t) 0,
                s, (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
 }
+
+#if defined(BASALT_BACKEND_HIP)
+bool is_gfx12() {
+    static int arch_major[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (arch_major[dev] == 0) {
+        cudaDeviceProp prop{};
+        arch_major[dev] = cudaGetDeviceProperties(&prop, dev) == cudaSuccess ? prop.major : -1;
+    }
+    return arch_major[dev] == 12;
+}
+
+// RDNA 4, windows past eight columns: tiles of sixteen in one launch, the last one short, the same bits.  A row tile of 32
+// at K = 2048; at K = 4096 its sums would take 48 KiB of LDS, so 16.
+template <int CH>
+void launch_sk_wide(int ncols, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, cudaStream_t s) {
+    const unsigned tiles = (unsigned) ((ncols + 15) / 16);
+    if (CH == 4 && n0 % 32 == 0 && n1 % 32 == 0)
+        launch_pdl(dense_sk_wmma_gfx12_32_kernel<16, 4>, dim3((unsigned) ((n0 + n1) / 32), tiles), dim3(256u), (size_t) 0, s,
+                   (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, ncols);
+    else
+        launch_pdl(dense_sk_wmma_gfx12_kernel<16, CH>, dim3((unsigned) ((n0 + n1) / 16), tiles), dim3(256u), (size_t) 0, s,
+                   (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, ncols);
+}
+#endif
 
 // tiles of eight columns in one launch, then the last tile of fewer (its own launch)
 template <int CH>
@@ -1381,6 +1410,14 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
     // columns (its weights read in more CTAs).  The tile shapes are the fastest measured on the RTX 5090 at each width.
     const int rows = n0 + n1;
     const bool by128 = n0 % 128 == 0 && n1 % 128 == 0;
+#if defined(BASALT_BACKEND_HIP)
+    if constexpr (CH == 4 || CH == 8) {
+        if (ncols > 8 && n0 % 16 == 0 && n1 % 16 == 0 && is_gfx12()) {
+            launch_sk_wide<CH>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+            return;
+        }
+    }
+#endif
     if (ncols > kMmaWideFrom && n0 % 64 == 0 && n1 % 64 == 0 && (rows > 2048 || ncols > 32)) {
 #if defined(BASALT_BACKEND_HIP)
         static int arch_major[64] = {};
