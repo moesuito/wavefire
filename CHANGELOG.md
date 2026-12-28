@@ -18,6 +18,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 - Projections, output head and drafter kernels past eight tokens. Structured text went from 201 to 240-247 tokens/s, and eight conversation and prose replies together from 94 to 98 before the output head's change.
   - int8 projections at 9 tokens: 324 to 52 us.
   - Output head at 9 tokens: 4.63 to 1.57 ms.
+  - Hyper-connection reads take 9 to 16 tokens in one tile: structured text 233 to 240 tokens/s, the mean of two alternating runs each.
   - DFlash 2 short-list search, 8 rows: 848 to 281 us. Its MLP pair: 199 to 93 us. Draft acceptance is unchanged (62.8% and 63.1%).
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)

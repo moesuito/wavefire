@@ -43,6 +43,7 @@ constexpr int kHipRank = 256;
 constexpr int kHipMaxCols = 512;
 constexpr int kHipMaxParts = 16;
 constexpr int kHipTileT = 8;
+constexpr int kHipTileT12 = 16;   // RDNA 4: a product holds sixteen columns, so a window past eight tokens is still one tile
 constexpr int kHipDownKSplit = 4;
 constexpr int kHipDownKSplitGfx11 = 4;
 
@@ -1177,12 +1178,12 @@ hip_hc_down_inject_wmma_gfx12_kernel(const std::uint16_t* __restrict__ xn,
 #if defined(__gfx1200__) || defined(__gfx1201__)
     using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32  = float __attribute__((ext_vector_type(8)));
-    constexpr int kArr = (NT > 0) ? NT : kHipTileT;
+    constexpr int kArr = (NT > 0) ? NT : kHipTileT12;
     const int tid = (int) threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
-    const int t0 = (int) blockIdx.y * kHipTileT;
-    const int nt = (NT == 0) ? ((T - t0) < kHipTileT ? (T - t0) : kHipTileT) : NT;
+    const int t0 = (int) blockIdx.y * kHipTileT12;
+    const int nt = (NT == 0) ? ((T - t0) < kHipTileT12 ? (T - t0) : kHipTileT12) : NT;
     const int b = (int) blockIdx.x;
     constexpr int kDownBlocks = (kHipRank / 16) * kHipDownKSplit;
 
@@ -1218,6 +1219,7 @@ hip_hc_down_inject_wmma_gfx12_kernel(const std::uint16_t* __restrict__ xn,
             __builtin_memcpy(&vb, &xp, 16);
             acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(va, vb, acc);
         }
+        asm volatile("" : : "v"(acc[0]));   // the products read every lane: keep them out of the branch
         if (l_row < nt) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) s_part[warp][l_row][l_hk + i] = acc[i];
@@ -1298,10 +1300,10 @@ hip_hc_up_mix_wmma_gfx12_kernel(const std::uint16_t* __restrict__ xn,
     using v8f16 = _Float16 __attribute__((ext_vector_type(8)));
     using v8f32 = float __attribute__((ext_vector_type(8)));
     constexpr int COLS = 16;
-    constexpr int kArr = (NT > 0) ? NT : kHipTileT;
+    constexpr int kArr = (NT > 0) ? NT : kHipTileT12;
     const int d0 = (int) blockIdx.x * COLS;
-    const int t0 = (int) blockIdx.y * kHipTileT;
-    const int nt = (NT > 0) ? NT : min(kHipTileT, T - t0);
+    const int t0 = (int) blockIdx.y * kHipTileT12;
+    const int nt = (NT > 0) ? NT : min(kHipTileT12, T - t0);
     if (nt <= 0) return;
     const int tid = (int) threadIdx.x;
     const int warp = tid >> 5;
@@ -1353,6 +1355,7 @@ hip_hc_up_mix_wmma_gfx12_kernel(const std::uint16_t* __restrict__ xn,
         __builtin_memcpy(&vb, &lp, 16);
         acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
     }
+    asm volatile("" : : "v"(acc[0]));   // the products read every lane: keep them out of the branches
     if (kh == 1 && l_row < nt) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) s_part[s][l_row][l_hk + i] = acc[i];
@@ -1702,7 +1705,8 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     in.mode = !a.apply ? 0 : (a.c_parts != nullptr ? 2 : 1);
 
     (void) cudaGetLastError();
-    const int n_tiles = (a.T + kHipTileT - 1) / kHipTileT;
+    const int tile_t = sc.is_gfx12 ? kHipTileT12 : kHipTileT;
+    const int n_tiles = (a.T + tile_t - 1) / tile_t;
     if (a.T == 1 && sc.is_gfx11) {
         static int fused_grid[64] = {};
         int dev = 0;
