@@ -187,7 +187,7 @@ __global__ void __launch_bounds__(128) prep_kernel(Prep p, int rows) {
     }
 }
 
-// ---- decode attention: the chunks on the matrix units (attn_rows.cu, attn_mma.cu), then their merge
+// ---- decode attention: the chunks on the matrix units (attn_rows.cu), then their merge
 
 // grid (row * n_head), a thread per dim: the row's chunks merged in chunk order, each chunk's weight exp(max - M) computed
 // once; the output times sigmoid(gate), as the next product's bf16 rows.  Every value is read in one pass after the wait;
@@ -303,12 +303,6 @@ void tree_compact(const TreeCompact& t, void* stream) {
     check("tree_compact");
 }
 
-// Over a global layer's short context the translated kernel is up to 9 us faster on a window's rows (16 rows, 8,192 keys: 129 us against
-// 139); from 16,384 keys, or 32,768 with four rows, attn_rows.cu wins by 9 to 23%.  The bits are the same.
-static bool attn_mma_wins(const Attn& a, int rows) {
-    return a.sh.window == 0 && !a.tree && a.kv.at.n == 0 && rows > 1 && a.max_keys < (rows <= 4 ? 24000 : 12000);
-}
-
 size_t attn_scratch_floats(int rows, int n_head, int hd) { return (size_t) rows * n_head * kMaxChunks * (hd + 2); }
 
 void attn_decode(const Attn& a, int rows, void* stream) {
@@ -316,8 +310,7 @@ void attn_decode(const Attn& a, int rows, void* stream) {
     check_shape(a.sh);
     cudaStream_t st = (cudaStream_t) stream;
     if (attn_g11(a, rows, st)) return;
-    if (attn_mma_wins(a, rows)) attn_chunks(a, rows, st);
-    else attn_rows_chunks(a, rows, st);
+    attn_chunks(a, rows, st);
     bk::launch_pdl(attn_merge_kernel, dim3((unsigned) (rows * a.sh.n_head)), dim3(kHeadDim), 0, st, a, rows);
     check("attn_merge");
 }

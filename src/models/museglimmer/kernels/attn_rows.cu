@@ -310,16 +310,22 @@ bool rdna4() {   // the kernel is empty on any other card
 }
 
 template <int RG, int TILES, bool kTree>
-auto kernel_of(KvType t) {
-    return t == KvType::N4   ? attn_rows_kernel<RG, TILES, (int) KvType::N4, kTree>
-           : t == KvType::F8 ? attn_rows_kernel<RG, TILES, (int) KvType::F8, kTree>
-           : t == KvType::I8 ? attn_rows_kernel<RG, TILES, (int) KvType::I8, kTree>
-                             : attn_rows_kernel<RG, TILES, (int) KvType::F16, kTree>;
+auto kernel_of(KvType t) -> decltype(&attn_rows_kernel<RG, TILES, (int) KvType::N4, kTree>) {
+    // only the variants whose registers hold everything exist: a wave for one row is NVFP4 without a tree, a tree over fp16 has one tile
+    if constexpr (!(RG == 1 && kTree))
+        if (t == KvType::N4) return attn_rows_kernel<RG, TILES, (int) KvType::N4, kTree>;
+    if constexpr (RG > 1) {
+        if (t == KvType::F8) return attn_rows_kernel<RG, TILES, (int) KvType::F8, kTree>;
+        if (t == KvType::I8) return attn_rows_kernel<RG, TILES, (int) KvType::I8, kTree>;
+        if constexpr (!kTree || TILES == 1)
+            if (t == KvType::F16) return attn_rows_kernel<RG, TILES, (int) KvType::F16, kTree>;
+    }
+    throw std::invalid_argument("museglimmer attn_rows: no kernel for this cache and block");
 }
 
 }  // namespace
 
-void attn_rows_chunks(const Attn& d, int rows, cudaStream_t st) {
+void attn_chunks(const Attn& d, int rows, cudaStream_t st) {
     const int G = d.sh.n_kv > 0 ? d.sh.n_head / d.sh.n_kv : 0;
     if (d.sh.hd != HD || G < 1 || d.sh.n_head % d.sh.n_kv || G > kMaxGroup || rows > 32)
         throw std::invalid_argument("museglimmer attn_rows: unsupported shape");

@@ -35,8 +35,8 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Idea:** DFlash 2 can verify a tree of drafts instead of the likeliest path, which should keep more tokens a window. It was the default until December 2026.
 - **Test:** the server with trees and with paths by turns, same prompts and seeds: five short prompts at temperature 0 and 1.0, then three prompts each at 60K and 125K.
 - **Numbers:** short prompts keep 3.48 tokens a window with a tree and 3.30 without, but a window takes 70.2 ms against 64.3. At 125K a window takes 129 to 142 ms against 72 to 76.
-- **Why it failed:** a tree marks every draft with the placeholder chance 2, so the policy always takes all 16 nodes. A path carries real chances and is cut to about 7 to 10 rows. The attention also read the K/V cache once for each row of a tree (`attn_mma.cu`), 16 times a window.
-- **Try again if:** the tree's nodes carry their real chances (`DraftTree::edge_p`), and the attention reads the cache once for all rows.
+- **Why it failed:** a tree marks every draft with the placeholder chance 2, so the policy always takes all 16 nodes. A path carries real chances and is cut to about 7 to 10 rows. The attention also read the K/V cache once for each row of a tree, 16 times a window. The native attention (`attn_rows.cu`) no longer does, and paths still win: a window takes 78 ms against 71.4 at 60K, 94.4 to 96 against 82 at 235K. One prompt, two runs.
+- **Try again if:** the tree's nodes carry their real chances (`DraftTree::edge_p`), and `candidate_tree` picks the best nodes: it was found to pick wrong ones on this card, which weakened the trees in this test.
 
 ### Nontemporal loads for gfx1200 in the GDN recurrence
 - **Result:** no gain
