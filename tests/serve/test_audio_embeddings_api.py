@@ -67,7 +67,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
 
     def test_audio_speech_wav_and_pcm(self):
         status, hdrs, body = self.post("/v1/audio/speech", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": "Hello world",
             "voice": "tara",
             "response_format": "wav",
@@ -83,7 +83,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
         self.assertEqual(data_sz, len(body) - 44)
 
         status, hdrs, pcm = self.post("/v1/audio/speech", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": "Hello world",
             "voice": "alloy",
             "response_format": "pcm",
@@ -95,7 +95,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
 
     def test_audio_speech_streaming_and_sse(self):
         status, hdrs, body = self.post("/v1/audio/speech", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": "Stream test",
             "response_format": "wav",
             "stream": True,
@@ -107,7 +107,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
         self.assertEqual(data_sz, 0xFFFFFFFF)
 
         status, hdrs, sse_raw = self.post("/v1/audio/speech", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": "SSE test",
             "stream_format": "sse",
         })
@@ -122,11 +122,11 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
         self.assertEqual(status, 405)
 
         bad_payloads = [
-            {"model": "basalt", "input": ""},
-            {"model": "basalt", "input": "hi", "response_format": "opus"},
-            {"model": "basalt", "input": "hi", "speed": 0.1},
-            {"model": "basalt", "input": "hi", "speed": True},
-            {"model": "basalt", "input": "hi", "stream_format": "xml"},
+            {"model": "wavefire", "input": ""},
+            {"model": "wavefire", "input": "hi", "response_format": "opus"},
+            {"model": "wavefire", "input": "hi", "speed": 0.1},
+            {"model": "wavefire", "input": "hi", "speed": True},
+            {"model": "wavefire", "input": "hi", "stream_format": "xml"},
         ]
         for payload in bad_payloads:
             with self.subTest(payload=payload):
@@ -135,7 +135,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
 
     def test_embeddings_float_and_base64(self):
         status, _, raw = self.post("/v1/embeddings", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": ["first sentence", "second sentence"],
             "dimensions": 32,
         })
@@ -153,7 +153,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
             self.assertAlmostEqual(norm, 1.0, places=5)
 
         status, _, raw_b64 = self.post("/v1/embeddings", {
-            "model": "basalt",
+            "model": "wavefire",
             "input": "single text",
             "encoding_format": "base64",
             "dimensions": 16,
@@ -167,7 +167,7 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
 
     def test_embeddings_engine_hook_and_validation(self):
         self.engine.embed = lambda tokenized, dimensions=None: [[3.0, 4.0] for _ in tokenized]
-        status, _, raw = self.post("/v1/embeddings", {"model": "basalt", "input": "hook"})
+        status, _, raw = self.post("/v1/embeddings", {"model": "wavefire", "input": "hook"})
         self.assertEqual(status, 200, raw)
         vec = json.loads(raw)["data"][0]["embedding"]
         self.assertAlmostEqual(vec[0], 0.6, places=5)
@@ -177,12 +177,12 @@ class AudioAndEmbeddingsApiTest(unittest.TestCase):
         self.assertEqual(status, 405)
 
         for payload in (
-            {"model": "basalt", "input": ""},
-            {"model": "basalt", "input": []},
-            {"model": "basalt", "input": ["ok", ""]},
-            {"model": "basalt", "input": "ok", "encoding_format": "int8"},
-            {"model": "basalt", "input": "ok", "dimensions": 0},
-            {"model": "basalt", "input": "ok", "dimensions": True},
+            {"model": "wavefire", "input": ""},
+            {"model": "wavefire", "input": []},
+            {"model": "wavefire", "input": ["ok", ""]},
+            {"model": "wavefire", "input": "ok", "encoding_format": "int8"},
+            {"model": "wavefire", "input": "ok", "dimensions": 0},
+            {"model": "wavefire", "input": "ok", "dimensions": True},
         ):
             with self.subTest(payload=payload):
                 status, _, err = self.post("/v1/embeddings", payload)

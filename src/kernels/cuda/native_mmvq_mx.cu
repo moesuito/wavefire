@@ -1,5 +1,5 @@
 // src/kernels/cuda/native_mmvq_mx.cu - native_mmvq for MXFP8 (type 46) and BF16 (type 30) rows on tensor cores, against
-// the Q8_1 activations of every other native_mmvq type (see include/basalt/kernels/native_mmvq.hpp).
+// the Q8_1 activations of every other native_mmvq type (see include/wavefire/kernels/native_mmvq.hpp).
 //
 // The arithmetic of nvfp4_grouped_mma.cuh's MXFP8 experts (mx_tile_mma): a block of 8 or 16 weight rows, its 8 logical
 // warps taking the rows' 32-value blocks u = w + 8 j in turn; each block is two k16 MMAs from zero on exact operands
@@ -9,8 +9,8 @@
 // warps 8..15; a 32-warp block splits all four chains across four physical warps per logical warp (wp = 8 c + w). All
 // variants replay the exact same tree, so every output is bitwise identical across warp counts, row block sizes, load
 // widths, and column counts.
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/pdl.hpp"
 #include "mx_mma.cuh"
 
 #include <cuda_runtime.h>
@@ -20,7 +20,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int kMxBlock = 132;   // block_mxfp8: 4 UE8M0 scales, then 128 E4M3 codes
@@ -34,24 +34,7 @@ __host__ __device__ constexpr int64_t row_bytes(int n_in) {
 int device_sms(cudaStream_t stream) {
     static std::atomic<int> known[64];
     int dev = -1;
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12080 && !defined(__HIPCC__)
-    if (stream != nullptr && stream != cudaStreamLegacy && stream != cudaStreamPerThread) {
-        // cudaStreamGetDevice is disallowed on a capturing stream (even under Relaxed mode) and invalidates the
-        // capture; fall through to cudaGetDevice while capturing.
-        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-        const cudaError_t ce = cudaStreamIsCapturing(stream, &cap);
-        if (ce == cudaSuccess && cap == cudaStreamCaptureStatusNone) {
-            if (cudaStreamGetDevice(stream, &dev) != cudaSuccess) {
-                (void) cudaGetLastError();
-                dev = -1;
-            }
-        } else if (ce != cudaSuccess) {
-            (void) cudaGetLastError();
-        }
-    }
-#else
     (void) stream;
-#endif
     if (dev < 0 && cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
         return 0;
@@ -71,7 +54,6 @@ int device_sms(cudaStream_t stream) {
     return v > 0 ? v : 0;
 }
 
-#if defined(__HIPCC__)
 __device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
     return *reinterpret_cast<const uint4*>(p);
 }
@@ -80,28 +62,6 @@ template <int WPB>
 __device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
     return __ldg(reinterpret_cast<const uint32_t*>(p));
 }
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-__device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
-    uint4 v;
-    asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
-    return v;
-}
-
-// Read-only weight load for MXFP8: wide blocks (16 or 32 warps, >= 4 superblocks per step) add a 256B L2 prefetch
-// hint on the read-only path (without evict_first, so resident L2 data for adjacent kernels is not displaced); 8-warp
-// blocks keep plain __ldg to avoid L2 over-fetching across high concurrent row counts.
-template <int WPB>
-__device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
-    if constexpr (WPB >= 16) {
-        uint32_t v;
-        asm volatile("ld.global.nc.L2::256B.b32 %0, [%1];\n" : "=r"(v) : "l"(p));
-        return v;
-    } else {
-        return __ldg(reinterpret_cast<const uint32_t*>(p));
-    }
-}
-#endif
 
 /// Stage: rows [row0, row0 + RPB) of `w_base` times columns [col0, col0 + 8 CT) of `x_base` (column c at
 /// `x_base + c * x_col_words`), written to `y_base + (col0 + col) * y_col_stride + row0 + row`.
@@ -113,7 +73,6 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
                                               float* __restrict__ y_base, int n_in, int ncols, int64_t x_col_words,
                                               int64_t y_col_stride, int row0, int col0, int tid, float* s_part,
                                               const int* __restrict__ gather = nullptr) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     static_assert(WPB == 8 || WPB == 16 || WPB == 32);
     static_assert(RPB == 8 || RPB == 16);
     constexpr int kThreads = 32 * WPB;
@@ -288,11 +247,6 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
             y_base[(int64_t) (col0 + 8 * ct + col) * y_col_stride + row0 + row] = __fadd_rn(r0, r1);
         }
     }
-#else
-    (void) w_base; (void) x_base; (void) y_base; (void) n_in; (void) ncols;
-    (void) x_col_words; (void) y_col_stride; (void) row0; (void) col0; (void) tid; (void) s_part; (void) gather;
-    __trap();
-#endif
 }
 
 /// Rows [RPB * blockIdx.x, + RPB) times columns [8 CT blockIdx.y, + 8 CT) of the Q8_1 activations X (column c's blocks at
@@ -308,55 +262,6 @@ __global__ void __launch_bounds__(32 * WPB) mx_mmvq_kernel(const uint8_t* __rest
     mx_mmvq_stage<TY, CT, WPB, BF16_U4, RPB>(W, X, Y, n_in, ncols, x_col_words, (int64_t) n_out,
                                              (int) blockIdx.x * RPB, (int) blockIdx.y * 8 * CT, (int) threadIdx.x,
                                              s_part);
-}
-
-/// Two equal-shape matrices sharing one Q8_1 input: blockIdx.y selects matrix 0 or 1, blockIdx.z the column tile.
-template <int TY, int CT, int WPB, int RPB = 16>
-__global__ void __launch_bounds__(32 * WPB) mx_mmvq_pair_kernel(
-    const uint8_t* __restrict__ W0, const uint8_t* __restrict__ W1, const uint32_t* __restrict__ X,
-    float* __restrict__ Y0, float* __restrict__ Y1, int n_in, int n_out, int ncols) {
-    __shared__ float s_part[8 * RPB * (WPB + 1)];
-    pdl_launch_dependents();
-    pdl_wait();
-    const uint8_t* W = blockIdx.y == 0 ? W0 : W1;
-    float* Y = blockIdx.y == 0 ? Y0 : Y1;
-    const int64_t x_col_words = (int64_t) (n_in / 32) * 9;
-    mx_mmvq_stage<TY, CT, WPB, false, RPB>(W, X, Y, n_in, ncols, x_col_words, (int64_t) n_out,
-                                           (int) blockIdx.x * RPB, (int) blockIdx.z * 8 * CT, (int) threadIdx.x,
-                                           s_part);
-}
-
-/// Block-diagonal grouped variant: group blockIdx.y, rows [RPB * blockIdx.x, + RPB), columns [8 CT blockIdx.z, + 8 CT).
-template <int TY, int CT, int WPB = 8, int RPB = 16>
-__global__ void __launch_bounds__(32 * WPB) mx_mmvq_grouped_kernel(const uint8_t* __restrict__ W,
-                                                                   const uint32_t* __restrict__ X,
-                                                                   float* __restrict__ Y, int n_in, int n_out,
-                                                                   int n_groups, int ncols) {
-    __shared__ float s_part[8 * RPB * (WPB + 1)];
-    pdl_launch_dependents();
-    pdl_wait();
-    const int grp = (int) blockIdx.y;
-    const int64_t rb = row_bytes<TY>(n_in);
-    const int64_t group_x_words = (int64_t) (n_in / 32) * 9;
-    mx_mmvq_stage<TY, CT, WPB, false, RPB>(W + (int64_t) grp * n_out * rb, X + (int64_t) grp * group_x_words,
-                                           Y + (int64_t) grp * n_out, n_in, ncols, (int64_t) n_groups * group_x_words,
-                                           (int64_t) n_groups * n_out, (int) blockIdx.x * RPB,
-                                           (int) blockIdx.z * 8 * CT, (int) threadIdx.x, s_part);
-}
-
-/// Listed rows: column blockIdx.y's rows list[c * cap + i] for i < count[c] (16 a block), their logits into
-/// y[c * cap + i]. The list is padded with valid rows to a multiple of 16.
-__global__ void __launch_bounds__(512) mx_mmvq_rows_kernel(const uint8_t* __restrict__ W, const uint32_t* __restrict__ X,
-                                                           int n_in, const int* __restrict__ list,
-                                                           const int* __restrict__ count, int cap, float* __restrict__ Y) {
-    __shared__ float s_part[8 * 16 * (16 + 1)];
-    pdl_launch_dependents();
-    pdl_wait();
-    const int c = (int) blockIdx.y, row0 = (int) blockIdx.x * 16;
-    if (row0 >= count[c]) return;   // block-uniform
-    const int64_t x_col_words = (int64_t) (n_in / 32) * 9;
-    mx_mmvq_stage<46, 1, 16, false, 16, true>(W, X + (int64_t) c * x_col_words, Y + (int64_t) c * cap, n_in, 1,
-                                              x_col_words, 0, row0, 0, (int) threadIdx.x, s_part, list + (int64_t) c * cap);
 }
 
 template <int TY>
@@ -444,106 +349,6 @@ void launch(const void* weights, const void* x_q8_1, float* y, int n_in, int n_o
     if (e != cudaSuccess) throw std::runtime_error(std::string("native MXFP8 / BF16 MMVQ launch: ") + cudaGetErrorString(e));
 }
 
-template <int TY>
-void launch_pair(const void* weights0, const void* weights1, const void* x_q8_1, float* y0, float* y1, int n_in,
-                 int n_out, int ncols, void* stream) {
-    if (n_in <= 0 || n_in % 128 != 0)
-        throw std::invalid_argument("native MXFP8 paired MMVQ requires n_in a positive multiple of 128");
-    if (n_out <= 0 || n_out % kRowsPerBlock != 0)
-        throw std::invalid_argument("native MXFP8 paired MMVQ requires n_out a multiple of 16");
-    if (ncols <= 0) throw std::invalid_argument("native MXFP8 paired MMVQ requires ncols > 0");
-    if (!weights0 || !weights1 || !x_q8_1 || !y0 || !y1 || (reinterpret_cast<uintptr_t>(weights0) & 7) != 0 ||
-        (reinterpret_cast<uintptr_t>(weights1) & 7) != 0 || (reinterpret_cast<uintptr_t>(x_q8_1) & 3) != 0 ||
-        (reinterpret_cast<uintptr_t>(y0) & 3) != 0 || (reinterpret_cast<uintptr_t>(y1) & 3) != 0)
-        throw std::invalid_argument("native MXFP8 paired MMVQ: null or misaligned pointer");
-    const int ct = ncols <= 8 ? 1 : ncols <= 16 ? 2 : 4;
-    const int row_blocks = n_out / kRowsPerBlock;
-    const int y_tiles = (ncols + 8 * ct - 1) / (8 * ct);
-    const int nb = n_in / 32;
-    const auto s = static_cast<cudaStream_t>(stream);
-    const int sms = device_sms(s);
-    const int blocks = 2 * row_blocks * y_tiles;
-    const bool wide_32w = ct <= 2 && nb >= 128 && sms > 0 && blocks <= sms;
-    const bool mid_16w = ct <= 2 && sms > 0 && ((blocks <= 2 * sms && nb >= 48) || nb >= 96);
-    const dim3 grid((unsigned) row_blocks, 2u, (unsigned) y_tiles);
-    const auto* w0 = static_cast<const uint8_t*>(weights0);
-    const auto* w1 = static_cast<const uint8_t*>(weights1);
-    const auto* x = static_cast<const uint32_t*>(x_q8_1);
-    if (ct == 1) {
-        if (wide_32w)
-            launch_pdl(mx_mmvq_pair_kernel<TY, 1, 32>, grid, dim3(1024), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-        else if (mid_16w)
-            launch_pdl(mx_mmvq_pair_kernel<TY, 1, 16>, grid, dim3(512), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-        else
-            launch_pdl(mx_mmvq_pair_kernel<TY, 1, 8>, grid, dim3(256), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-    } else if (ct == 2) {
-        if (wide_32w)
-            launch_pdl(mx_mmvq_pair_kernel<TY, 2, 32>, grid, dim3(1024), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-        else if (mid_16w)
-            launch_pdl(mx_mmvq_pair_kernel<TY, 2, 16>, grid, dim3(512), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-        else
-            launch_pdl(mx_mmvq_pair_kernel<TY, 2, 8>, grid, dim3(256), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-    } else {
-        launch_pdl(mx_mmvq_pair_kernel<TY, 4, 8>, grid, dim3(256), 0, s, w0, w1, x, y0, y1, n_in, n_out, ncols);
-    }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string("native MXFP8 paired MMVQ launch: ") + cudaGetErrorString(e));
-}
-
-template <int TY>
-void launch_grouped(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int n_groups, int ncols,
-                    void* stream) {
-    if (n_in <= 0 || n_in % (TY == 46 ? 128 : 32) != 0)
-        throw std::invalid_argument("native MXFP8 grouped MMVQ requires n_in a positive multiple of 128");
-    if (n_out <= 0 || n_out % kRowsPerBlock != 0)
-        throw std::invalid_argument("native MXFP8 grouped MMVQ requires n_out a multiple of 16");
-    if (n_groups <= 0 || n_groups > 65535)
-        throw std::invalid_argument("native MXFP8 grouped MMVQ requires n_groups in 1..65535");
-    if (ncols <= 0) throw std::invalid_argument("native MXFP8 grouped MMVQ requires ncols > 0");
-    if (!weights || !x_q8_1 || !y || (reinterpret_cast<uintptr_t>(weights) & 7) != 0 ||
-        (reinterpret_cast<uintptr_t>(x_q8_1) & 3) != 0 || (reinterpret_cast<uintptr_t>(y) & 3) != 0)
-        throw std::invalid_argument("native MXFP8 grouped MMVQ: null or misaligned pointer");
-    const int ct = ncols <= 8 ? 1 : ncols <= 16 ? 2 : 4;
-    const dim3 grid((unsigned) (n_out / kRowsPerBlock), (unsigned) n_groups,
-                    (unsigned) ((ncols + 8 * ct - 1) / (8 * ct)));
-    const dim3 threads(256);
-    const auto* w = static_cast<const uint8_t*>(weights);
-    const auto* x = static_cast<const uint32_t*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
-    if (ct == 1) launch_pdl(mx_mmvq_grouped_kernel<TY, 1>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
-    else if (ct == 2) launch_pdl(mx_mmvq_grouped_kernel<TY, 2>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
-    else launch_pdl(mx_mmvq_grouped_kernel<TY, 4>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) throw std::runtime_error(std::string("native MXFP8 grouped MMVQ launch: ") + cudaGetErrorString(e));
-}
-
 }  // namespace
 
-void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
-    launch<46>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
-}
-
-void native_mxfp8_mmvq_pair(const void* weights0, const void* weights1, const void* x_q8_1, float* y0, float* y1,
-                            int n_in, int n_out, int ncols, void* stream) {
-    launch_pair<46>(weights0, weights1, x_q8_1, y0, y1, n_in, n_out, ncols, stream);
-}
-
-void native_mxfp8_mmvq_grouped(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int n_groups,
-                               int ncols, void* stream) {
-    launch_grouped<46>(weights, x_q8_1, y, n_in, n_out, n_groups, ncols, stream);
-}
-
-void native_mxfp8_mmvq_rows(const void* weights, const void* x_q8_1, int n_in, const int* list, const int* count, int cap,
-                            int ncols, float* y, void* stream) {
-    if (n_in <= 0 || n_in % 128 != 0 || cap <= 0 || cap % 16 != 0 || ncols <= 0)
-        throw std::invalid_argument("native_mxfp8_mmvq_rows: n_in a multiple of 128, cap a multiple of 16");
-    launch_pdl(mx_mmvq_rows_kernel, dim3((unsigned) (cap / 16), (unsigned) ncols), dim3(512), 0, (cudaStream_t) stream,
-               (const uint8_t*) weights, (const uint32_t*) x_q8_1, n_in, list, count, cap, y);
-}
-
-void native_bf16_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
-    launch<30>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
-}
-
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

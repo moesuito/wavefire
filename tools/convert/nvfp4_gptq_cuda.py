@@ -1,11 +1,11 @@
-"""checkpoint_qwen35.fp4q_rows and fp4q_gptq on a CUDA GPU with torch, batched over experts: the routed experts of a
+"""checkpoint.fp4q_rows and fp4q_gptq on a CUDA GPU with torch, batched over experts: the routed experts of a
 layer are rounded together, a batch of them at a time, with the same rule and order of operations as the numpy path.
 Float sums (the Hessian's inverse and the error feedback) may differ from it in the last bits, so a few codes may too.
 convert.py --expert-device cuda uses it; it needs torch with CUDA."""
 import numpy as np
 import torch
 
-import checkpoint_qwen35 as Q
+import checkpoint as Q
 
 DEV = "cuda"
 _UE = _E2 = None
@@ -21,7 +21,7 @@ def _tables():
 
 
 def ue4m3_round(x):
-    """Non-negative float -> the nearest finite UE4M3 code (ties to the even code), as checkpoint_qwen35 rounds it."""
+    """Non-negative float -> the nearest finite UE4M3 code (ties to the even code), as checkpoint rounds it."""
     ue, _ = _tables()
     x = torch.clamp(x, max=448.0)
     i = torch.clamp(torch.searchsorted(ue, x.contiguous()), 1, 126)
@@ -31,7 +31,7 @@ def ue4m3_round(x):
 
 
 def e2m1_round(x):
-    """Float -> the nearest E2M1 code (sign in bit 3), as checkpoint_qwen35.e2m1_round."""
+    """Float -> the nearest E2M1 code (sign in bit 3), as checkpoint.e2m1_round."""
     a = x.abs()
     c = ((a > 0.25).to(torch.uint8) + (a >= 0.75) + (a > 1.25) + (a >= 1.75) + (a > 2.5) + (a >= 3.5) + (a > 5.0)).to(torch.uint8)
     return c | torch.where((x < 0) & (c > 0), 8, 0).to(torch.uint8)

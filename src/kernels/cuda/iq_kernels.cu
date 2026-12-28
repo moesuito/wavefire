@@ -1,45 +1,40 @@
-// src/kernels/cuda/iq_kernels.cu - see include/basalt/kernels/iq_kernels.hpp.
+// src/kernels/cuda/iq_kernels.cu - see include/wavefire/kernels/iq_kernels.hpp.
 //
 // The dot products (vec_dot_*_q8_1), the dequantizers and the q8_1 quantizer are transcribed from llama.cpp
 // (ggml/src/ggml-cuda/vecdotq.cuh, dequantize.cuh, quantize.cu at llama.cpp commit
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d; MIT, Copyright (c) 2023-2026 The ggml authors, see
-// THIRD_PARTY_LICENSES).  The block structs and codebook grids are basalt/ggml/ggml_common.h.
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/kernels/exl3_kernels.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/cpu/native_expert.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/mxfp4_scale.hpp"
-#include "basalt/kernels/packed_byte.hpp"
-#include "basalt/kernels/q8_1_finite.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/core/diag.hpp"
+// THIRD_PARTY_LICENSES).  The block structs and codebook grids are wavefire/ggml/ggml_common.h.
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/kernels/exl3_kernels.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/cpu/native_expert.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/mxfp4_scale.hpp"
+#include "wavefire/kernels/packed_byte.hpp"
+#include "wavefire/kernels/q8_1_finite.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/core/diag.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 // ---------------------------------------------------------------- llama.cpp helpers (vecdotq.cuh)
@@ -66,7 +61,6 @@ __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
 }
 __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_t* table) {
     const uint32_t* table32 = (const uint32_t*) table;
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
     const uint32_t u = (uint32_t) q4;
     const uint32_t t0 = table32[0], t1 = table32[1], t2 = table32[2], t3 = table32[3];
     const uint32_t lo_sel = u & 0x07070707u;
@@ -79,18 +73,6 @@ __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_
     const uint32_t high1  = __builtin_amdgcn_perm(t3, t2, hi_sel);
     return make_int2((int) ((high0 & lo_m) | (low0 & ~lo_m)),
                      (int) ((high1 & hi_m) | (low1 & ~hi_m)));
-#else
-    uint32_t tmp[2];
-    const uint32_t low_high_selection_indices = (0x32103210 | ((q4 & 0x88888888) >> 1));
-#pragma unroll
-    for (uint32_t i = 0; i < 2; ++i) {
-        const uint32_t shift = 16 * i;
-        const uint32_t low = __byte_perm(table32[0], table32[1], q4 >> shift);
-        const uint32_t high = __byte_perm(table32[2], table32[3], q4 >> shift);
-        tmp[i] = __byte_perm(low, high, low_high_selection_indices >> shift);
-    }
-    return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
-#endif
 }
 #define ggml_cuda_dp4a(a, b, c) DP4A((a), (b), (c))
 
@@ -683,15 +665,8 @@ __device__ __forceinline__ float vec_dot_mxfp8_q8_1(const void* __restrict__ vbq
     for (int i = 0; i < 2; ++i) {
         const uint32_t q4 = *(const uint32_t*) (q + 4 * i);
         const int a4 = get_int_b4(y->qs, 2 * qtr + i);
-#if defined(BASALT_HIP_GFX11)
-        const uint32_t h0 = basalt::gpu::e4m3x2_to_f16x2_bits(q4 & 0xFFFFu);
-        const uint32_t h1 = basalt::gpu::e4m3x2_to_f16x2_bits(q4 >> 16);
-        const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&h0));
-        const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&h1));
-#else
         const float2 f0 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 & 0xFFFFu), __NV_E4M3));
         const float2 f1 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 >> 16), __NV_E4M3));
-#endif
         sumf = fmaf(f0.x, (float) (int8_t) (a4), sumf);
         sumf = fmaf(f0.y, (float) (int8_t) (a4 >> 8), sumf);
         sumf = fmaf(f1.x, (float) (int8_t) (a4 >> 16), sumf);
@@ -1475,22 +1450,10 @@ template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expe
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_nvfp4* b = (const block_nvfp4*) vbq + kbx;
         W r;
-#if defined(BASALT_HIP_GFX12)
         const uint2 q64 = *reinterpret_cast<const uint2*>(b->qs + 8 * iqs);
         r.v[0] = get_int_from_table_16((int) q64.x, kvalues_fp4);
         r.v[1] = get_int_from_table_16((int) q64.y, kvalues_fp4);
         r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#elif defined(BASALT_HIP_GFX11)
-        using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
-        const v2u32_a4 q64 = __builtin_nontemporal_load(reinterpret_cast<const v2u32_a4*>(b->qs + 8 * iqs));
-        r.v[0] = get_int_from_table_16((int) q64[0], kvalues_fp4);
-        r.v[1] = get_int_from_table_16((int) q64[1], kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(__builtin_nontemporal_load(&b->d[iqs]));
-#else
-#pragma unroll
-        for (int i = 0; i < 2; ++i) r.v[i] = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#endif
         return r;
     }
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
@@ -1513,20 +1476,6 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_mxfp8* b = (const block_mxfp8*) vbq + kbx;
         const uint8_t* q = b->qs + 8 * iqs;
-#if defined(BASALT_HIP_GFX11)
-        const uint32_t q0 = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(q + 0));
-        const uint32_t q1 = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(q + 4));
-        W r;
-        const uint32_t h0 = basalt::gpu::e4m3x2_to_f16x2_bits(q0 & 0xFFFFu);
-        const uint32_t h1 = basalt::gpu::e4m3x2_to_f16x2_bits(q0 >> 16);
-        const uint32_t h2 = basalt::gpu::e4m3x2_to_f16x2_bits(q1 & 0xFFFFu);
-        const uint32_t h3 = basalt::gpu::e4m3x2_to_f16x2_bits(q1 >> 16);
-        r.w[0] = __half22float2(*reinterpret_cast<const __half2*>(&h0));
-        r.w[1] = __half22float2(*reinterpret_cast<const __half2*>(&h1));
-        r.w[2] = __half22float2(*reinterpret_cast<const __half2*>(&h2));
-        r.w[3] = __half22float2(*reinterpret_cast<const __half2*>(&h3));
-        r.d = ue8m0_scale_dev(__builtin_nontemporal_load(&b->d[iqs >> 2]));
-#else
         const uint32_t q0 = *(const uint32_t*) (q + 0);
         const uint32_t q1 = *(const uint32_t*) (q + 4);
         W r;
@@ -1535,7 +1484,6 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
         r.w[2] = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q1 & 0xFFFFu), __NV_E4M3));
         r.w[3] = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q1 >> 16), __NV_E4M3));
         r.d = ue8m0_scale_dev(b->d[iqs >> 2]);
-#endif
         return r;
     }
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
@@ -1580,7 +1528,6 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
         for (int c = 0; c < NC; ++c)
             if (EXACT_N || c < n) s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
     };
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
     if constexpr (TY == 40 && KC == 128) {
         using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
         const int iqs = lane & 3;
@@ -1608,7 +1555,6 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
                 if (EXACT_N || c < n) s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
         }
     } else
-#endif
     if constexpr (KC > 0) {
 #pragma unroll
         for (int k = lane; k < KC; k += 32) call(k);
@@ -1894,7 +1840,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
 
 // --exp gu_rows2=1: two rows a warp for the small windows (native_gu_rows2_kernel)
 static bool gu_rows2_on() {
-    static const bool on = basalt::core::exp_flag("gu_rows2", 0) != 0;
+    static const bool on = wavefire::core::exp_flag("gu_rows2", 0) != 0;
     return on;
 }
 
@@ -2055,31 +2001,13 @@ size_t gu_mma_smem(int64_t n_embd) {
            (size_t) kGmCols * (size_t) (9 * (n_embd / 32) + 4) * sizeof(uint32_t);
 }
 
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
-#if defined(__HIPCC__)
-__device__ __forceinline__ void gm_cp4(void* dst, const void* src) { basalt::gpu::cp_sync_4(dst, src); }
+__device__ __forceinline__ void gm_cp4(void* dst, const void* src) { wavefire::gpu::cp_sync_4(dst, src); }
 __device__ __forceinline__ void gm_commit() {}
 template<int N> __device__ __forceinline__ void gm_wait() {}
 __device__ __forceinline__ void gm_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
-#else
-__device__ __forceinline__ void gm_cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src)
-                 : "memory");
-}
-__device__ __forceinline__ void gm_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
-template<int N> __device__ __forceinline__ void gm_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
-}
-// d = A (16 x 32 s8, row) * B (32 x 8 s8, col), C = 0: the exact int32 dots
-__device__ __forceinline__ void gm_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
-}
-#endif
 // the 4 sign bits of grid word w (0..7) of a sub-block: group w / 2's 7 bits with their parity as bit 7
 // (unpack_ksigns), bits 4 (w & 1) .. 4 (w & 1) + 3
 __device__ __forceinline__ uint32_t gm_sign_nib(uint32_t aux, int w) {
@@ -2141,7 +2069,6 @@ __device__ __forceinline__ void gm_chunk(float (&acc)[2][4][4], const uint8_t* r
         }
     }
 }
-#endif
 
 __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                const int32_t* __restrict__ grp_start,
@@ -2149,7 +2076,6 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
                                                                const int32_t* __restrict__ ent_tok,
                                                                const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                float* __restrict__ gate, float* __restrict__ up) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     extern __shared__ __align__(16) uint8_t s_gm[];
@@ -2245,9 +2171,6 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
             __syncthreads();   // the ring and the entries are free for the next pass
         }
     }
-#elif defined(__CUDA_ARCH__)
-    __trap();   // the host launches it only where device code for the tensor-core instructions was built
-#endif
 }
 
 // ---------------------------------------------------------------- IQ3_S mmvq columns on int8 tensor cores
@@ -2277,14 +2200,8 @@ static_assert(M3Cfg<1>::SLOT % 16 == 0 && M3Cfg<2>::SLOT % 16 == 0 && M3Cfg<1>::
 static_assert(kGmCols * M3Cfg<1>::R * 9 * 4 <= M3Cfg<1>::RING && kGmCols * M3Cfg<2>::R * 9 * 4 <= M3Cfg<2>::RING,
               "the partial sums reuse the ring");
 
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
 __device__ __forceinline__ void gm_cp16(void* dst, const void* src) {
-#if defined(__HIPCC__)
-    basalt::gpu::cp_sync_16(dst, src);
-#else
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src) : "memory");
-#endif
+    wavefire::gpu::cp_sync_16(dst, src);
 }
 // Row `bp` (an IQ3_S block in shared memory, 2-byte aligned), sub-block ib: the signed grid words t and 4 + t (values
 // 4t..4t+3 and 16+4t..16+4t+3, the A fragment's; sign bit v of the sub-block's 32 is value v's), the integer scale
@@ -2337,13 +2254,11 @@ __device__ __forceinline__ void m3_slot(float (&acc)[MT][4][4], const uint8_t* s
         }
     }
 }
-#endif
 
 template<int MT>
 __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __restrict__ W, size_t rb,
                                                                const block_q8_1* __restrict__ X, float* __restrict__ y,
                                                                int n_in, int n_out, int ncols) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     using C = M3Cfg<MT>;
     __shared__ __align__(16) uint8_t s_m3[C::SMEM];
     uint32_t* s_grid = (uint32_t*) (s_m3 + C::RING);
@@ -2438,9 +2353,6 @@ __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __
             y[(size_t) col * n_out + row0 + row] = d0 + d1;
         }
     }
-#elif defined(__CUDA_ARCH__)
-    __trap();   // the host launches it only where device code for the tensor-core instructions was built
-#endif
 }
 
 __global__ void swiglu_entries_kernel(const float* __restrict__ gate, const float* __restrict__ up, float* __restrict__ h,
@@ -2515,10 +2427,6 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
         const int rows = L.n_ff == 640 ? (kDown40<TD> ? 32 : TD == 42 ? 16 : 8) : 8;
         const int r0 = blockIdx.x * rows, nr = min(rows, (int) L.n_embd - r0);
         const uint8_t* p = (const uint8_t*) grp_ptr[blockIdx.y] + L.down_off + (size_t) r0 * L.d_row;
-#if !defined(__HIPCC__)
-        for (int o = threadIdx.x * 128; o < nr * (int) L.d_row; o += 256 * 128)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
-#endif
         pdl_wait();
         pdl_launch_dependents();   // the tail wait may start polling the tiers once every block is past its wait
     }
@@ -2710,36 +2618,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
     using F = Fmt<TY>;
     using S = Split<TY>;
     float a[4][NC];
-#if defined(BASALT_HIP_GFX11)
-    if constexpr (TY == 40 && KC == 32) {
-        using v2u32_a4 = uint32_t __attribute__((ext_vector_type(2), aligned(4)));
-        const int iqs = t & 3;
-        const int kbx0 = t >> 2;
-        const bool d_leader = (iqs == 0);
-        const int shfl_src = (threadIdx.x & 31) & ~3;
-        const block_nvfp4* base = (const block_nvfp4*) row;
-        v2u32_a4 q64[4];
-        uint32_t d_pack[4];
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const block_nvfp4* b = base + (kbx0 + 2 * i);
-            q64[i] = __builtin_nontemporal_load(reinterpret_cast<const v2u32_a4*>(b->qs + 8 * iqs));
-            d_pack[i] = d_leader ? __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(b->d)) : 0u;
-        }
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const uint32_t dp = __shfl_sync(0xffffffffu, d_pack[i], shfl_src);
-            typename S::W w;
-            w.v[0] = get_int_from_table_16((int) q64[i][0], kvalues_fp4);
-            w.v[1] = get_int_from_table_16((int) q64[i][1], kvalues_fp4);
-            w.d4 = nvfp4_scale_dev((uint8_t) ((dp >> (8 * iqs)) & 0xFFu));
-            const int kbx = kbx0 + 2 * i;
-#pragma unroll
-            for (int c = 0; c < NC; ++c)
-                a[i][c] = (EXACT_N || c < n) ? __fadd_rn(0.0f, S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs)) : 0.0f;
-        }
-    } else
-#endif
     {
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
@@ -2753,7 +2631,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
                 if (EXACT_N || c < n) a[i][c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
         };
         if constexpr (KC > 0) {
-#if defined(BASALT_HIP_GFX12) || defined(BASALT_HIP_GFX11)
             if constexpr (NC > 2) {
 #pragma unroll 1
                 for (int k = t + 8 * i; k < KC; k += 32) call(k);
@@ -2761,10 +2638,6 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
 #pragma unroll
                 for (int k = t + 8 * i; k < KC; k += 32) call(k);
             }
-#else
-#pragma unroll
-            for (int k = t + 8 * i; k < KC; k += 32) call(k);
-#endif
         } else {
             for (int k = t + 8 * i; k < K; k += 32) call(k);
         }
@@ -2800,10 +2673,6 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
     if constexpr (DEP) {
         const int r0 = blockIdx.x * kDownSub8Rows, nr = min(kDownSub8Rows, (int) L.n_embd - r0);
         const uint8_t* p = (const uint8_t*) grp_ptr[blockIdx.y] + L.down_off + (size_t) r0 * L.d_row;
-#if !defined(__HIPCC__)
-        for (int o = threadIdx.x * 128; o < nr * (int) L.d_row; o += 256 * 128)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
-#endif
         pdl_wait();
         pdl_launch_dependents();
     }
@@ -3705,13 +3574,13 @@ void iq_mmvq(int t, const void* w, const void* x_q8_1, float* y, int n_in, int n
 #define MMVQ_CASE(T) case T: launch_mmvq<T>(W, rb, X, y, n_in, n_out, ncols, s); break;
         MMVQ_FMTS(MMVQ_CASE)
 #undef MMVQ_CASE
-        default: basalt::log::error("basalt", "iq_mmvq: type %d is not supported", t); std::exit(1);
+        default: wavefire::log::error("wavefire", "iq_mmvq: type %d is not supported", t); std::exit(1);
     }
     check("iq_mmvq");
 }
 
 void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream, const float* scale) {
-    if (n % 256 != 0 || !is_iq(t)) { basalt::log::error("basalt", "iq_dequant_f16: bad arguments"); std::exit(1); }
+    if (n % 256 != 0 || !is_iq(t)) { wavefire::log::error("wavefire", "iq_dequant_f16: bad arguments"); std::exit(1); }
     dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, (__half*) dst, scale);
     check("iq_dequant_f16");
 }
@@ -3733,7 +3602,7 @@ __global__ void __launch_bounds__(128) embed_rows_kernel(int ty, const uint8_t* 
 void iq_embed_rows(int t, const void* table, size_t row_bytes, const int32_t* tokens, int64_t n_tok, int64_t n_embd,
                    float* out, void* stream, const void* hot, int64_t n_hot) {
     if (n_tok <= 0) return;
-    if (n_embd % 256 != 0 || !embed_type_supported(t)) { basalt::log::error("basalt", "iq_embed_rows: bad arguments"); std::exit(1); }
+    if (n_embd % 256 != 0 || !embed_type_supported(t)) { wavefire::log::error("wavefire", "iq_embed_rows: bad arguments"); std::exit(1); }
     if (hot == nullptr) n_hot = 0;
     // a block a token: the grid is a token count (at most 2^31 - 1), not limited as a grid's y dimension is
     embed_rows_kernel<<<(unsigned) n_tok, 128, 0, (cudaStream_t) stream>>>(
@@ -3742,7 +3611,7 @@ void iq_embed_rows(int t, const void* table, size_t row_bytes, const int32_t* to
 }
 
 void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream) {
-    if (n % 256 != 0 || !embed_type_supported(t)) { basalt::log::error("basalt", "iq_dequant_f32: bad arguments"); std::exit(1); }
+    if (n % 256 != 0 || !embed_type_supported(t)) { wavefire::log::error("wavefire", "iq_dequant_f32: bad arguments"); std::exit(1); }
     dequant_flat_kernel<float><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, dst);
     check("iq_dequant_f32");
 }
@@ -3751,7 +3620,7 @@ void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, in
                        const float* scale, int up_type) {
     if (up_type < 0) up_type = t;
     // checked like the other entry points: an unknown type would leave `dst` unwritten, a wrong prompt and no error
-    if (n_embd % 256 != 0 || !is_iq(t) || !is_iq(up_type)) { basalt::log::error("basalt", "iq_dequant_gu_f16: type %d / %d / %lld", t, up_type, (long long) n_embd); std::exit(1); }
+    if (n_embd % 256 != 0 || !is_iq(t) || !is_iq(up_type)) { wavefire::log::error("wavefire", "iq_dequant_gu_f16: type %d / %d / %lld", t, up_type, (long long) n_embd); std::exit(1); }
     const int64_t per_row = n_embd / 256;
     dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (cudaStream_t) stream>>>(t, up_type, gate, up, per_row,
                                                                                            (__half*) dst, scale);
@@ -3805,25 +3674,6 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     L.down_off = L.up_off + (size_t) n_ff * L.up_row;
     L.bytes = L.down_off + (size_t) n_embd * L.d_row + (gu_type == 40 ? kNvfp4Tail : 0);   // NVFP4's scale tail
     return L;
-}
-
-void native_expert_gateless(NativeExpertLayout& L, float cap) {
-    L.relu2_cap = cap;
-    L.up_off = 0;
-    L.down_off = (size_t) L.n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row + (L.gu_type == 40 ? kNvfp4Tail : 0);
-}
-
-uint64_t native_expert_stride(int type, uint64_t blob) {
-    const uint64_t block = type == 8 ? 34 : type == 40 ? 36 : type == 46 ? 132 : 1;   // Q8_0, NVFP4, MXFP8
-    uint64_t a = block, b = 16;
-    while (b) {
-        const uint64_t t = a % b;
-        a = b;
-        b = t;
-    }
-    const uint64_t unit = block / a * 16;
-    return (blob + unit - 1) / unit * unit;
 }
 
 size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
@@ -3952,10 +3802,10 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     constexpr bool CLAMP = ACT == Act::Clamp;
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (exl3_family(L.gu_type)) {   // the EXL3 types have their own kernels and no clamp or softcap
-        basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no clamped or softcap variant", L.gu_type);
+        wavefire::log::error("wavefire", "native_expert_grouped: EXL3 type %d has no clamped or softcap variant", L.gu_type);
         std::exit(1);
     }
-    if (L.n_ff % 32 != 0) { basalt::log::error("basalt", "native_expert_grouped: n_ff %lld", (long long) L.n_ff); std::exit(1); }
+    if (L.n_ff % 32 != 0) { wavefire::log::error("wavefire", "native_expert_grouped: n_ff %lld", (long long) L.n_ff); std::exit(1); }
     cudaStream_t s = (cudaStream_t) stream;
     const size_t f = (size_t) cap_entries * (size_t) L.n_ff * sizeof(float), fa = (f + 255) & ~(size_t) 255;
     float* gate = (float*) scratch;
@@ -3977,12 +3827,12 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     const dim3 ggu((unsigned) ((2 * Lg.n_ff + GU_ROWS - 1) / GU_ROWS), (unsigned) gy);
     if (g_exp_phase != 2) {
     if (ACT == Act::Relu2 && (L.up_type != L.gu_type || L.n_ff % 64 != 0)) {
-        basalt::log::error("basalt", "native_expert_grouped: a gateless expert needs one type and n_ff %% 64 == 0");
+        wavefire::log::error("wavefire", "native_expert_grouped: a gateless expert needs one type and n_ff %% 64 == 0");
         std::exit(1);
     }
     if (L.up_type != L.gu_type) {   // a mixed layer: the gu2 rows only
         if (v1 || !g_gu2 || g_old_kernels || !gu2_usable(L)) {
-            basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d rows need the default kernels",
+            wavefire::log::error("wavefire", "native_expert_grouped: gate %d / up %d rows need the default kernels",
                                L.gu_type, L.up_type);
             std::exit(1);
         }
@@ -3992,7 +3842,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
             native_gu2_kernel<TG, TU><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); break;
             GU_MIX(GU_MIX_CASE)
 #undef GU_MIX_CASE
-            default: basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d", L.gu_type, L.up_type); std::exit(1);
+            default: wavefire::log::error("wavefire", "native_expert_grouped: gate %d / up %d", L.gu_type, L.up_type); std::exit(1);
         }
     } else if (ACT != Act::Relu2 && !v1 && !g_old_kernels && L.gu_type == 40 && cap_entries >= kStreamWide && cap_groups <= kNvMaxGroups &&
                L.n_embd == 2304 && L.n_ff % 16 == 0) {
@@ -4004,12 +3854,12 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
 #define GU_CASE(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, Lg, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;
         GU_FMTS(GU_CASE)
 #undef GU_CASE
-        default: basalt::log::error("basalt", "native_expert_grouped: gate/up type %d", L.gu_type); std::exit(1);
+        default: wavefire::log::error("wavefire", "native_expert_grouped: gate/up type %d", L.gu_type); std::exit(1);
     }
     check("native_expert_grouped/gu");
     const int64_t n_ffk = down_k(L.d_type, L.n_ff);
     if (n_ffk != L.n_ff && ACT != Act::Gelu) {
-        basalt::log::error("basalt", "native_expert_grouped: an MXFP8 down at n_ff %lld needs the GELU gate", (long long) L.n_ff);
+        wavefire::log::error("wavefire", "native_expert_grouped: an MXFP8 down at n_ff %lld needs the GELU gate", (long long) L.n_ff);
         std::exit(1);
     }
     const long long nh = (long long) cap_entries * (ACT == Act::Gelu ? n_ffk : L.n_ff);
@@ -4066,7 +3916,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
 #define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain); break;
         D_FMTS(DOWN_CASE)
 #undef DOWN_CASE
-        default: basalt::log::error("basalt", "native_expert_grouped: down type %d", L.d_type); std::exit(1);
+        default: wavefire::log::error("wavefire", "native_expert_grouped: down type %d", L.d_type); std::exit(1);
     }
     check("native_expert_grouped/down");
 }
@@ -4079,7 +3929,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            int64_t grid_groups) {
     if (exl3_family(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
         if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f || L.relu2_cap > 0.0f) {
-            basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate, softcap or gateless form",
+            wavefire::log::error("wavefire", "native_expert_grouped: EXL3 type %d has no GELU gate, softcap or gateless form",
                                L.gu_type);
             std::exit(1);
         }
@@ -4118,41 +3968,8 @@ void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_lim
 }
 
 namespace {
-__global__ void gated_mlp_plan_kernel(const void* blob, int n_tok, unsigned long long* ptr, int32_t* start, int32_t* n_groups,
-                                      int32_t* dst, int32_t* tok) {
-    for (int i = threadIdx.x; i < n_tok; i += blockDim.x) {
-        dst[i] = i;
-        tok[i] = i;
-    }
-    if (threadIdx.x == 0) {
-        ptr[0] = (unsigned long long) blob;
-        start[0] = 0;
-        start[1] = n_tok;
-        n_groups[0] = 1;
-    }
-}
-size_t plan_offset(int64_t cap_tok, int64_t n_ff) { return (native_expert_scratch_bytes(cap_tok, n_ff) + 255) & ~(size_t) 255; }
 }  // namespace
-
-size_t gated_mlp_scratch_bytes(int64_t cap_tok, int64_t n_ff) {
-    return plan_offset(cap_tok, n_ff) + 256 + (size_t) cap_tok * 8;
-}
-
-void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const void* blob, int n_tok, int64_t cap_tok,
-                       const void* x_q8_1, void* scratch, float* out, void* stream) {
-    if (n_tok <= 0) return;
-    cudaStream_t s = (cudaStream_t) stream;
-    uint8_t* plan = (uint8_t*) scratch + plan_offset(cap_tok, L.n_ff);
-    auto* ptr = (unsigned long long*) plan;
-    auto* start = (int32_t*) (plan + 8);
-    auto* ng = start + 2;
-    auto* dst = ng + 1;
-    auto* tok = dst + cap_tok;
-    gated_mlp_plan_kernel<<<1, 128, 0, s>>>(blob, n_tok, ptr, start, ng, dst, tok);
-    check("gated_mlp_clamped/plan");
-    grouped_impl<Act::Clamp>(L, ptr, start, ng, dst, tok, 1, n_tok, x_q8_1, scratch, out, stream, 0, swiglu_limit);
-}
 
 #endif  // IQ_DEV_ONLY
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

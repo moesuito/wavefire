@@ -2,15 +2,15 @@
 // wrapped the window layers' rings, at --kv int8, fp16 and nvfp4: the drafter still offers its block on the wrapped cache, the
 // saved state is running_bytes() long, restored it saves to the same bytes and decodes the same greedy tokens; filled to
 // within 12 positions of the context end, fewer than a drafter block, the drafter offers nothing and the last positions
-// still decode. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either; the
+// still decode. Needs a Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either; the
 // drafter's checks need a pack that carries it. The cases follow PierpaoloPernici's community port (its kv_state_test).
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/model.hpp"
 
-#include "basalt/core/checkpoint_transfer.hpp"
-#include "basalt/core/conversation_cache.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/core/checkpoint_transfer.hpp"
+#include "wavefire/core/conversation_cache.hpp"
+#include "wavefire/program/options.hpp"
 
 #include <cuda_runtime.h>
 
@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-using namespace basalt;
+using namespace wavefire;
 
 namespace {
 
@@ -181,11 +181,11 @@ void run(const std::string& pack, const char* kv, bool drafter) {
 
 int main(int argc, char** argv) {
     models::museglimmer::draft_trees() = true;   // a solo block offers its tree
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     program::CommonOptions o;

@@ -2,9 +2,9 @@
 // read back, list with sizes and write times, replace by rename, touch, remove, nested directories and free space, on a
 // directory with a non-ASCII name (the bytes must reach the OS as UTF-8 on both platforms); where files have modes, the
 // new directories and files are owner-only and an existing directory keeps its mode. CPU only.
-#include "basalt/platform/direct_file.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/platform/direct_file.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/system.hpp"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -54,7 +54,7 @@ int mode_of(const std::string& path) {
 }
 #endif
 
-const basalt::platform::DirFile* find(const std::vector<basalt::platform::DirFile>& files, const std::string& name) {
+const wavefire::platform::DirFile* find(const std::vector<wavefire::platform::DirFile>& files, const std::string& name) {
     for (const auto& f : files)
         if (f.name == name) return &f;
     return nullptr;
@@ -62,8 +62,8 @@ const basalt::platform::DirFile* find(const std::vector<basalt::platform::DirFil
 }  // namespace
 
 int main() {
-    using namespace basalt::platform;
-    const std::string dir = temp_dir() + "/basalt-file-write-" + std::to_string((long long) process_id()) +
+    using namespace wavefire::platform;
+    const std::string dir = temp_dir() + "/wavefire-file-write-" + std::to_string((long long) process_id()) +
                             "/\xc3\xa9-\xe6\x97\xa5";   // é-日 under a fresh parent
 #if !defined(_WIN32)
     ::umask(022);
@@ -113,13 +113,13 @@ int main() {
         for (auto& th : ts) th.join();
         check(ok.load(), "concurrent positional reads across threads match");
         uint8_t tail[64] = {};
-        const int64_t eof_got = basalt::platform::pread(fd, tail, sizeof tail, data.size() - 17);
+        const int64_t eof_got = wavefire::platform::pread(fd, tail, sizeof tail, data.size() - 17);
         check(eof_got == 17 && std::memcmp(tail, data.data() + data.size() - 17, 17) == 0,
               "positional read crossing EOF returns exact tail");
-        check(basalt::platform::pread(fd, tail, sizeof tail, data.size()) == 0, "positional read at EOF returns 0");
+        check(wavefire::platform::pread(fd, tail, sizeof tail, data.size()) == 0, "positional read at EOF returns 0");
         std::FILE* fp = open_file_utf8(a, "rb");
         uint8_t fbuf[64] = {};
-        const bool fp_ok = fp != nullptr && basalt::platform::pread(file_fd(fp), fbuf, sizeof fbuf, 128) == 64 &&
+        const bool fp_ok = fp != nullptr && wavefire::platform::pread(file_fd(fp), fbuf, sizeof fbuf, 128) == 64 &&
                            std::memcmp(fbuf, data.data() + 128, 64) == 0;
         if (fp != nullptr) std::fclose(fp);
         check(fp_ok, "positional read through FILE* descriptor matches");

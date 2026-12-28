@@ -1,4 +1,4 @@
-// src/models/qwen4exp/prefill/moe_fused_iq.cu - see include/basalt/models/qwen4exp/prefill/moe_fused_iq.hpp (the native prompt experts on
+// src/models/qwen4exp/prefill/moe_fused_iq.cu - see include/wavefire/models/qwen4exp/prefill/moe_fused_iq.hpp (the native prompt experts on
 // the fused int8 kernels of moe_fused.cu).
 //
 // The arithmetic.  An activation block of 32 values is x = d_x * a, a = round(x / d_x) in -127..127, stored in natural
@@ -34,33 +34,30 @@
 //   - hands out items through an atomic counter (items differ in size: their routed rows), and prefetches the next
 //     item's first weights into L2 while the current one runs.
 // Same math as above, rounded in another order: the products agree to the last bits, H's int8 codes almost always.
-#include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused_iq.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
-#include "basalt/ggml/ggml.h"
+#include "wavefire/ggml/ggml.h"
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::prefill::fused {
+namespace wavefire::prefill::fused {
 namespace {
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fused experts (native): %s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "prefill fused experts (native): %s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -131,8 +128,6 @@ __global__ void quant_act_nat_kernel(const float* __restrict__ x, int64_t nblk, 
     if (lane == 0) *(float4*) (out + 64) = make_float4(a0 / 127.0f, a1 / 127.0f, 0.0f, 0.0f);
 }
 
-#if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(__HIPCC__)
-#if defined(__HIPCC__)
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
     *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
 }
@@ -141,42 +136,16 @@ __device__ __forceinline__ void pf_l2(const void*) {}
 template <int N> __device__ __forceinline__ void cp_wait() {}
 __device__ __forceinline__ void mma32(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = MAGIC;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ void mma16(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
     d[0] = d[1] = d[2] = d[3] = MAGIC;
-    basalt::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
+    wavefire::gpu::mma_m16n8k16_s32_s8(d[0], d[1], d[2], d[3], a0, a1, b0);
 }
 __device__ __forceinline__ float dotf(int d) { return __int_as_float(d) - MAGICF; }
 __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
+    wavefire::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], p);
 }
-#else
-__device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src));
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-__device__ __forceinline__ void pf_l2(const void* p) { asm volatile("prefetch.global.L2 [%0];\n" ::"l"(p)); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
-__device__ __forceinline__ void mma32(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(MAGIC));
-}
-__device__ __forceinline__ void mma16(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
-    asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%7,%7,%7};\n"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a0), "r"(a1), "r"(b0), "r"(MAGIC));
-}
-__device__ __forceinline__ float dotf(int d) { return __int_as_float(d) - MAGICF; }
-__device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"((unsigned) __cvta_generic_to_shared(p))
-                 : "memory");
-}
-#endif
 
 // ---- the load stage: a 32-value sub-block's bytes into registers, then int8 and scales
 __device__ __forceinline__ uint32_t ld16(const uint8_t* p) { return *(const uint16_t*) p; }
@@ -319,12 +288,7 @@ template <int T> __device__ __forceinline__ const void* grid_src() {
 
 // ---- v2's helpers
 __device__ __forceinline__ void cp4(void* dst, const void* src) {
-#if defined(__HIPCC__)
     *reinterpret_cast<uint32_t*>(dst) = *reinterpret_cast<const uint32_t*>(src);
-#else
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src));
-#endif
 }
 // 32 bits at an even offset of shared memory
 __device__ __forceinline__ uint32_t lds32_2a(const uint8_t* sm, uint32_t off) {
@@ -402,7 +366,6 @@ __device__ __forceinline__ void v2_dec(const uint8_t* sm, uint32_t ro, int ib, u
         dw0 = dw1 = half_at(lds16(sm, bo));
     }
 }
-#endif
 
 // One work item = (TR routed rows of expert e - one or two of group()'s 64-row tiles -, a block of WR weight rows);
 // a persistent grid walks the batch's items.  GU: gate/up rows of WR / 2 features (format WT) against the rows'
@@ -415,7 +378,6 @@ template <int WT, bool GU, int WW, int WU = WT>
 __global__ void __launch_bounds__(THREADS, 1)
 native_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
               const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm) {
-#if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(__HIPCC__)
     constexpr bool MIX = GU && WU != WT;
     constexpr int TR = tile_rows(WW), WR = weight_rows(WW);
     constexpr int WT_BYTES = WR * WLD, WS_FLOATS = WR * 4, ACT_STAGE = TR * AB;
@@ -640,7 +602,6 @@ native_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_
                 }
         }
     }
-#endif
 }
 
 // ---- v2 (see the top of the file).  A work item: 256 weight rows (gate/up: 128 features, the gate and up rows of 8
@@ -693,7 +654,6 @@ template <int WT, bool GU>
 __global__ void __launch_bounds__(V2_THREADS, 1)
 v2_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
           const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm, int* __restrict__ ctr) {
-#if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(__HIPCC__)
     using C = V2<WT, GU>;
     extern __shared__ __align__(16) uint8_t smem[];
     int* srow = (int*) (smem + C::OFF_SROW);                   // the activation row of each routed row
@@ -956,7 +916,6 @@ v2_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* _
         __syncthreads();                                        // the item is done with every buffer; misc[1]
         w = misc[1];
     }
-#endif
 }
 
 unsigned blocks(int64_t n, int per) { return (unsigned) ((n + per - 1) / per); }
@@ -1002,7 +961,7 @@ template <int WT, bool GU> bool setup_v2(int& occ) {
             cudaSuccess || o < 1)
         return false;
     occ = std::min(occ, o);
-    basalt::log::info("basalt", "prompt experts, v2 %s kernel (type %d): %d registers, %zu bytes local, %d bytes shared",
+    wavefire::log::info("wavefire", "prompt experts, v2 %s kernel (type %d): %d registers, %zu bytes local, %d bytes shared",
                  GU ? "gate/up" : "down", WT, fa.numRegs, (size_t) fa.localSizeBytes, V2<WT, GU>::SMEM);
     return true;
 }
@@ -1055,7 +1014,7 @@ int v2_occ() {
             d.v2 = 1;
             d.v2_occ = occ;
         } else {
-            basalt::log::warn("basalt", "the v2 fused prompt kernels do not run on this device; the native kernels stay");
+            wavefire::log::warn("wavefire", "the v2 fused prompt kernels do not run on this device; the native kernels stay");
         }
         cudaGetLastError();
     }
@@ -1141,7 +1100,7 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
     }
     const bool mix = g.up_type != g.gu_type;
     if (!d.ok || !(mix ? d.mix_ok && mix_covered(g.gu_type, g.up_type) : gu_covered(g.gu_type)) || !d_covered(g.d_type)) {
-        basalt::log::error("basalt", "prefill fused experts (native): types %d / %d / %d are not covered here", g.gu_type,
+        wavefire::log::error("wavefire", "prefill fused experts (native): types %d / %d / %d are not covered here", g.gu_type,
                            g.up_type, g.d_type);
         std::exit(1);
     }
@@ -1162,7 +1121,7 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
         ck(cudaMemsetAsync(ctr, 0, 2 * sizeof(int), s), "v2 counters");
         static std::atomic<bool> said{false};
         if (!said.exchange(true))
-            basalt::log::info("basalt", "prompt experts on the v2 native kernels");
+            wavefire::log::info("wavefire", "prompt experts on the v2 native kernels");
     }
     if (v2_gu) {
         const unsigned gr = (unsigned) std::min<int64_t>(tiles * V2<T_IQ3_XXS, true>::NFB, (int64_t) d.sms * occ2);
@@ -1197,4 +1156,4 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
     ck(cudaGetLastError(), "experts_native");
 }
 
-}  // namespace basalt::prefill::fused
+}  // namespace wavefire::prefill::fused

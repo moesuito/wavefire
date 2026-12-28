@@ -7,10 +7,10 @@ from serve.totals import totals_add_saved, totals_path_for_model, totals_path_of
 
 class TotalsPaths(unittest.TestCase):
     def test_each_model_gets_a_lowercase_file_without_spaces(self):
-        base = totals_path_of("", "/m/basalt_config.json")
+        base = totals_path_of("", "/m/wavefire_config.json")
         for model, name in (("Qwen 3.8 FN", "qwen3.8fn"), ("DeepSeek V4.1 Flash", "deepseekv4.1flash"),
                             ("Inkling 2 Mini", "inkling2mini")):
-            self.assertEqual(Path(totals_path_for_model(base, model)), Path(f"/m/basalt_config.totals.{name}.json"))
+            self.assertEqual(Path(totals_path_for_model(base, model)), Path(f"/m/wavefire_config.totals.{name}.json"))
 
     def test_a_name_with_nothing_to_keep_fails(self):
         with self.assertRaises(ValueError):

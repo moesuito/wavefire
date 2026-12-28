@@ -1,5 +1,5 @@
-window.BASALT_LOCALES = window.BASALT_LOCALES || {};
-window.BASALT_LOCALES.zh = {
+window.WAVEFIRE_LOCALES = window.WAVEFIRE_LOCALES || {};
+window.WAVEFIRE_LOCALES.zh = {
   name: "中文",
   strings: {
   "totals.pricingAndTotals": "定价与总计",
@@ -202,7 +202,7 @@ window.BASALT_LOCALES.zh = {
   "static.main.openLogsTitle": "打开日志（L）",
   "static.main.pricingAndTotals": "定价与总计",
   "static.main.supportBasalt": "支持 Basalt",
-  "static.monitor.basaltRequests": "Wavefire 请求",
+  "static.monitor.wavefireRequests": "Wavefire 请求",
   "static.monitor.requests": "请求",
   "static.monitor.clearAll": "全部清除",
   "topbar.chat": "聊天",

@@ -1,4 +1,4 @@
-// src/models/qwen4exp/prefill/moe_fused.cu - see include/basalt/models/qwen4exp/prefill/moe_fused.hpp (the Q2_0 prompt experts on
+// src/models/qwen4exp/prefill/moe_fused.cu - see include/wavefire/models/qwen4exp/prefill/moe_fused.hpp (the Q2_0 prompt experts on
 // the engine's own int8 tensor-core kernels, with the grouping on the GPU).
 //
 // The arithmetic.  A Q2_0 block is 64 weights w = d_w * (q - 1), q in 0..3, four codes per byte, weight j of a block
@@ -17,26 +17,23 @@
 // bytes - (word >> 2t) & 0x03030303 holds weights t, t+4, t+8, t+12 of a 16-weight word.  So the kernels use that order
 // for the k of a half-block: mma k index 16h + 4t + j stands for weight (and activation) 16h + t + 4j.  The
 // activations are stored in it (perm32), and a lane's two B registers (h = 0 and 1) are adjacent: one 8-byte load.
-#include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/gpu/hip_mma.cuh"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::prefill::fused {
+namespace wavefire::prefill::fused {
 namespace {
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fused experts: %s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "prefill fused experts: %s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -170,7 +167,6 @@ __global__ void place_kernel(const int32_t* __restrict__ ids, int64_t n, int k, 
 }
 
 // ---- the expert products
-#if defined(__HIPCC__)
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
     *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
 }
@@ -181,26 +177,8 @@ __device__ __forceinline__ void cp_commit() {}
 template <int N> __device__ __forceinline__ void cp_wait() {}
 __device__ __forceinline__ void mma_s8(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     d[0] = d[1] = d[2] = d[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
+    wavefire::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-__device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src));
-}
-__device__ __forceinline__ void cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
-                 "l"(src));
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
-// d = A (16 x 32 s8, row) * B (32 x 8 s8, col), int32, from zero
-__device__ __forceinline__ void mma_s8(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
-}
-#endif
 
 // One work item = (tile of up to 64 routed rows of expert e, a block of 256 weight rows); a persistent grid walks
 // the batch's items (their count is on the device).  GU: gate/up rows of 128 features against the rows' tokens'
@@ -212,7 +190,6 @@ template <bool GU>
 __global__ void __launch_bounds__(THREADS, 1)
 expert_kernel(const Batch b, const Tables tb, const uint8_t* __restrict__ act, const int32_t* __restrict__ src,
               uint8_t* __restrict__ out, float* __restrict__ dm) {
-#if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(__HIPCC__)
     constexpr int NKB = GU ? 40 : 10;                 // 64-weight blocks along K
     constexpr int NFB = GU ? 5 : 10;                  // weight-row blocks per tile
     constexpr int CODE_LD = GU ? 640 : 160;           // code bytes per weight row
@@ -362,7 +339,6 @@ expert_kernel(const Batch b, const Tables tb, const uint8_t* __restrict__ act, c
                 }
         }
     }
-#endif
 }
 
 unsigned blocks(int64_t n, int per) { return (unsigned) ((n + per - 1) / per); }
@@ -428,7 +404,7 @@ void quantize_act(const float* x, int64_t rows, int64_t cols, void* xa, void* st
 void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, int32_t* slot, int32_t* src,
            void* stream) {
     if (n_expert < 1 || n_expert > 1024) {
-        basalt::log::error("basalt", "prefill fused experts: %d experts (the grouping takes 1 to 1024)", n_expert);
+        wavefire::log::error("wavefire", "prefill fused experts: %d experts (the grouping takes 1 to 1024)", n_expert);
         std::exit(1);
     }
     const cudaStream_t s = (cudaStream_t) stream;
@@ -459,4 +435,4 @@ void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const
     ck(cudaGetLastError(), "experts");
 }
 
-}  // namespace basalt::prefill::fused
+}  // namespace wavefire::prefill::fused

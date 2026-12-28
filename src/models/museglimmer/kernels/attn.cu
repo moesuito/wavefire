@@ -1,15 +1,15 @@
 // src/models/museglimmer/kernels/attn.cu - the attention's preparation, the rotary tables and the decode attention's merge
-// with the output gate (basalt/models/museglimmer/kernels.hpp; the chunks in attn_rows.cu).
+// with the output gate (wavefire/models/museglimmer/kernels.hpp; the chunks in attn_rows.cu).
 //
 // A warp holds one head row of 128: lane L the dims [4L, 4L + 4), so dim i and its rotary partner i + 64 sit in lanes L and
 // L + 16. A rotation's cos and sin come from the rotary tables (RopeTab).
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include "attn_split.cuh"
 #include "kv_fp4.cuh"
 #include "stq_pair_common.cuh"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -19,10 +19,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 constexpr int D = kHeadDim / 32;   // dims a lane holds
 
@@ -86,11 +86,7 @@ __device__ __forceinline__ void warm_keys(const Prep& p, int rows) {
         const int64_t cell = key % c.cap;
         const int64_t off = (int64_t) j * 128 < len ? (int64_t) j * 128 : len - 1;
         const uint8_t* a = static_cast<const uint8_t*>(kind ? c.v : c.k) + cell * (kind ? vs : ks) + off;
-#if !defined(__HIPCC__)
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a));
-#else
         (void) a;
-#endif
     }
 }
 
@@ -309,10 +305,9 @@ void attn_decode(const Attn& a, int rows, void* stream) {
     if (rows <= 0) return;
     check_shape(a.sh);
     cudaStream_t st = (cudaStream_t) stream;
-    if (attn_g11(a, rows, st)) return;
     attn_chunks(a, rows, st);
     bk::launch_pdl(attn_merge_kernel, dim3((unsigned) (rows * a.sh.n_head)), dim3(kHeadDim), 0, st, a, rows);
     check("attn_merge");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

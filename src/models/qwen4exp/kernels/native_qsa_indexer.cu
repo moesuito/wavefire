@@ -18,13 +18,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/models/qwen4exp/kernels/mrope.hpp"
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "wavefire/models/qwen4exp/kernels/mrope.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -32,9 +29,9 @@
 #include <stdexcept>
 #include <string>
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -89,4 +86,4 @@ void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, in
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

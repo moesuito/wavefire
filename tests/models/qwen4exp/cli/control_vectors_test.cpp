@@ -2,9 +2,9 @@
 // vector reaches the upload scaled, and one whose tensor runs past the end of the file is refused.
 #include "models/qwen4exp/cli/control_vectors.hpp"
 
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
-#include "basalt/models/qwen4exp/options.hpp"
+#include "wavefire/models/qwen4exp/decode/layout.hpp"
+#include "wavefire/models/qwen4exp/kernels/cvec.hpp"
+#include "wavefire/models/qwen4exp/options.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -56,7 +56,7 @@ void write_vector(const std::filesystem::path& path, uint64_t offset, size_t cut
 }  // namespace
 
 // The device half, replaced: keeps what the loader would upload.
-bool basalt::kernels::cvec_upload(const std::vector<float>& dir, const std::vector<float>&, int, int, int, int64_t,
+bool wavefire::kernels::cvec_upload(const std::vector<float>& dir, const std::vector<float>&, int, int, int, int64_t,
                                   int64_t, std::string&) {
     g_uploaded = dir;
     return true;
@@ -64,17 +64,17 @@ bool basalt::kernels::cvec_upload(const std::vector<float>& dir, const std::vect
 
 int main() {
     std::printf("control_vectors_test\n");
-    const auto path = std::filesystem::temp_directory_path() / "basalt_control_vectors_test.gguf";
-    basalt::core::ModelGeometry g;
+    const auto path = std::filesystem::temp_directory_path() / "wavefire_control_vectors_test.gguf";
+    wavefire::core::ModelGeometry g;
     g.n_layers = 2;
     g.n_embd = kEmbd;
-    basalt::models::qwen4exp::Options o;
+    wavefire::models::qwen4exp::Options o;
     o.cvec_files = {{path.string(), 0.5f}};
     const auto load = [&](uint64_t offset, size_t cut, std::string& err) {
         write_vector(path, offset, cut);
         std::string summary;
         err.clear();
-        return basalt::models::qwen4exp::cli::load_control_vectors(o, g, summary, err);
+        return wavefire::models::qwen4exp::cli::load_control_vectors(o, g, summary, err);
     };
     std::string err;
     check(load(0, 0, err) && g_uploaded.size() == (size_t) (2 * kEmbd) && g_uploaded[0] == 0.0f &&

@@ -9,8 +9,8 @@
 // on nothing beside it.  Scores take queries in two fp16 terms; sums and the online softmax are fp32, base 2.
 #include "attn_split.cuh"
 #include "kv_fp4.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -22,11 +22,11 @@
 #include <string>
 #include <type_traits>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 
 constexpr int HD = kHeadDim, KS = HD / 16;
 constexpr int kKLd = HD + 8;       // halves a key's row takes: the padding keeps a product's lanes off one bank
@@ -56,7 +56,6 @@ __device__ __forceinline__ int value_at(int d, int g) {
 // grid (chunks, rows / per * key/value heads)
 template <int RG, int TILES, int KF, bool kTree>
 __global__ void __launch_bounds__(RG * 32, 2) attn_rows_kernel(const RowsArgs a) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v8f = float __attribute__((ext_vector_type(8)));
     using v8h = _Float16 __attribute__((ext_vector_type(8)));
     constexpr int kT = RG * 32, KEYS = 16 * TILES, PART = KEYS * 16 / kT;   // PART: a thread's pieces
@@ -297,16 +296,6 @@ __global__ void __launch_bounds__(RG * 32, 2) attn_rows_kernel(const RowsArgs a)
         *reinterpret_cast<float4*>(out + d * 16) = make_float4(o[d][0], o[d][1], o[d][2], o[d][3]);
         *reinterpret_cast<float4*>(out + d * 16 + 4) = make_float4(o[d][4], o[d][5], o[d][6], o[d][7]);
     }
-#endif
-}
-
-bool rdna4() {   // the kernel is empty on any other card
-    static const bool yes = [] {
-        hipDeviceProp_t p{};
-        int dev = 0;
-        return hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&p, dev) == hipSuccess && std::strncmp(p.gcnArchName, "gfx12", 5) == 0;
-    }();
-    return yes;
 }
 
 template <int RG, int TILES, bool kTree>
@@ -329,7 +318,6 @@ void attn_chunks(const Attn& d, int rows, cudaStream_t st) {
     const int G = d.sh.n_kv > 0 ? d.sh.n_head / d.sh.n_kv : 0;
     if (d.sh.hd != HD || G < 1 || d.sh.n_head % d.sh.n_kv || G > kMaxGroup || rows > 32)
         throw std::invalid_argument("museglimmer attn_rows: unsupported shape");
-    if (!rdna4()) throw std::runtime_error("museglimmer attn_rows: needs an RDNA 4 card");
     RowsArgs a;
     a.q = d.q, a.pos = d.pos, a.sh = d.sh, a.kv = d.kv, a.out = d.scratch, a.tree = d.tree, a.rows = rows;
     const int64_t keys = d.sh.window > 0 && d.max_keys > d.sh.window ? d.sh.window : d.max_keys;
@@ -353,4 +341,4 @@ void attn_chunks(const Attn& d, int rows, cudaStream_t st) {
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("museglimmer attn_rows: ") + cudaGetErrorString(e));
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -17,5 +17,5 @@ shape with `"models"`, which is what the server reads ([configuration](../../doc
 is only read: it prints the new one, or writes it to a new file with `-o`.
 
 ```sh
-python3 tools/migrations/config_v1_to_v2.py basalt_config.json -o basalt_config.v2.json
+python3 tools/migrations/config_v1_to_v2.py wavefire_config.json -o wavefire_config.v2.json
 ```

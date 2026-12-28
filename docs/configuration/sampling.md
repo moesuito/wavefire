@@ -13,7 +13,7 @@ reports what is in effect. An out-of-range value is a 400 that names the field.
 | `repetition_penalty` | > 0 | Multiplicative penalty on tokens in the window. `1` is off. |
 | `presence_penalty`, `frequency_penalty` | number | Flat, and count-based, penalties. `0` is off. |
 | `penalty_last_n` | 0..4096 | Window for the penalties (default 64). |
-| `seed` | integer | Fixes the draw for a reproducible sampled reply on Qwen3.8-27B; on Flash-Next the same seeded request repeats run to run for the same session history (the same requests in the same order, one at a time; see [adaptive tier](adaptive.md)). Without one, a request with `top_k` 1 to 64 on a model with a block drafter (Qwen3.8-27B) draws its drafts and keeps them by speculative sampling ([precision](../precision/qwen38-27b.md#sampling-with-drafts)): the same distribution, more drafts kept, but the text then depends on the windows the draft policy picks. |
+| `seed` | integer | Fixes the draw. On Qwen4-35B-A3B the same seeded request repeats run to run for the same session history (the same requests in the same order, one at a time; see [adaptive tier](adaptive.md)). Without one, a request with `top_k` 1 to 64 on a model with a block drafter draws its drafts and keeps them by speculative sampling: the same distribution, more drafts kept, but the text then depends on the windows the draft policy picks. |
 | `relaxed_drafting` | [0, 1] or `false` | This request's relaxed-drafting threshold. `false` or `0` forces exact sampling. |
 | `tfs` | [0, 1] | Tail-free sampling (koboldcpp's `sample_tail_free`): cut the list where its normalized second-derivative mass passes `tfs`. `0` or `1` is off. Needs `top_k` 1..64. |
 | `typical` | [0, 1] | Locally typical sampling: keep the smallest set of tokens whose shifted score holds `typical` of the mass. `0` or `1` is off. Needs `top_k` 1..64. |
@@ -31,7 +31,7 @@ Also read: `max_tokens` / `max_completion_tokens` (`0` or `-1` = the rest of the
 llama.cpp clients also work: `POST /tokenize` (`content`, `parse_special`) and `/detokenize` (`tokens`) use the model's tokenizer, `/props` reports `chat_template_caps` for the model (tool calls, parallel calls, reasoning effort,
 system role, preserve reasoning), `chat_template_kwargs.preserve_reasoning` keeps earlier turns' thinking in the prompt, and
 `reasoning_budget` is read on the chat endpoint: `0` is thinking off, `-1` is no cap at the highest effort, and N > 0 is an N-token
-budget at the level it names (up to 2048 low, up to 8192 medium, else high; DeepSeek renders medium as high, 75 of 100; Hy4-flash renders low and medium as high). When fields disagree, off from any of them wins, then
+budget at the level it names (up to 2048 low, up to 8192 medium, else high). When fields disagree, off from any of them wins, then
 `chat_template_kwargs.reasoning_effort`, then `reasoning_effort`, then the level a `reasoning_budget` implies, and last the entry's
 `reasoning-effort` (unset: the template's default). For the token
 cap, `reasoning_budget_tokens` wins over `thinking_budget_tokens`, then `reasoning_budget`, then `thinking.budget_tokens`.
@@ -55,13 +55,13 @@ them, and decode speed stays within a few percent.
 - **Chat Completions:** `logprobs: true` and `top_logprobs` (0 to 20). `choices[0].logprobs.content` has one entry per answer
   token, `{token, logprob, bytes, top_logprobs: [{token, logprob, bytes}]}`, likeliest first. Streaming: each chunk carries the
   entries of its tokens.
-- **Thinking and tool calls:** Basalt adds `logprobs.reasoning_content` (the thinking's tokens) and `logprobs.tool_calls`
+- **Thinking and tool calls:** Wavefire adds `logprobs.reasoning_content` (the thinking's tokens) and `logprobs.tool_calls`
   (`[{index, content}]`, each call's tokens as the model wrote them, markup included): the least likely token of a call is where
   the model guessed.
 - **Responses:** `include: ["message.output_text.logprobs"]` with `top_logprobs` fills `output_text.logprobs` and each
-  `response.output_text.delta`; Basalt adds `logprobs` to reasoning and call items (and to `response.reasoning_text.delta` and
+  `response.output_text.delta`; Wavefire adds `logprobs` to reasoning and call items (and to `response.reasoning_text.delta` and
   `response.function_call_arguments.delta`).
-- **Anthropic Messages** (a Basalt extension; the API has no such field): the same `logprobs` and `top_logprobs`. Each
+- **Anthropic Messages** (a Wavefire extension; the API has no such field): the same `logprobs` and `top_logprobs`. Each
   `content_block_delta` carries `logprobs`, the entries of its tokens; the message, or else `message_delta`, carries the
   `logprobs` object above.
 - **Uses:** with `response_format` set to a schema whose field is an `enum`, the `top_logprobs` at the value's first
@@ -107,10 +107,10 @@ curl -s localhost:8080/v1/answer_now -H 'Content-Type: application/json' -d '{"r
 
 The call takes the API key like every `/v1` route. A page on another origin reads `X-Request-Id` through `--cors-origin`.
 
-### Detecting Basalt
+### Detecting Wavefire
 
 `/props` (llama.cpp's route, unchanged for its clients) carries one extra key, `basalt`: `{"version": "...", "capabilities":
-["answer_now", "logprobs", "documents"]}`. A client that finds `basalt` there talks to Basalt; `"answer_now" in basalt.capabilities` says the
+["answer_now", "logprobs", "documents"]}`. A client that finds `basalt` there talks to Wavefire; `"answer_now" in basalt.capabilities` says the
 endpoint above is served, `"logprobs"` that logprobs come back on all three APIs with the thinking's and tool calls' tokens
 ([logprobs](#logprobs)), `"documents"` that messages may carry PDF and text documents ([documents](documents.md)), and `"video"` (only
 while video is on) that this model takes video parts (image input on, a model that reads video, FFmpeg found:

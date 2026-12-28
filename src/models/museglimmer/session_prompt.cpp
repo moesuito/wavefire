@@ -1,9 +1,9 @@
 // src/models/museglimmer/session_prompt.cpp - a Muse Glimmer session's prompt: the chunks of the canonical grid.
 #include "models/museglimmer/session_internal.hpp"
 
-#include "basalt/vision/video.hpp"
+#include "wavefire/vision/video.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 // A prompt read in pieces of the canonical grid (each ends at the next multiple of the chunk of the absolute position): a
 // piece that reaches past its chunk's first decode window of rows runs the prompt path, one within them decode windows,
@@ -81,7 +81,7 @@ model::Result Session::lend_encoder() {
                         cudaMemGetInfo(&free_b, &total_b);
                         if (free_b >= want + spare) return true;
                         std::string ue;
-                        if (!sh->prompt.unpark(ue)) basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());
+                        if (!sh->prompt.unpark(ue)) wavefire::log::error("wavefire museglimmer", "the prompt path's buffers: %s", ue.c_str());
                         e = "no device memory for the image encoder (" + std::to_string((unsigned long long) (want >> 20)) +
                             " MiB beside the card's " + std::to_string((unsigned long long) (spare >> 20)) + " MiB spare; " +
                             std::to_string((unsigned long long) (free_b >> 20)) + " MiB free with the prompt path's buffers lent)";
@@ -90,7 +90,7 @@ model::Result Session::lend_encoder() {
                     [sh] {
                         std::string e;
                         if (!sh->prompt.unpark(e)) {   // no prompt may run without them: the card is out of memory it just had
-                            basalt::log::error("basalt museglimmer",
+                            wavefire::log::error("wavefire museglimmer",
                                                "the prompt path's buffers lent to the image encoder cannot come back: %s", e.c_str());
                             std::abort();
                         }
@@ -114,16 +114,16 @@ model::Result Session::encode_video(const std::string& path, double fps, int max
     if (model::Result r = lend_encoder(); !r.ok()) return r;
     vision::ImageEncoder& enc = m_.encoder();
     const vision::Geometry& vg = enc.geometry();
-    basalt::vision::VideoOptions vo;
+    wavefire::vision::VideoOptions vo;
     const int most = std::min(max_frames, vg.video_max_frames);
     const double rate = vision::sample_rate(fps, vg);
     vo.fps = rate;
     vo.min_frames = 1;
     vo.max_frames = most;
     vo.max_held_pixels = 1ll << 30;   // the frames at their own size, 3 GiB of RGB at most
-    basalt::vision::Video v;
+    wavefire::vision::Video v;
     std::string err;
-    if (!basalt::vision::read_video(path, vo, v, err)) return {model::Status::Error, "museglimmer: " + err};
+    if (!wavefire::vision::read_video(path, vo, v, err)) return {model::Status::Error, "museglimmer: " + err};
     const int n = (int) v.indices.size();
     int per = 0;
     if (!enc.encode_frames(v.frames, n, v.canvas.w, v.canvas.h, group, per, err)) return {model::Status::Error, "museglimmer: " + err};
@@ -168,4 +168,4 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     return {};
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

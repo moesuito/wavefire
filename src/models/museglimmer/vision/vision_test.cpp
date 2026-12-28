@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace {
-using namespace basalt::models::museglimmer::vision;
+using namespace wavefire::models::museglimmer::vision;
 
 int fail = 0;
 

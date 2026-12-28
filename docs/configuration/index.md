@@ -6,17 +6,17 @@ Every setting: server options, engine flags, and the sampling fields. Effects on
 - [How settings are given](#how-settings-are-given) · [Automatic settings](#automatic-settings) · [Server](#server) · [Model and GPUs](#model-and-gpus)
 - [Context and KV](#context-and-kv-cache) · [Expert cache](#expert-cache-and-memory) · [Prompt](#prompt-processing) · [Drafting](#drafting)
 - [Slots](#slots) · [Conversation cache](#conversation-cache) · [Vision](#vision) · [Control vectors](#control-vectors)
-- Pages: [models and the router](models.md), [sampling](sampling.md), [adaptive tier](adaptive.md), [examples](examples.md), [diagnostics](diagnostics.md) (diagnostic and measurement flags, `basalt-bench`, `basalt-plan`, environment variables)
+- Pages: [models and the router](models.md), [sampling](sampling.md), [adaptive tier](adaptive.md), [examples](examples.md), [diagnostics](diagnostics.md) (diagnostic and measurement flags, `wavefire-bench`, `wavefire-plan`, environment variables)
 
 ## How settings are given
 
 ```sh
-bin/basalt serve --config basalt_config.json [options]
-bin/basalt serve MODEL.caldera [--python PY] [options]
+bin/wavefire serve --config wavefire_config.json [options]
+bin/wavefire serve MODEL.caldera [--python PY] [options]
 ```
 
 - **Server options** (the Python server): model, address, port, slots, vision, logging. `--name value` on the command line.
-- **Engine flags** (`bin/basalt --help`): context, KV, expert cache, prefill, speculation. Given like any flag; the server passes them
+- **Engine flags** (`bin/wavefire --help`): context, KV, expert cache, prefill, speculation. Given like any flag; the server passes them
   on in order and asks the engine which it accepts.
 
 A config file is one JSON object. Outside a quoted string, `//` starts a comment that runs to the end of the line.
@@ -32,7 +32,7 @@ A config file is one JSON object. Outside a quoted string, `//` starts a comment
 - **Flash-Next** in the rows below names the `qwen4exp` engine, which also runs Qwen4-35B-A3B: a row for Flash-Next applies to both unless it names a value for one.
 - Keys are flag names without dashes. Switches are `true`. A repeatable option (`allowed-host`, `cors-origin`, `image-url-host`,
   `image-dir`) takes a list. `model` paths are relative to the file.
-- A row that names its models (Flash-Next only, DeepSeek only, ...) stops the start in a model entry or on the command line of another model; in the top-level `engine` it is left out for that model, with a start line ([checks at start](models.md#checks-at-start)).
+- A row that names its models (Flash-Next only, ...) stops the start in a model entry or on the command line of another model; in the top-level `engine` it is left out for that model, with a start line ([checks at start](models.md#checks-at-start)).
 - Precedence: command line, then config file, then defaults; `--model` and `--alias` do not go with `--config` (its entries name the models).
   A wrong block or an unknown name stops the start. `api-key` cannot be in a file.
 - The defaults are the fastest settings that need no knowledge of the machine. The keys that change output or memory (8,192 context,
@@ -48,7 +48,7 @@ always wins. It prints one `[server] auto` line, where `ram-experts` is the `res
 | `peer-exclusive` | Flash-Next only. On only with a peer card, when the full expert set does not fit in free RAM but the set without the peer's share does |
 | `resident` | Flash-Next only. Free RAM above the safety floor, capped at the experts the GPUs do not hold |
 | `pool-affinity` | `auto` |
-| `pool-workers` | physical cores minus the host thread; on hybrid CPUs, P-cores minus one plus the E-cores, and the first decode windows measure that count against the one with half the E-cores and keep the faster of the two (one info line names it; Inkling 2 Mini runs the half-E-core count unmeasured) |
+| `pool-workers` | physical cores minus the host thread; on hybrid CPUs, P-cores minus one plus the E-cores, and the first decode windows measure that count against the one with half the E-cores and keep the faster of the two (one info line names it) |
 
 On a hybrid CPU with neither `pool-workers` nor `pool-affinity` given, the pool times two counts on the first decode
 windows: P-cores minus one plus half the E-cores, and P-cores minus one plus every E-core. It keeps the faster of the
@@ -56,7 +56,7 @@ two; a result within 2% keeps the smaller count. A given `pool-workers` skips th
 measurement compares only those two counts and does not try a count between them. On some hybrid CPUs a count between
 the two is faster than both, so the automatic pick need not land on the fastest count for a given CPU, model and
 quantization;
-there it can pay to try a few values of `--pool-workers` with `basalt-bench`.
+there it can pay to try a few values of `--pool-workers` with `wavefire-bench`.
 
 ## Server
 
@@ -115,9 +115,9 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `gpu` | entry, `basalt`, `basalt-bench` | `"0"`, `"0,1"`, `"all"` | GPU 0 alone | Cards, numbered as `nvidia-smi`. The first is the main card; `all` is every visible card in order. Unset with more cards visible: one warning at start. [GPUs](gpus.md) |
-| `gpu-mode` | entry, `basalt`, `basalt-bench` | `"peer"`, `"split"`, `"pool"` (server only); `"tensor"` parses but every model refuses it | none | What the cards do together. Required when `gpu` names two or more cards, an error with one. [GPUs](gpus.md#modes) |
-| `gpu-share` | entry, `basalt`, `basalt-bench` | `"3,1"` | by the mode | Relative shares, one positive number per card in the order of `gpu`. [GPUs](gpus.md#shares) |
+| `gpu` | entry, `wavefire`, `wavefire-bench` | `"0"`, `"0,1"`, `"all"` | GPU 0 alone | Cards, numbered as the driver numbers them. The first is the main card; `all` is every visible card in order. Unset with more cards visible: one warning at start. [GPUs](gpus.md) |
+| `gpu-mode` | entry, `wavefire`, `wavefire-bench` | `"peer"`, `"split"`, `"pool"` (server only); `"tensor"` parses but every model refuses it | none | What the cards do together. Required when `gpu` names two or more cards, an error with one. [GPUs](gpus.md#modes) |
+| `gpu-share` | entry, `wavefire`, `wavefire-bench` | `"3,1"` | by the mode | Relative shares, one positive number per card in the order of `gpu`. [GPUs](gpus.md#shares) |
 | `peer-reserve-mib` | engine | MiB | 600 | VRAM the second card keeps free after its experts and prompt buffers. Raise it when the start says the peer's buffers do not fit. [GPUs](gpus.md#two-16-gb-cards) |
 
 ## Context and KV cache
@@ -125,18 +125,18 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `max-context` | engine | tokens | 8192 | Longest context. Every slot reaches it. The KV cache grows with it. |
-| `kv` | engine | Flash-Next and Qwen4-35B-A3B: `fp16`, `int8`, `nvfp4`, `q4_0`, `k8v4`, `k8v5` (experimental); DeepSeek: `fp8`, `fp16`; Qwen3.8-27B: `fp16`, `int8`, `nvfp4`, `k8v5` (experimental); Qwen3.6-35B-A3B: `fp16`, `int8`, `nvfp4`, `k8v5` (experimental); Hy4-flash: `fp16`, `fp8`; Inkling 2 Mini: `fp16`, `fp8`, `int8`, `nvfp4`; ERNIE-5.5-Flash: `fp8`, `fp16` | Flash-Next `fp16`, Qwen4-35B-A3B `fp16`, DeepSeek `fp8`, Qwen3.8-27B `fp16`, Hy4-flash `fp16`, Inkling 2 Mini `fp16`, ERNIE-5.5-Flash `fp8` | KV storage. Qwen3.8-27B: `int8` takes about half of `fp16`'s memory per position, `nvfp4` about a quarter, on one card and not with `kv-resident` ([guide](../models/qwen38-27b.md#memory)). Flash-Next and Qwen4-35B-A3B: `int8` halves VRAM (recommended for Qwen4-35B-A3B; `fp16`, `int8` and `nvfp4` are the measured values, [guide](../models/qwen4-35b-a3b.md#memory-and-cards)); `nvfp4` is 4-bit after rotation (E2M1 codes with an E4M3 scale per 16 values), about half of `int8`'s memory, and shares windows resident or streamed; `q4_0` is 4-bit after rotation; `k8v4` keeps K int8 and V 4-bit (816 bytes per cell against `int8`'s 1,056); `k8v5` rotates both sides and packs K as Q8_0 and V as Q5_1 (Flash-Next 928 bytes per cell, 45.3% of fp16; Qwen3.8-27B 29 KiB per position against `int8`'s 33; Qwen3.6-35B-A3B 9.1 KiB against 10.3); `k8v4` does not run with `kv-resident`, and `k8v5` keeps every cell on one card. DeepSeek: `fp8` rounds as the model's reference (FP8 window rows, FP4 compressed rows and index keys, 920 bytes per position); `fp16` keeps the unrounded values (3,200 bytes per position). Inkling 2 Mini: `fp8` halves the full-attention caches (E4M3, unit scale), `int8` stores signed 8-bit codes with an fp16 scale per 64 channels (18 KiB per position), and `nvfp4` stores E2M1 codes with an E4M3 scale per 16 channels on the 8 full-attention visits (10 KiB per position; fixed sliding-window rings stay FP8; [guide](../models/inkling2.md#memory)). ERNIE-5.5-Flash: `fp8` stores compressed HCA rows (128:1), FP8 MLA-DSA latent rows and MXFP4 indexer keys (~4.5 KB per position vs. ~8.7 KB in `fp16`; [guide](../models/ernie55.md#memory)). A model refuses the other's values. |
-| `kv-resident` | engine | cells (Flash-Next and Qwen4-35B-A3B: min 20,480) or `0` | 0 | Qwen3.8-Flash-Next, Qwen4-35B-A3B and Qwen3.8-27B. Keep N cells of KV in VRAM and the rest in pinned RAM. Flash-Next and Qwen4-35B-A3B: each slot streams its own K/V this way; `int8`, `k8v5`, `q4_0` and `nvfp4` slots share batch windows, and the output is bitwise the resident cache's. Qwen3.8-27B: each attention layer keeps its first N positions on the card and every decoded token reads the rest over the bus, so decode slows with each one ([guide](../models/qwen38-27b.md#memory)); output is unchanged. |
-| `rope-scaling` | engine | `none`, `linear`, `yarn` | model's, else `none` | Flash-Next and Qwen3.8-27B. Extend past the trained length (Qwen3.8-27B: `--max-context` up to 262,144 x `rope-scale`). Fixed for the run, and it changes every position's rotation, short prompts too ([precision](../precision/qwen38-27b.md#context-past-262144)). |
-| `rope-scale` | engine | number | model's, else 1 | Flash-Next and Qwen3.8-27B. Factor for `linear` and `yarn`. |
-| `rope-freq-base`, `rope-freq-scale` | engine | number | 0 (model's own) | Flash-Next and Qwen3.8-27B. Raw RoPE values. Leave at 0 unless you know them. |
-| `yarn-orig-ctx`, `yarn-ext-factor`, `yarn-attn-factor`, `yarn-beta-fast`, `yarn-beta-slow` | engine | number | 0 (the model's 262144), auto, 1, 32, 1 | Flash-Next and Qwen3.8-27B. YaRN parameters, as in llama.cpp. |
+| `kv` | engine | Qwen4-35B-A3B: `fp16`, `int8`, `nvfp4`, `q4_0`, `k8v4`, `k8v5` (experimental); Muse Glimmer 1.5: `fp16`, `fp8`, `int8`, `nvfp4` | `fp16` | KV storage. Qwen4-35B-A3B: `int8` halves VRAM (`fp16`, `int8` and `nvfp4` are the measured values, [guide](../models/qwen4-35b-a3b.md#memory-and-cards)); `nvfp4` is 4-bit after rotation (E2M1 codes with an E4M3 scale per 16 values), about half of `int8`'s memory, and shares windows resident or streamed; `q4_0` is 4-bit after rotation; `k8v4` keeps K int8 and V 4-bit (816 bytes per cell against `int8`'s 1,056); `k8v5` rotates both sides and packs K as Q8_0 and V as Q5_1; `k8v4` does not run with `kv-resident`, and `k8v5` keeps every cell on one card. A model refuses the other's values. |
+| `kv-resident` | engine | cells (min 20,480) or `0` | 0 | Flash-Next only. Keep N cells of KV in VRAM and the rest in pinned RAM. Each slot streams its own K/V this way; `int8`, `k8v5`, `q4_0` and `nvfp4` slots share batch windows, and the output is bitwise the resident cache's. |
+| `rope-scaling` | engine | `none`, `linear`, `yarn` | model's, else `none` | Flash-Next only. Extend past the trained length. Fixed for the run, and it changes every position's rotation, short prompts too. |
+| `rope-scale` | engine | number | model's, else 1 | Flash-Next only. Factor for `linear` and `yarn`. |
+| `rope-freq-base`, `rope-freq-scale` | engine | number | 0 (model's own) | Flash-Next only. Raw RoPE values. Leave at 0 unless you know them. |
+| `yarn-orig-ctx`, `yarn-ext-factor`, `yarn-attn-factor`, `yarn-beta-fast`, `yarn-beta-slow` | engine | number | 0 (the model's 262144), auto, 1, 32, 1 | Flash-Next only. YaRN parameters, as in llama.cpp. |
 
 ## Expert cache and memory
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `vram-reserve-mib` | engine | MiB | unset: each model's own spare (700 on Flash-Next, which lowers it to 300 on a card with too few slots; 544 on Qwen4-35B-A3B (700 on Windows and WSL2, which page device memory), also lowered to 300 on a card with too few slots; 1 GiB on Gemma 4, Inkling-2-Mini and Muse Glimmer 1.5; 1536 on Hy4-flash with one card, 512 a card on a split; 512 MiB on Mistral 5 Nano) | VRAM kept free on the main card for graphs, scratch and the head. Flash-Next and Qwen4-35B-A3B count what they load after the expert cache (the windows' buffers and graphs, what the first requests allocate) beside it, so that much is free once the engine is ready and between requests, and only a request's scratch comes out of it. A value given means the same on every model and is kept, 0 included. The one exception is a floor the model needs (128 MiB on Linux, 256 on Windows and WSL2, which a driver pages below; GLM's late-loading room can set it higher): a smaller value is raised to it, and the start log's `VRAM reserve` line says so. Inkling-2-Mini sizes its spill and sessions against the asked reserve and refuses a load that cannot meet it. |
+| `vram-reserve-mib` | engine | MiB | unset: each model's own spare (700 on Flash-Next, which lowers it to 300 on a card with too few slots; 544 on Qwen4-35B-A3B (700 on Windows and WSL2, which page device memory), also lowered to 300 on a card with too few slots; 1 GiB on Muse Glimmer 1.5) | VRAM kept free on the main card for graphs, scratch and the head. Flash-Next and Qwen4-35B-A3B count what they load after the expert cache (the windows' buffers and graphs, what the first requests allocate) beside it, so that much is free once the engine is ready and between requests, and only a request's scratch comes out of it. A value given means the same on every model and is kept, 0 included. The one exception is a floor the model needs (128 MiB on Linux, 256 on Windows and WSL2, which a driver pages below): a smaller value is raised to it, and the start log's `VRAM reserve` line says so. |
 | `resident-experts` | engine | switch | on with a profile | Flash-Next only. Keep experts the GPU does not hold in page-locked RAM. Falls back to a file mapping when RAM is short. |
 | `resident-budget-gib` | engine | GiB | auto | At most N GiB of experts in RAM, hottest first. |
 | `mmap-experts` | engine | switch | off | Flash-Next only. Use a file mapping instead of the RAM copy. The first rounds after a restart run slower while pages fault in, so drop them from benchmarks. |
@@ -147,7 +147,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `resident-cpu-experts` | engine | switch | off (implied by `resident-experts`) | Flash-Next only. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
-| `ple-io` | engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
+| `ple-io` | engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B (it has an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
 | `ple-row-cache` | engine | rows | 1048576 (`0` = off) | Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each. |
 | `ple-inflight` | engine | integer, at least 1 | 256 | Qwen4-35B-A3B. Outstanding SSD reads of the n-gram table with `ple-io direct`. |
 | `expert-cache` | engine | `auto` or a count | `auto` | Expert blobs kept in VRAM. `auto` takes what fits after weights, session and reserve. A count is honoured exactly or the start is refused with a one-line message (what fits, the free VRAM, the reserve); it is never trimmed. |
@@ -164,7 +164,6 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `prefill` | engine | `auto`, `auto:N` (N = 8192, 16384 or 32768), or tokens | `auto` | Flash-Next only. Prompt chunk size. |
 | `prefill-cpu-share` | engine | 0 to 1 | 0.6 | Flash-Next only. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run. |
 | `short-read` | engine | tokens | 64 (`0` = off) | Flash-Next only. A fresh part of at most N tokens is read through decode windows. |
-| `no-prompt-skip` | engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 
 ## Drafting
 
@@ -172,11 +171,9 @@ Unless `relaxed-drafting` is on, output is exactly plain decoding's.
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `spec` | engine | integer | 8 (MTP), 6 (DeepSeek DSpark / Hy4 DFly2), 16 (Qwen3.8-27B), 8 (Inkling 2 Mini / ERNIE-5.5 DSpark), else 0 | Verify windows of at most N tokens (Qwen3.8-27B: up to 16). `0` or `1` turns it off. |
+| `spec` | engine | integer | 8 on Qwen4-35B-A3B, the drafter's block (16) on Muse Glimmer 1.5, 0 without a drafter | Verify windows of at most N tokens. `0` or `1` turns it off. |
 | `drafter` | engine | `dflash2`, `mtp` | `dflash2` on one card, `mtp` with several | A pack with both an MTP and a DFlash 2 block drafter (Qwen4-35B-A3B): which one drafts. `dflash2` does not run with a layer split. |
-| `draft-vocab` | engine | file or `none` | the shipped `data/draft-vocab/inkling2-dflash2.txt` | Inkling 2 Mini only. The token list the DFlash 2 drafter scores; `none` scores the whole vocabulary. |
-| `draft-experts` | engine | 32, 64, 96, 128, or 0 | 32 | DeepSeek only. Experts each drafter stage keeps (`0` = all 128). |
-| `suffix-draft` | engine | tokens | 3 (`0` = the drafter only) | Flash-Next and Qwen3.8-27B. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens. |
+| `suffix-draft` | engine | tokens | 3 (`0` = the drafter only) | Flash-Next only. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens. |
 | `mtp-max-t` | engine | integer | 0 (= `spec`) | Flash-Next only. Caps the MTP's own windows. |
 | `mtp-window` | engine | cells | 32768 (`0` = all) | Qwen3.8-Flash-Next and Qwen4-35B-A3B. The MTP drafter attends to the last N cells. |
 | `relaxed-drafting` | engine (`[P]`) | `true` or 0 to 1 | off | Flash-Next only. **Changes output.** Under sampling, keeps a draft the model gives probability P or more. Greedy, `logit_bias`, JSON and tool calls stay exact. [precision](../precision/qwen38-flash-next.md#relaxed-drafting) |
@@ -187,8 +184,8 @@ Unless `relaxed-drafting` is on, output is exactly plain decoding's.
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `max-running` | entry | 1..64 | 1 | The most requests that run at once, vLLM's `max_num_seqs` (running.md). 1 given is the same as leaving it out, on every model. The batch windows and the slots' shared buffers are sized for it at start, so more slots reserve more memory. Slots come from the model's KV pool, made beside one conversation of the whole `max-context`, on one card or several: a card that cannot hold them all beside it gets fewer (the start log says how many), never a smaller context. GLM and ERNIE run one slot and refuse it. |
-| `kv-pool` | entry | switch | on | A model with a KV pool backs every slot's cells from one pool as its conversation grows; off (`--no-kv-pool`): each of `max-running` slots holds its own KV for the whole `max-context`, fixed at start (the engine's `--kv-pool off`). Off takes `max-running` 2 or more (one slot's pool already grows with its conversation); DeepSeek refuses it. |
+| `max-running` | entry | 1..64 | 1 | The most requests that run at once, vLLM's `max_num_seqs` (running.md). 1 given is the same as leaving it out, on every model. The batch windows and the slots' shared buffers are sized for it at start, so more slots reserve more memory. Slots come from the model's KV pool, made beside one conversation of the whole `max-context`, on one card or several: a card that cannot hold them all beside it gets fewer (the start log says how many), never a smaller context. |
+| `kv-pool` | entry | switch | on | A model with a KV pool backs every slot's cells from one pool as its conversation grows; off (`--no-kv-pool`): each of `max-running` slots holds its own KV for the whole `max-context`, fixed at start (the engine's `--kv-pool off`). Off takes `max-running` 2 or more (one slot's pool already grows with its conversation). |
 
 ## Stalled requests
 
@@ -224,7 +221,7 @@ Each idle batch slot keeps its own conversation in RAM outside the `conversation
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `vision` | entry | `off`, `dynamic`, `cpu`, GPU number | `off` | Image input. A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision) |
-| `vision-exe` | entry | path | none | The sidecar encoder executable of a GPU-number or `cpu` `vision`. Default: `basalt-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary. |
+| `vision-exe` | entry | path | none | The sidecar encoder executable of a GPU-number or `cpu` `vision`. Default: `wavefire-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary. |
 | `image-url-host` | server | `HOST` or `HOST:PORT`, repeatable | none | Allow `http(s)` image URLs on this host from other machines. [image sources](image-sources.md) |
 | `image-dir` | server | directory, repeatable | none | Allow image files under this directory from other machines. [image sources](image-sources.md) |
 | `image-remote-only` | server | switch | off | Treat this machine's requests as remote too. [image sources](image-sources.md) |

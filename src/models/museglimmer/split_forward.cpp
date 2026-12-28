@@ -2,13 +2,13 @@
 // hand-off, a window's graphs (one a card), a prompt chunk's or a picture's rows card by card.
 #include "models/museglimmer/session_internal.hpp"
 
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/prefill/fp4_dense.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/prefill/fp4_dense.hpp"
 
 #include <atomic>
 #include <cstring>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 SplitShared::~SplitShared() {
     sync();
@@ -245,7 +245,7 @@ void Session::split_prompt(const int32_t* tokens, const float* pic, int n, int64
         if (m_.layer(m_.cut().begin(c)).stq_qgkv.blob) {
             cudaMemcpyPeerAsync(p.xn_rows(), cd.dev, prev->xn_rows(), before.dev, (size_t) n * E * 4, cd.stream);
         } else {
-            cudaMemcpyPeerAsync(p.a4_rows(), cd.dev, prev->a4_rows(), before.dev, basalt::prefill::fp4_dense::act_bytes(n, E), cd.stream);
+            cudaMemcpyPeerAsync(p.a4_rows(), cd.dev, prev->a4_rows(), before.dev, wavefire::prefill::fp4_dense::act_bytes(n, E), cd.stream);
             cudaMemcpyPeerAsync(p.gs_rows(), cd.dev, prev->gs_rows(), before.dev, (size_t) n * 4, cd.stream);
         }
         p.forward(m_.cut().begin(c), m_.cut().end(c), n, pos0, pos, caches_, cd.stream, false);
@@ -260,4 +260,4 @@ void Session::split_prompt(const int32_t* tokens, const float* pic, int n, int64
     cudaStreamWaitEvent(stream_, last.done, 0);
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

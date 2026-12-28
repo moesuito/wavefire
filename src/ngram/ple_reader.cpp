@@ -1,10 +1,10 @@
-// src/ngram/ple_reader.cpp - see include/basalt/ngram/ple_reader.hpp.
-#include "basalt/ngram/ple_reader.hpp"
+// src/ngram/ple_reader.cpp - see include/wavefire/ngram/ple_reader.hpp.
+#include "wavefire/ngram/ple_reader.hpp"
 
-#include "basalt/core/spin_wait.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/core/spin_wait.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,7 +19,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace basalt::ngram {
+namespace wavefire::ngram {
 
 using platform::Completion;
 using platform::DirectFile;
@@ -805,4 +805,4 @@ void PleReader::reset_stats() {
 uint64_t PleReader::cache_capacity() const { return impl_->cache.sets * WAYS; }
 uint64_t PleReader::cache_size() const { return impl_->cache.used; }
 
-}  // namespace basalt::ngram
+}  // namespace wavefire::ngram

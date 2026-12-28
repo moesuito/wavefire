@@ -1,15 +1,12 @@
 // src/core/ram_load.cpp - the RAM tier's memory: allocation, pinning and registration.
-#include "basalt/core/ram_load.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/vmm.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/core/ram_load.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/vmm.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,59 +16,15 @@
 #include <thread>
 #include <utility>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 namespace {
 
-#if defined(BASALT_BACKEND_HIP)
 [[maybe_unused]] bool device_ctx_active(int ordinal) {
     unsigned int flags = 0;
     int active = 0;
     return hipDevicePrimaryCtxGetState(ordinal, &flags, &active) == hipSuccess && active != 0;
 }
-#else
-struct PrimaryCtxFns {
-    CUresult (CUDAAPI* device_get)(CUdevice*, int) = nullptr;
-    CUresult (CUDAAPI* primary_ctx_state)(CUdevice, unsigned int*, int*) = nullptr;
-    bool ok = false;
-};
-
-template <class F> bool driver_entry(const char* name, F& f) {
-    void* p = nullptr;
-    cudaDriverEntryPointQueryResult q{};
-#if CUDART_VERSION >= 12050
-    const cudaError_t e = cudaGetDriverEntryPointByVersion(name, &p, 12000, cudaEnableDefault, &q);
-#else
-    const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault, &q);
-#endif
-    if (e != cudaSuccess || q != cudaDriverEntryPointSuccess || p == nullptr) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    f = reinterpret_cast<F>(p);
-    return true;
-}
-
-[[maybe_unused]] const PrimaryCtxFns& primary_ctx_fns() {
-    static const PrimaryCtxFns f = [] {
-        PrimaryCtxFns x;
-        x.ok = driver_entry("cuDeviceGet", x.device_get) &&
-               driver_entry("cuDevicePrimaryCtxGetState", x.primary_ctx_state);
-        return x;
-    }();
-    return f;
-}
-
-[[maybe_unused]] bool device_ctx_active(int ordinal) {
-    const PrimaryCtxFns& f = primary_ctx_fns();
-    if (!f.ok) return false;
-    CUdevice cu = 0;
-    unsigned int flags = 0;
-    int active = 0;
-    return f.device_get(&cu, ordinal) == CUDA_SUCCESS &&
-           f.primary_ctx_state(cu, &flags, &active) == CUDA_SUCCESS && active != 0;
-}
-#endif
 
 bool query_host_pin_budget(uint64_t& limit, std::string& why, bool current_only) {
     if constexpr (!platform::kBoundHostRegistration) {
@@ -189,7 +142,7 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
         if (e == cudaSuccess) return true;
         p.refused = cudaGetErrorString(e);
         if (off != 0 || n != bytes)
-            basalt::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
+            wavefire::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
                 (unsigned long long) (off >> 20), (unsigned long long) (n >> 20), (int) e, p.refused.c_str());
         (void) cudaGetLastError();
         return false;
@@ -222,11 +175,9 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
             // so working-set locks do not compete for the same physical memory pool.
             p.lock_note = "none (kept pageable)";
         } else {
-#if defined(BASALT_BACKEND_HIP)
             if (current_device_integrated()) {
                 p.lock_note = "none (unified memory, kept pageable)";
             } else
-#endif
             {
                 p.lock_off = p.registered_bytes;
                 const auto lr = platform::lock_resident((uint8_t*) base + p.lock_off, lock_bytes - p.lock_off);
@@ -246,12 +197,10 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
     RamPin p;
     const unsigned flags = cudaHostRegisterPortable | (mapped ? cudaHostRegisterMapped : 0u);
     const auto lock_rest = [&](uint64_t from) {
-#if defined(BASALT_BACKEND_HIP)
         if (current_device_integrated()) {
             p.lock_note = "none (unified memory, kept pageable)";
             return;
         }
-#endif
         const platform::LockResult lr = platform::lock_resident((uint8_t*) base + from, lock_bytes - from);
         p.locked_bytes = lr.locked_bytes;
         p.lock_off = from;
@@ -473,4 +422,4 @@ std::vector<RamPin> pin_ram_spans(const std::vector<uint8_t*>& spans, const std:
     return pins;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

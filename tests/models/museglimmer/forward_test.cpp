@@ -1,13 +1,13 @@
 // tests/models/museglimmer/forward_test.cpp - the text model end to end on a pack: the greedy tokens of a short prompt
 // as Meta's weights in float pick them, and the same logits bits when the window is run again or the prompt is read in
-// two calls cut inside a chunk. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77
+// two calls cut inside a chunk. Needs a Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77
 // without either. Cases follow PierpaoloPernici's community port.
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "models/museglimmer/prompt.hpp"
 
-#include "basalt/core/model_file.hpp"
+#include "wavefire/core/model_file.hpp"
 
 #include <cuda_runtime.h>
 
@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-using namespace basalt;
-namespace mg = basalt::models::museglimmer;
+using namespace wavefire;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 
@@ -34,11 +34,11 @@ void check(bool ok, const std::string& what) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     // Counting the shared workspace queries the device's window GEMM occupancy.

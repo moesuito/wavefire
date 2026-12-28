@@ -1,7 +1,7 @@
 // src/models/museglimmer/vision/encoder.hpp - the Muse Glimmer image encoder on the model's card, as the session drives it.
 #pragma once
 
-#include "basalt/vision/encoder_region.hpp"
+#include "wavefire/vision/encoder_region.hpp"
 #include "models/museglimmer/vision/vision.hpp"
 
 #include <cstddef>
@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer::vision {
+namespace wavefire::models::museglimmer::vision {
 
 /// A pack tensor's type id, absolute file offset and bytes; false when the pack has none of that name.
 using TensorFind = std::function<bool(const std::string& name, int& type, uint64_t& offset, uint64_t& bytes)>;
@@ -33,7 +33,7 @@ public:
     bool stage(const Geometry& g, int fd, const TensorFind& find, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     const Geometry& geometry() const;
-    void set_lender(basalt::vision::RegionLender lender);
+    void set_lender(wavefire::vision::RegionLender lender);
     uint64_t weights_bytes() const;
     /// The device bytes of the region for a picture of `cells` cells (default the largest picture).
     uint64_t region_bytes(int cells = 0) const;
@@ -62,4 +62,4 @@ private:
 /// The device bytes of the region for a picture of `cells` cells (0: the largest picture), from the geometry alone.
 uint64_t region_bytes(const Geometry& g, int cells = 0);
 
-}  // namespace basalt::models::museglimmer::vision
+}  // namespace wavefire::models::museglimmer::vision

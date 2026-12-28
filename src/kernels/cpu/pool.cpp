@@ -1,23 +1,23 @@
 // src/kernels/cpu/pool.cpp - the CPU expert pool.  Read pool.hpp first; it explains the protocol.
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/core/window_clock.hpp"
-#include "basalt/kernels/cpu/cpu_quota.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/cpu/swiglu.hpp"
+#include "wavefire/kernels/cpu/pool.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/core/window_clock.hpp"
+#include "wavefire/kernels/cpu/cpu_quota.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/kernels/cpu/swiglu.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <chrono>
-#include "basalt/platform/compiler.hpp"
-#include "basalt/platform/cpu.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/platform/cpu.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels::cpu {
+namespace wavefire::kernels::cpu {
 
 struct ExpertPool::Exl3PoolBuf {
     Exl3Act g_act[MAXT];
@@ -56,19 +56,6 @@ int auto_pool_workers(int worker_cores, int p_cores, int e_cores, bool hybrid, d
 int auto_pool_low_workers(int worker_cores, int p_cores, int e_cores, bool hybrid, double cpu_quota) {
     const int low = auto_pool_workers(worker_cores, p_cores, e_cores / 2, hybrid, cpu_quota, PoolAffinity::Auto);
     return low < auto_pool_workers(worker_cores, p_cores, e_cores, hybrid, cpu_quota, PoolAffinity::Auto) ? low : 0;
-}
-
-PoolCount start_pool_workers(int given, bool affinity_given, PoolAffinity affinity) {
-    if (given > 0) return {given};
-    const CpuTopology topo = detect_cpu_topology(true);
-    const PoolAffinity pick = !affinity_given || affinity == PoolAffinity::Auto ? PoolAffinity::Auto
-                              : affinity == PoolAffinity::PCores               ? PoolAffinity::PCores
-                                                                               : PoolAffinity::All;
-    const int cores = (int) topo.worker_cores.size();
-    const double quota = cgroup_cpu_quota();
-    const int n = auto_pool_workers(cores, topo.p_cores, topo.e_cores, topo.is_hybrid, quota, pick);
-    if (affinity_given) return {n};
-    return {n, auto_pool_low_workers(cores, topo.p_cores, topo.e_cores, topo.is_hybrid, quota)};
 }
 
 namespace {
@@ -136,7 +123,7 @@ ExpertPool::ExpertPool(int n_workers, PoolAffinity affinity)
     for (int i = 0; i < n_; ++i) wstate_[(size_t) i].store(kParked);
     hstate_ms_.store(now_ms());
     g_diag_pool.store(this);
-    basalt::core::diag_pool_fn().store(&diag_active_pool);
+    wavefire::core::diag_pool_fn().store(&diag_active_pool);
     split_multi_.resize((size_t) kMaxSplitMulti);
     fused_.reset(new FusedExpert[(size_t) kMaxSplitMulti]);
     threads_.reserve((size_t) n_);
@@ -197,7 +184,7 @@ void ExpertPool::worker(int id) {
         uint32_t spins = 0;
         while (epoch_.load(std::memory_order_acquire) == seen) {
             if (stop_.load(std::memory_order_relaxed)) return;
-            basalt::platform::cpu_relax();
+            wavefire::platform::cpu_relax();
             if ((++spins & 63u) != 0) continue;
             const auto now = std::chrono::steady_clock::now();
             if (now - parked_at < spin_before_sleep_) {
@@ -255,7 +242,7 @@ int ExpertPool::claim(uint32_t epoch) {
 
 uint32_t ExpertPool::begin_batch(int n) {
     if (n < 0 || n > 0xffff) {
-        basalt::log::error("basalt", "expert pool batch of %d jobs is out of range", n);
+        wavefire::log::error("wavefire", "expert pool batch of %d jobs is out of range", n);
         std::abort();
     }
     // Every job of the previous batch has completed (`wait_done`), and a claim of it can no longer succeed, so
@@ -270,7 +257,7 @@ uint32_t ExpertPool::begin_batch(int n) {
 void ExpertPool::stalled() {
     // releases the GPU's wait on this layer's flag, then leaves: a fault report would hold the process and its device
     // memory while it is written
-    basalt::core::end_engine(basalt::core::kStallExit);
+    wavefire::core::end_engine(wavefire::core::kStallExit);
 }
 
 void ExpertPool::wait_parked(const char* what) {
@@ -278,9 +265,9 @@ void ExpertPool::wait_parked(const char* what) {
     hstate_ms_.store(now_ms(), std::memory_order_relaxed);
     StallClock clock;
     while (parked_.load(std::memory_order_acquire) != (uint32_t) n_) {
-        basalt::platform::cpu_relax();
+        wavefire::platform::cpu_relax();
         if (clock.expired(parked_.load(std::memory_order_relaxed))) {
-            basalt::log::error("basalt", "the CPU expert pool stalled %s (%u of %d workers parked) - stopping the engine "
+            wavefire::log::error("wavefire", "the CPU expert pool stalled %s (%u of %d workers parked) - stopping the engine "
                                  "so the server can start it again",
                          what, parked_.load(), n_);
             stalled();
@@ -295,9 +282,9 @@ void ExpertPool::wait_done(int n) {
     for (;;) {
         const uint32_t d = done_.load(std::memory_order_acquire);
         if (d >= (uint32_t) n) return;                                // `>=`: never a wait that an overshoot outlives
-        basalt::platform::cpu_relax();
+        wavefire::platform::cpu_relax();
         if (clock.expired(d)) {                                       // progress restarts the clock
-            basalt::log::error("basalt", "the CPU expert pool stalled: %u of %d jobs done, %u of %d workers parked - "
+            wavefire::log::error("wavefire", "the CPU expert pool stalled: %u of %d jobs done, %u of %d workers parked - "
                                  "stopping the engine so the server can start it again",
                          d, n, parked_.load(), n_);
             stalled();
@@ -308,9 +295,9 @@ void ExpertPool::wait_done(int n) {
 void ExpertPool::wait_ready(int e) {
     StallClock clock;
     while (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0) {
-        basalt::platform::cpu_relax();
+        wavefire::platform::cpu_relax();
         if (clock.expired(done_.load(std::memory_order_relaxed))) {
-            basalt::log::error("basalt", "the CPU expert pool stalled: the gate/up rows of expert %d of the batch did not finish "
+            wavefire::log::error("wavefire", "the CPU expert pool stalled: the gate/up rows of expert %d of the batch did not finish "
                                  "(%u of %d tasks done, %u of %d workers parked) - stopping the engine so the server can "
                                  "start it again",
                          e, done_.load(), njobs_, parked_.load(), n_);
@@ -345,8 +332,8 @@ bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups) {
     std::vector<int> wg((size_t) n_);
     for (int i = 0; i < n_; ++i) {
         wg[(size_t) i] = i % G;
-        if (!basalt::platform::pin_thread_to_cpus(threads_[(size_t) i], groups[(size_t) (i % G)])) {
-            basalt::log::warn("basalt", "expert pool: cannot pin worker %d to its L3 group", i);
+        if (!wavefire::platform::pin_thread_to_cpus(threads_[(size_t) i], groups[(size_t) (i % G)])) {
+            wavefire::log::warn("wavefire", "expert pool: cannot pin worker %d to its L3 group", i);
             return false;
         }
     }
@@ -357,7 +344,7 @@ bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups) {
 }
 
 int ExpertPool::group_here() const {
-    const int c = basalt::platform::current_cpu();
+    const int c = wavefire::platform::current_cpu();
     return c >= 0 && c < (int) cpu_group_.size() && cpu_group_[(size_t) c] >= 0 ? cpu_group_[(size_t) c] : 0;
 }
 
@@ -477,9 +464,9 @@ void ExpertPool::help_until_ready(int e, uint32_t epoch, const uint8_t* down, si
             loaded = true;
             continue;
         }
-        basalt::platform::cpu_relax();
+        wavefire::platform::cpu_relax();
         if (clock.expired(done_.load(std::memory_order_relaxed))) {
-            basalt::log::error("basalt", "the CPU expert pool stalled: the gate/up rows of expert %d of the grouped batch did "
+            wavefire::log::error("wavefire", "the CPU expert pool stalled: the gate/up rows of expert %d of the grouped batch did "
                                  "not finish (%u of %d tasks done) - stopping the engine so the server can start it again",
                          e, done_.load(), njobs_);
             stalled();
@@ -634,7 +621,7 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
                         helped = prep_one(help_e, false, ht) || prep_one(help_e, true, ht);
                     if (!helped) ++help_e;
                 }
-                if (!helped) basalt::platform::cpu_relax();
+                if (!helped) wavefire::platform::cpu_relax();
             }
         }
         if (stq_pair_supported(jf.gu_type))
@@ -739,7 +726,7 @@ void ExpertPool::tune_step(double ms, double bytes) {
     if (next == 0) {
         const double t_low = tune_ms_[0] / tune_bytes_[0], t_high = tune_ms_[1] / tune_bytes_[1];
         const int pick = tune_pick(tune_low_, n_, t_low, t_high);
-        basalt::log::info("basalt", "expert pool: %d active workers (measured %d: %.3f ms/GB, %d: %.3f ms/GB)", pick,
+        wavefire::log::info("wavefire", "expert pool: %d active workers (measured %d: %.3f ms/GB, %d: %.3f ms/GB)", pick,
                           tune_low_, t_low * 1e9, n_, t_high * 1e9);
         tune_low_ = 0;
         if (pick != k) set_active_locked(pick);
@@ -801,7 +788,7 @@ void ExpertPool::run_phase(int mode, int n_tasks) {
 int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int nb, double& gu_share) {
     for (int e = 0; e < nb; ++e)
         if (!jobs[e].blob) {
-            basalt::log::error("basalt", "expert pool: job %d of %d has no weights (its expert lies neither in RAM nor in the file)", e, nb);
+            wavefire::log::error("wavefire", "expert pool: job %d of %d has no weights (its expert lies neither in RAM nor in the file)", e, nb);
             std::abort();
         }
     mjobs_ = jobs;
@@ -962,4 +949,4 @@ void ExpertPool::run_split_multi_native_locked(const NativeFmt& f, ExpertJobMult
     mode_ = 0;
 }
 
-}  // namespace basalt::kernels::cpu
+}  // namespace wavefire::kernels::cpu

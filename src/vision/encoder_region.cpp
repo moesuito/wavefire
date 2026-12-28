@@ -1,9 +1,9 @@
-// src/vision/encoder_region.cpp - see basalt/vision/encoder_region.hpp.
-#include "basalt/vision/encoder_region.hpp"
+// src/vision/encoder_region.cpp - see wavefire/vision/encoder_region.hpp.
+#include "wavefire/vision/encoder_region.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
-namespace basalt::vision {
+namespace wavefire::vision {
 
 bool EncoderRegion::open(CudaEncoder& enc, int tokens, std::string& err) {
     drop();
@@ -42,4 +42,4 @@ void EncoderRegion::release() {
     lender_.give_back();
 }
 
-}  // namespace basalt::vision
+}  // namespace wavefire::vision

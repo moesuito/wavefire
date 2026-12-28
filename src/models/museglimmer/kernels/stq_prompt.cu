@@ -3,10 +3,10 @@
 //     Hybrid (FP16 Attention + MXFP8 MLP) and Fp16 (FP16->FP32 reference) are retained for parity tests.
 //   - Fused FP32 RMS norm + gate/up Hadamard-128 + FP16 block scaling (Fp16 path).
 //   - Row-invariant across M, chunk splits, and multi-GPU splits with zero persistent weight dequantization buffer.
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "stq_prompt_internal.cuh"
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -17,10 +17,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 using namespace stq_detail;
 
 void check_cuda(const char* what) {
@@ -559,21 +559,6 @@ void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y,
     check_cuda("stq_prompt_out_inplace");
 }
 
-void stq_prompt_swiglu(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16, float* y_f32,
-                       uint16_t* act_h, int M, const StqPromptScratch& sc, void* stream) {
-    if (M <= 0) return;
-    validate_prompt_mat(gate, M, sc);
-    validate_prompt_mat(up, M, sc);
-    if (gate.rows != up.rows || gate.K != up.K || gate.K > sc.max_e)
-        throw std::invalid_argument("stq_prompt_swiglu: gate/up shape or scratch mismatch");
-    const cudaStream_t st = static_cast<cudaStream_t>(stream);
-    if (stq_prompt_mode() != StqPromptMode::Fp16) {
-        stq_prompt_mxfp8_swiglu(gate, up, x, x_bf16, y_f32, act_h, M, sc, st);
-        return;
-    }
-    run_swiglu_strips_fp16(gate, up, x, x_bf16, nullptr, 0.f, M, y_f32, act_h, nullptr, nullptr, nullptr, sc, st);
-}
-
 void stq_prompt_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x, bool x_bf16,
                     float* y, int64_t ld_y, int M, const StqPromptScratch& sc, void* stream) {
     if (M <= 0) return;
@@ -618,4 +603,4 @@ void stq_prompt_norm_mlp(const StqDenseMat& gate, const StqDenseMat& up, const S
     check_cuda("stq_prompt_norm_down_out");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

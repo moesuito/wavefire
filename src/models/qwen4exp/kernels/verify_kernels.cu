@@ -1,26 +1,26 @@
-// src/models/qwen4exp/kernels/verify_kernels.cu - see include/basalt/models/qwen4exp/kernels/verify_kernels.hpp.
+// src/models/qwen4exp/kernels/verify_kernels.cu - see include/wavefire/models/qwen4exp/kernels/verify_kernels.hpp.
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
-#include "basalt/core/device_copy.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "resident_plan.cuh"
-#include "basalt/kernels/gdn_commit.cuh"
-#include "basalt/kernels/wait_abort.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/doorbell.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/core/draft_cum.hpp"
+#include "wavefire/kernels/gdn_commit.cuh"
+#include "wavefire/kernels/wait_abort.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/doorbell.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/core/draft_cum.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 using gdn_dev::CommitPre;
 using gdn_dev::commit_pre_load;
 using gdn_dev::commit_pre_run;
@@ -34,7 +34,7 @@ constexpr int RPG = S / RG;
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __restrict__ hist,
@@ -260,29 +260,13 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
     return c->w + (size_t) (set * 4 + which) * kCtlWords;
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return __hip_atomic_load(const_cast<uint32_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT);
-#else
-    uint32_t v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
-    return v;
-#endif
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     __hip_atomic_store(p, v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
-#else
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
-#endif
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     return (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
 // wait falls through instead of hanging.
@@ -332,7 +316,6 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
     __syncthreads();
     int i = (int) s_c[0], in = (int) s_c[1];
     __syncthreads();
-#if defined(__HIPCC__)
     __shared__ float sk[S];
     __shared__ float red[2][RG][32];
     const int col_local = threadIdx.x, rg = threadIdx.y;
@@ -357,7 +340,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                 float s[RPG];
 #pragma unroll
                 for (int r = 0; r < RPG; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
                     s[r] = __builtin_nontemporal_load(&base[r * row_stride]);
 #else
                     s[r] = base[r * row_stride];
@@ -384,7 +367,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                 }
 #pragma unroll
                 for (int r = 0; r < RPG; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
                     __builtin_nontemporal_store(s[r], &base[r * row_stride]);
 #else
                     base[r * row_stride] = s[r];
@@ -418,67 +401,6 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
             atomicAdd(done, (uint32_t) unpub);
         }
     }
-#else
-    const int first_n = min(n, kVerifySegMaxT);
-    CommitPre<kVerifySegMaxT> cur, nxt;
-    bool cur_state = i < total && i % per_layer < per_state && !in_place_item(a, i, per_layer);
-    if (cur_state) commit_pre_load(a, per_layer, first_n, i, cur);
-    int unpub = 0;
-    // The next claim travels through s_c[slot], and the slot alternates.  With one slot the lead's write of the
-    // NEXT claim (below, before this iteration's barrier) could land before a slower warp had read the CURRENT one
-    // after the previous barrier - only one iteration in four (`flush`) has a barrier between that read and that
-    // write.  The late warp then took the newer claim, skipped an item, and left the loop on a different iteration
-    // from the rest of the block, so the warps met at different barriers.  With two slots the slot written in
-    // iteration k + 2 was last read in iteration k, and every thread has passed iteration k + 1's barrier since.
-    int slot = 0;
-    while (i < total) {
-        uint32_t nn = 0;
-        if (lead) nn = atomicAdd(claim, 1u);
-        const bool next_state = in < total && in % per_layer < per_state && !in_place_item(a, in, per_layer);
-        if (next_state) commit_pre_load(a, per_layer, first_n, in, nxt);
-        if (cur_state) {
-            commit_pre_run(a, per_layer, first_n, i, cur);
-            for (int t0 = kVerifySegMaxT; t0 < n; t0 += kVerifySegMaxT) {
-                GdnCommitLayers ac = a;
-                ac.h += (size_t) t0 * a.C;
-                ac.gate += (size_t) t0 * a.h_v;
-                ac.beta += (size_t) t0 * a.h_v;
-                CommitPre<kVerifySegMaxT> p;
-                const int cn = min(n - t0, kVerifySegMaxT);
-                commit_pre_load(ac, per_layer, cn, i, p);
-                commit_pre_run(ac, per_layer, cn, i, p);
-            }
-        } else if (i % per_layer >= per_state && !in_place_item(a, i, per_layer)) {
-            const int l = i / per_layer, j = i - l * per_layer;
-            gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
-                              a.qkv + (size_t) l * a.h_stride, a.C, n,
-                              (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
-        }
-        const bool flush = ++unpub == 4;
-        if (flush) __syncthreads();
-        if (lead) {
-            if (flush) {
-                __threadfence();
-                atomicAdd(done, 4u);
-            }
-            s_c[slot] = nn;
-        }
-        if (flush) unpub = 0;
-        __syncthreads();
-        i = in;
-        in = (int) s_c[slot];
-        slot ^= 1;
-        cur_state = next_state;
-        if (next_state) cur = nxt;
-    }
-    if (unpub > 0) {
-        __syncthreads();
-        if (lead) {
-            __threadfence();
-            atomicAdd(done, (uint32_t) unpub);
-        }
-    }
-#endif
 }
 
 // The epoch's counters are reset here, before anything of the epoch is claimed; `started` publishes the epoch, and the
@@ -613,9 +535,6 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint64_t take = min(min(o1 - o, pf.n[r] - ro), (uint64_t) 32768);
             const char* src = (const char*) pf.p[r] + ro;
             if (take >= 16) {
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-                asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
-#endif
                 last = src + (take & ~15ull) - 16;
             }
             o += take;
@@ -881,14 +800,6 @@ __global__ void add_streams_broadcast_kernel(const float* __restrict__ h, const 
     R[(size_t) t * n * hc + i] = h[(size_t) t * n * hc + i] + e[(size_t) t * n + i % n];
 }
 
-__global__ void ident_hits_kernel(const int32_t* __restrict__ ids, int n, int32_t* __restrict__ slot,
-                                  int32_t* __restrict__ dst, int32_t* __restrict__ count) {
-    const int i = threadIdx.x;
-    if (i < n) { slot[i] = ids[i]; dst[i] = i; }
-    if (i == 0) *count = n;
-}
-
-
 __global__ void map_ids_kernel(int32_t* ids, const int32_t* __restrict__ table, int n) {
     const int i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
     if (i < n) ids[i] = table[ids[i]];
@@ -912,21 +823,11 @@ __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_voca
     }
 }
 
-__global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int32_t* __restrict__ steps) {
-    const int i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
-    if (i >= n) return;
-    const int c = cells[i];
-    steps[i * 4 + 0] = c;
-    steps[i * 4 + 1] = c + 1;
-    steps[i * 4 + 2] = (c + 1) / 4;
-    steps[i * 4 + 3] = c + 1;
-}
-
 }  // namespace
 
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
-    if (blob_bytes % 16 != 0) { basalt::log::error("basalt", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
+    if (blob_bytes % 16 != 0) { wavefire::log::error("wavefire", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
     fetch_blobs_kernel<<<48 * 8, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
@@ -941,13 +842,6 @@ void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_e
                                    (cudaStream_t) stream>>>(h, e, R, n_embd, hc);
     check("add_streams_broadcast");
 }
-
-void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream) {
-    if (n < 1 || n > 1024) { basalt::log::error("basalt", "ident_hits: n out of range"); std::exit(1); }
-    ident_hits_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(ids, n, slot, dst, count);
-    check("ident_hits");
-}
-
 
 void map_ids(int32_t* ids, const int32_t* table, int n, void* stream) {
     if (n <= 0) return;
@@ -984,51 +878,7 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
 }
 
 namespace {
-// Whether the chain goes on past draft j (probability p, the earlier ones in hist): the same arithmetic, in the same
-// order, as the host's (draft_keep with the threshold at th_bits[0], or the DraftRule that follows it when on).
-__device__ bool mtp_chain_keep(const float* hist, float p, int j, const int32_t* th_bits) {
-    const basalt::core::DraftRule* r = (const basalt::core::DraftRule*) (th_bits + 1);
-    if (r->on > 0.5f) {
-        if (j >= basalt::core::kDraftRuleMax) return false;
-        float pr[basalt::core::kDraftRuleMax];
-        for (int i = 0; i < j; ++i) pr[i] = ((const volatile float*) hist)[i];
-        pr[j] = p;
-        return basalt::core::draft_rule_keep(pr, j, *r);
-    }
-    float c = 1.0f;
-    constexpr basalt::core::DraftCumTable kTable = basalt::core::DraftCumTable::Mtp;   // the MTP chain's bins
-    for (int i = 0; i < j; ++i) c = c * basalt::core::draft_cum_acc(kTable, ((const volatile float*) hist)[i]);
-    c = c * basalt::core::draft_cum_acc(kTable, p);
-    return c >= __int_as_float(*th_bits);
-}
 }  // namespace
-
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-namespace {
-struct CondHandles { unsigned long long h[16]; };
-__global__ void mtp_draft_cond_kernel(CondHandles hs, int n, const float* __restrict__ probs,
-                                      const int32_t* __restrict__ row, const int32_t* __restrict__ th_bits,
-                                      const float* hist, int j) {
-    const float p = probs[*row];
-    const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-}
-}  // namespace
-
-bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, const int32_t* row,
-                    const int32_t* th_bits, void* stream, const float* hist, int j) {
-    if (n < 1 || n > 16) { basalt::log::error("basalt", "mtp_draft_cond: n out of range"); std::exit(1); }
-    CondHandles hs{};
-    for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_draft_cond_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(hs, n, probs, row, th_bits, hist, j);
-    check("mtp_draft_cond");
-    return true;
-}
-#else
-bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*, const int32_t*, void*, const float*,
-                    int) { return false; }
-#endif
 
 namespace {
 struct MtpStageArgs {
@@ -1055,7 +905,7 @@ __global__ void mtp_stage_kernel(MtpStageArgs a) {
 
 void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f_src, int64_t n_f, void* stream) {
     if (n_segs < 0 || n_segs > 6 || n_f % 4 != 0 || ((uintptr_t) f_dst | (uintptr_t) f_src) % 16 != 0) {
-        basalt::log::error("basalt", "mtp_stage: bad arguments");
+        wavefire::log::error("wavefire", "mtp_stage: bad arguments");
         std::exit(1);
     }
     MtpStageArgs a{};
@@ -1082,22 +932,14 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
     ((volatile float*) out_p)[j] = p;
     __threadfence_system();
     ((volatile int32_t*) out)[j] = tok;
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-    if (n <= 0) return;
-    const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-#endif
 }
 }  // namespace
 
 bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
                   float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
                   const float* hist, void* stream) {
-#if !(defined(CUDART_VERSION) && CUDART_VERSION >= 12040)
     if (n > 0) return false;
-#endif
-    if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
+    if (n > 16) { wavefire::log::error("wavefire", "mtp_step_end: n out of range"); std::exit(1); }
     StepEndCond hs{};
     for (int k = 0; k < n; ++k) hs.h[k] = h[k];
     mtp_step_end_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
@@ -1125,16 +967,10 @@ void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_str
     check("window_ids");
 }
 
-void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream) {
-    if (n <= 0) return;
-    dense_steps_kernel<<<(unsigned) ((n + 63) / 64), 64, 0, (cudaStream_t) stream>>>(cells, n, steps);
-    check("dense_steps");
-}
-
 void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv_w, float* h, int channels,
                        int qk_heads, float eps, int n_tok, void* stream, int t_begin) {
     if (!history || !qkv || !conv_w || !h || channels % S != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
-        basalt::log::error("basalt", "gdn_conv_l2_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_conv_l2_multi: invalid arguments");
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_multi_kernel, dim3((unsigned) (channels / S), (unsigned) n_tok), dim3(S), 0,
@@ -1145,7 +981,7 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
 void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, const float* conv_w, float* h, int channels,
                      int qk_heads, float eps, int n_rows, void* stream) {
     if (!rows || !qkv || !conv_w || !h || channels % S != 0 || n_rows < 1) {
-        basalt::log::error("basalt", "gdn_conv_l2_seg: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_conv_l2_seg: invalid arguments");
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_seg_kernel, dim3((unsigned) (channels / S), (unsigned) n_rows), dim3(S), 0,
@@ -1157,7 +993,7 @@ void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int
                        const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
                        int n_rows, void* stream, bool silu) {
     if (!rows || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_rows < 1) {
-        basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
     if (silu)
@@ -1209,7 +1045,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
 
 bool gdn_commit_lazy_none(CommitCtl* ctl) {
     const uint32_t none = 0x40000000u;
-    return basalt::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
+    return wavefire::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
 
@@ -1241,7 +1077,7 @@ static void gdn_ab_multi_tile(const float* x, const uint16_t* w_alpha, const uin
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
-        basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
     for (int t0 = 0; t0 < n_tok; t0 += kVerifySegMaxT)
@@ -1254,7 +1090,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
                          const int32_t* n_keep, void* stream, int t_out_begin, bool silu) {
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
         n_tok > kVerifySegMaxT) {
-        basalt::log::error("basalt", "gdn_step_norm_multi: invalid arguments");
+        wavefire::log::error("wavefire", "gdn_step_norm_multi: invalid arguments");
         std::exit(1);
     }
     if (n_keep != nullptr && t_out_begin >= n_tok) {
@@ -1372,16 +1208,11 @@ void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows
 
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler
 namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     const unsigned long long t = (unsigned long long) wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-#endif
     buf[i] = t;
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

@@ -1,23 +1,23 @@
 // src/kernels/cpu/native_expert.cpp - native (GGUF-form) experts on the CPU through the extracted ggml dot products.
 // See the header.  The activation quantizers and the row dot products here are ggml's (src/kernels/cpu/ggml), so an
 // IQ expert computes what llama.cpp's CPU backend computes for it.
-#include "basalt/kernels/cpu/native_expert.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/cpu/expert.hpp"
-#include "basalt/kernels/cpu/iq_avx512.hpp"
-#include "basalt/kernels/cpu/iq_avx2.hpp"
-#include "basalt/kernels/cpu/iq1_avx2.hpp"
-#include "basalt/kernels/cpu/kq_avx2.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx512.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx2.hpp"
-#include "basalt/kernels/cpu/mxfp4_avx512.hpp"
-#include "basalt/kernels/cpu/mxfp4_avx2.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/cpu/swiglu.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/compiler.hpp"
+#include "wavefire/kernels/cpu/native_expert.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/cpu/expert.hpp"
+#include "wavefire/kernels/cpu/iq_avx512.hpp"
+#include "wavefire/kernels/cpu/iq_avx2.hpp"
+#include "wavefire/kernels/cpu/iq1_avx2.hpp"
+#include "wavefire/kernels/cpu/kq_avx2.hpp"
+#include "wavefire/kernels/cpu/nvfp4_avx512.hpp"
+#include "wavefire/kernels/cpu/nvfp4_avx2.hpp"
+#include "wavefire/kernels/cpu/mxfp4_avx512.hpp"
+#include "wavefire/kernels/cpu/mxfp4_avx2.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/kernels/cpu/swiglu.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/compiler.hpp"
 
-#include "basalt/ggml/ggml.h"
+#include "wavefire/ggml/ggml.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -25,7 +25,7 @@
 #include <cstring>
 #include <vector>
 
-namespace basalt::kernels::cpu {
+namespace wavefire::kernels::cpu {
 namespace {
 
 const ggml_type_traits_cpu* traits(int type) { return ggml_get_type_traits_cpu((ggml_type) type); }
@@ -405,7 +405,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     if (exl3_supported(f.gu_type) || stq_pair_supported(f.gu_type)) {
         // no loader sets a softcap or limit on an EXL3 layer; the kernels have none, so this guards a caller bug
         if (f.gate_softcap > 0.f || f.up_softcap > 0.f || f.swiglu_limit > 0.f || f.gelu) {
-            basalt::log::error("basalt", "native_gu_rows: the EXL3 types take no GELU gate, SwiGLU softcap or limit");
+            wavefire::log::error("wavefire", "native_gu_rows: the EXL3 types take no GELU gate, SwiGLU softcap or limit");
             std::abort();
         }
         if (stq_pair_supported(f.gu_type)) stq_gu_rows(exl3_isa(), f, blob, (const float* const*) act, nt, ff, r0, r1);
@@ -588,4 +588,4 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     }
 }
 
-}  // namespace basalt::kernels::cpu
+}  // namespace wavefire::kernels::cpu

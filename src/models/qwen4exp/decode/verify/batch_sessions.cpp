@@ -1,24 +1,24 @@
-#include "basalt/core/device_copy.hpp"
+#include "wavefire/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/gdn_window.hpp"
-#include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/gdn_window.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 // ================================ BATCH WINDOWS (see init_slots) ================================
@@ -29,7 +29,7 @@ namespace {
 struct SlotsArena {
     uint64_t tail_snap, segb, segf, qrows, ple_slots, ple_work, qslots, bytes;
     SlotsArena(const ModelGeometry& g, int64_t S, int64_t max_t) {
-        using namespace basalt::kernels;
+        using namespace wavefire::kernels;
         const int64_t CB = 2 + max_t, TS = (shapes_of(g).idx_block - 1) * g.idx_key_dim, nQ = std::max<int64_t>(g.n_qsa_layers(), 1);
         const auto up = [](uint64_t v) { return (v + 255) & ~255ull; };
         tail_snap = up((uint64_t) S * CB * 4);
@@ -52,8 +52,8 @@ uint64_t Verifier::slots_arena_bytes(const ModelGeometry& g, const SessionState&
 bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& err) {
     const OnDevice on_device(device_);
     if (g_ == nullptr || ss_ == nullptr) { err = "verify: init_slots before init"; return false; }
-    if (slots.empty() || (int) slots.size() > basalt::kernels::kMaxBatchSlots) {
-        err = "verify: init_slots needs 1.." + std::to_string(basalt::kernels::kMaxBatchSlots) + " sessions";
+    if (slots.empty() || (int) slots.size() > wavefire::kernels::kMaxBatchSlots) {
+        err = "verify: init_slots needs 1.." + std::to_string(wavefire::kernels::kMaxBatchSlots) + " sessions";
         return false;
     }
     for (SessionState* x : slots) {
@@ -63,7 +63,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
             return false;
         }
     }
-    const basalt::kernels::QsaShapes s = shapes_of(*g_);
+    const wavefire::kernels::QsaShapes s = shapes_of(*g_);
     const int64_t S = (int64_t) slots.size(), CB = 2 + max_t_;
     const int64_t TS = (s.idx_block - 1) * g_->idx_key_dim, nQ = g_->n_qsa_layers();
     void* d = nullptr;
@@ -71,22 +71,22 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         err = "verify: the batch commit staging failed";
         return false;
     }
-    if (!mapped((size_t) max_t_ * sizeof(basalt::kernels::SegRow), (void**) &h_segb_, (void**) &m_segb_)) {
+    if (!mapped((size_t) max_t_ * sizeof(wavefire::kernels::SegRow), (void**) &h_segb_, (void**) &m_segb_)) {
         err = "verify: the batch segment staging failed";
         return false;
     }
     segf_cap_ = (int) std::min<int64_t>(max_t_, S);
-    if (!mapped((size_t) segf_cap_ * sizeof(basalt::kernels::SegRow), (void**) &h_segf_, (void**) &m_segf_)) {
+    if (!mapped((size_t) segf_cap_ * sizeof(wavefire::kernels::SegRow), (void**) &h_segf_, (void**) &m_segf_)) {
         err = "verify: the batch segment head staging failed";
         return false;
     }
-    for (int i = 0; i < segf_cap_; ++i) { h_segf_[i] = basalt::kernels::SegRow{}; h_segf_[i].j = 1; }
-    using namespace basalt::kernels;
-    if (!mapped((size_t) (basalt::kernels::kQsaSegMaxRows + kVerifyMaxT) * sizeof(QsaSeg), (void**) &h_qseg_, (void**) &m_qseg_)) {
+    for (int i = 0; i < segf_cap_; ++i) { h_segf_[i] = wavefire::kernels::SegRow{}; h_segf_[i].j = 1; }
+    using namespace wavefire::kernels;
+    if (!mapped((size_t) (wavefire::kernels::kQsaSegMaxRows + kVerifyMaxT) * sizeof(QsaSeg), (void**) &h_qseg_, (void**) &m_qseg_)) {
         err = "verify: the batch QSA table staging failed";
         return false;
     }
-    std::fill_n(h_qseg_, basalt::kernels::kQsaSegMaxRows + kVerifyMaxT, QsaSeg{});
+    std::fill_n(h_qseg_, wavefire::kernels::kQsaSegMaxRows + kVerifyMaxT, QsaSeg{});
     // the QSA chain's segment kernels need INT8, K8V5 or Q4_0/NVFP4 K/V (resident or streamed; the 4-bit formats are rotated, modes 5/6)
     // in every slot; a batch's slots must all share one of these formats
     if (!(qsa_dec_fused_supported(s))) {
@@ -117,7 +117,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                 err = "verify: a batch window's FP16 K/V must be resident (drop --kv-resident)";
                 return false;
             }
-            if (st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
+            if (st.kv_mode == 1 && st.n_slots < wavefire::kernels::kKvStreamMinSlots) {
                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
                 return false;
             }
@@ -132,16 +132,16 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     arena_b_ = d;
     commitb_ = (int32_t*) d;
     tail_snap_b_ = (float*) ((uint8_t*) d + at.tail_snap);
-    segb_ = (basalt::kernels::SegRow*) ((uint8_t*) d + at.segb);
-    segf_ = (basalt::kernels::SegRow*) ((uint8_t*) d + at.segf);
+    segb_ = (wavefire::kernels::SegRow*) ((uint8_t*) d + at.segb);
+    segf_ = (wavefire::kernels::SegRow*) ((uint8_t*) d + at.segf);
     d_qrows_ = (QsaSeg*) ((uint8_t*) d + at.qrows);
-    d_qsegs_ = d_qrows_ + basalt::kernels::kQsaSegMaxRows;
+    d_qsegs_ = d_qrows_ + wavefire::kernels::kQsaSegMaxRows;
     d_ple_slots_ = (float**) ((uint8_t*) d + at.ple_slots);
     ple_work_ = (float*) ((uint8_t*) d + at.ple_work);
     {   // static per-slot pointers: the PLE histories and, per QSA layer, the slots' caches and indexer state
         std::vector<float*> ph((size_t) S);
         for (int64_t i = 0; i < S; ++i) ph[(size_t) i] = slots[(size_t) i]->ple_hist;
-        basalt::core::device_copy(d_ple_slots_, ph.data(), (size_t) S * sizeof(float*), cudaMemcpyHostToDevice);
+        wavefire::core::device_copy(d_ple_slots_, ph.data(), (size_t) S * sizeof(float*), cudaMemcpyHostToDevice);
         d_qslots_.assign((size_t) nQ, nullptr);
         QsaSegSlot* dev = (QsaSegSlot*) ((uint8_t*) d + at.qslots);
         for (int64_t l = lb_; l < le_; ++l) {
@@ -162,7 +162,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                 e.block_pos = st.idx_block_pos; e.max_cells = (int32_t) st.max_cells;
                 e.pooled_stride = (int32_t) st.idx_pooled_stride;
             }
-            basalt::core::device_copy(dev, hs.data(), (size_t) S * sizeof(QsaSegSlot), cudaMemcpyHostToDevice);
+            wavefire::core::device_copy(dev, hs.data(), (size_t) S * sizeof(QsaSegSlot), cudaMemcpyHostToDevice);
             d_qslots_[(size_t) qi] = dev;
             dev += S;
         }
@@ -170,7 +170,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     slots_ = slots;
     batch_dm_ = dm_ != nullptr;
     slot_sp_.assign(slots.size(), sampling_);   // greedy until set_slot_sampling
-    basalt::log::info("basalt verify", "batch windows of up to %lld sequences (layers [%lld, %lld))%s", (long long) S,
+    wavefire::log::info("wavefire verify", "batch windows of up to %lld sequences (layers [%lld, %lld))%s", (long long) S,
                  (long long) lb_, (long long) le_, batch_stream_ ? ", the slots' K/V streamed from RAM" : "");
     return true;
 }
@@ -205,7 +205,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
     std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
     std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
-    for (int t = 0; t <= basalt::kernels::kVerifySoloMaxT; ++t) {
+    for (int t = 0; t <= wavefire::kernels::kVerifySoloMaxT; ++t) {
         stale_[t] = (other || nx.stale[t]) && exec_[t] != nullptr;
         stale_nr_[t] = (other || nx.stale_nr[t]) && exec_nr_[t] != nullptr;
     }
@@ -239,4 +239,4 @@ bool Verifier::warm_graphs(std::string& err) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

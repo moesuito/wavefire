@@ -6,7 +6,7 @@
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/session_internal.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 model::Result Session::draft_batch(model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int* n, int count) {
     if (count <= 0) return {};
@@ -188,4 +188,4 @@ void Session::batch_commit(const model::BatchView& v) {
     }
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

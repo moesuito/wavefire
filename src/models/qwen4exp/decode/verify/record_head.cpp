@@ -1,28 +1,28 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
-#include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
-#include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
-#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
-#include "basalt/kernels/sampler.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/models/qwen4exp/kernels/i8p_head.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/models/qwen4exp/kernels/cvec.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/q5k_head.hpp"
+#include "wavefire/models/qwen4exp/kernels/q6k_head.hpp"
+#include "wavefire/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
+#include "wavefire/kernels/sampler.hpp"
 #include <algorithm>
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::head() {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     // ---- the head, T columns, and the argmax of each
     stamp(g.n_layers, 0);
     {
@@ -170,4 +170,4 @@ bool Verifier::WindowRecorder::head() {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

@@ -14,11 +14,11 @@
 // each row's best candidates picks the drafts, each with its chance. The model checks every draft: drafts change only the speed.
 #pragma once
 
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/logprobs.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/spec/dflash2_block.hpp"
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/logprobs.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/spec/dflash2_block.hpp"
 #include "models/museglimmer/model.hpp"
 
 #include <cuda_runtime.h>
@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 struct DraftLayer {
     Mat q, k, v, o, gate, up, down;                      ///< NVFP4 planes as released
@@ -49,10 +49,6 @@ struct DraftWeights {
 
 /// A ring's cells: the window and a block past it (a block's own cells never cover a position the window still reads).
 inline int64_t draft_ring_cells(const DraftGeometry& d) { return (int64_t) d.window + 64; }
-/// One session's rings, in bytes (fp16 keys and values of every drafter layer).
-inline uint64_t draft_ring_bytes(const DraftGeometry& d) {
-    return (uint64_t) d.layers * 2 * draft_ring_cells(d) * d.n_kv * d.hd * 2;
-}
 
 /// The drafter's scratch beside a forward's (Shared's, R rows): the taps' sum and a block's buffers.
 struct DraftScratch {
@@ -278,4 +274,4 @@ void lay_draft(DraftScratch& s, const Geometry& g, int64_t R, A&& a) {
     s.tok = i(B), s.bpos = i(B * 3);
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

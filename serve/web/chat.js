@@ -528,7 +528,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // Salty needs the docs the server ships: without them its toggle is off and says why
   let docsErr = "";
   function probeDocs() {
-    fetch("api/docs/search?q=basalt", { headers: auth() }).then(async r => {
+    fetch("api/docs/search?q=wavefire", { headers: auth() }).then(async r => {
       docsErr = r.status === 503 ? await r.json().then(j => (j.error || {}).message || "docs not found", () => "docs not found") : "";
       if (root) chrome();
     }, () => {});

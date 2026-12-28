@@ -5,17 +5,12 @@
 // authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #pragma once
 
-#include "basalt/ggml/ggml.h"
-#include "basalt/log.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <algorithm>
 #include <cassert>
@@ -28,11 +23,8 @@
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
-#error "the MMQ kernels are built for compute capability 8.0 / 8.6 / 8.9 (an older peer) and 12.0 only"
-#endif
 
 #define WARP_SIZE 32
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
@@ -41,7 +33,7 @@
 #define GGML_UNUSED(x) (void) (x)
 #define GGML_UNUSED_VARS(...) do { (void) sizeof((__VA_ARGS__, 0)); } while (0)
 #define GGML_PAD(x, n) (((x) + (n) - 1) & ~((n) - 1))
-#define GGML_ABORT(...) do { basalt::log::error("basalt", __VA_ARGS__); std::abort(); } while (0)
+#define GGML_ABORT(...) do { wavefire::log::error("wavefire", __VA_ARGS__); std::abort(); } while (0)
 #define GGML_ASSERT(x) if (!(x)) GGML_ABORT("GGML_ASSERT(%s) failed", #x)
 
 [[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg);
@@ -58,30 +50,13 @@ int ggml_cuda_get_device();
 // Loads kernel `symbol` into the current context now (the driver's cuFuncLoad).
 void ggml_cuda_func_load(const void * symbol);
 
-#if defined(BASALT_BACKEND_HIP)
 #define CUDA_SET_SHARED_MEMORY_LIMIT(kernel, nbytes) do { (void)(kernel); (void)(nbytes); } while (0)
-#else
-#define CUDA_SET_SHARED_MEMORY_LIMIT(kernel, nbytes)                                                       \
-    do {                                                                                                   \
-        static bool shared_memory_limit_raised[GGML_CUDA_MAX_DEVICES] = { false };                         \
-        const int   id                                                = ggml_cuda_get_device();            \
-        if (!shared_memory_limit_raised[id]) {                                                             \
-            CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes)); \
-            shared_memory_limit_raised[id] = true;                                                         \
-        }                                                                                                  \
-    } while (0)
-#endif
 
 static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
     return 32;
 }
 
-// Maximum number of bytes that can be copied in a single instruction.
-static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
-    return 16;
-}
-
-#include "basalt/kernels/dp4a.hpp"
+#include "wavefire/kernels/dp4a.hpp"
 static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
     return DP4A(a, b, c);
 }
@@ -90,15 +65,6 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
 // Below sm_90 (an Ada peer tier) the intrinsics lower to griddepcontrol, which does not exist there: both
 // become no-ops and the host side launches these kernels the plain way.
 static __device__ __forceinline__ void ggml_cuda_pdl_sync() {
-#if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaGridDependencySynchronize();
-#endif
-}
-
-static __device__ __forceinline__ void ggml_cuda_pdl_lc() {
-#if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaTriggerProgrammaticLaunchCompletion();
-#endif
 }
 
 // Kernels that use programmatic dependent launch take no __restrict__ pointers.
@@ -147,42 +113,6 @@ static __device__ __forceinline__ uint2 fast_div_modulo(uint32_t n, const uint3 
     const uint32_t div_val = fastdiv(n, fastdiv_values);
     const uint32_t mod_val = n - div_val * fastdiv_values.z;
     return make_uint2(div_val, mod_val);
-}
-
-// Aligned memory transfers of 8/16 bytes can be faster than 2 transfers with 4 bytes.
-// Important: do not use this function if dst and src both point at registers.
-//     Due to the strict aliasing rule the compiler can do incorrect optimizations if src and dst have different types.
-//     The function is intended for copies between registers and SRAM/VRAM to make the compiler emit the right instructions.
-//     If dst and src point at different address spaces then they are guaranteed to not be aliased.
-template <int nbytes, int alignment = 0>
-static __device__ __forceinline__ void ggml_cuda_memcpy_1(void * __restrict__ dst, const void * __restrict__ src) {
-    static_assert(
-        nbytes <= ggml_cuda_get_max_cpy_bytes() || alignment == 0,
-        "You are misusing the alignment parameter for ggml_cuda_memcpy_1. "
-        "The intent is for the parameter is only as a workaround if either one of the pointers is not properly aligned. "
-        "If you use it to do more bytes per copy than ggml_cuda_max_cpy_bytes() the reads and writes may not be coalesced. "
-        "Call ggml_cuda_memcpy_1 in a loop instead.");
-    if constexpr (alignment != 0) {
-        static_assert(nbytes % alignment == 0, "bad alignment");
-    }
-    constexpr int nb_per_cpy = alignment == 0 ? nbytes : alignment;
-
-#pragma unroll
-    for (int i = 0; i < nbytes/nb_per_cpy; ++i) {
-        if constexpr (nb_per_cpy == 1) {
-            ((char *) dst)[i] = ((const char *) src)[i];
-        } else if constexpr (nb_per_cpy == 2) {
-            ((short *) dst)[i] = ((const short *) src)[i];
-        } else if constexpr (nb_per_cpy == 4) {
-            ((int *) dst)[i] = ((const int *) src)[i];
-        } else if constexpr (nb_per_cpy == 8) {
-            ((int2 *) dst)[i] = ((const int2 *) src)[i];
-        } else if constexpr (nb_per_cpy == 16) {
-            ((int4 *) dst)[i] = ((const int4 *) src)[i];
-        } else {
-            static_assert(nbytes == 0 && nbytes == -1, "bad nbytes");
-        }
-    }
 }
 
 template <ggml_type type>

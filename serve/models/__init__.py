@@ -73,7 +73,7 @@ class Dialect:
         tier (Qwen4's `medium` runs as its `high`) is listed as the client spells it; `effort_level` normalizes at
         request time."""
         if not self.caps["supports_reasoning_effort"]:
-            return ["none"]                       # the thinking switch only, no levels to name (Gemma 4)
+            return ["none"]                       # the thinking switch only, no levels to name
         tiers = []
         for tier in ("max", "xhigh", "high", "medium", "low", "minimal"):
             if tier == "minimal" and not self.minimal_effort:
@@ -112,40 +112,10 @@ def dialect_for(arch: str | None, template: str | None = None, protocol: str | N
     """The dialect of a model file's architecture; None (no file: the mock engine) is the plain chat-template one. Qwen4's
     and Qwen3.5's are both architecture qwen4exp: the pack's chat `protocol` (its metadata, CHAT_PROTOCOL_KEY)
     says Qwen4's, else the model's own chat `template` does by what it writes."""
-    if arch == "deepseek41":
-        from serve.models.deepseek41 import DeepSeek41
-        return DeepSeek41()
-    if arch == "gemma4":
-        from serve.models.gemma4 import Gemma4
-        return Gemma4()
-    if arch == "ernie55":
-        from serve.models.ernie55 import Ernie55
-        return Ernie55()
-    if arch in ("glm5next", "glm5-next"):
-        from serve.models.glm5next import Glm5Next
-        return Glm5Next()
-    if arch in ("hy4flash", "hy_v4_flash"):
-        from serve.models.hy4flash import Hy4Flash
-        return Hy4Flash()
     if arch == "museglimmer":
         from serve.models.museglimmer import MuseGlimmer
         return MuseGlimmer()
-    if arch == "inkling2":
-        from serve.models.inkling2 import Inkling2
-        return Inkling2()
-    if arch == "mistral5":
-        from serve.models.mistral5 import Mistral5
-        return Mistral5()
-    if arch in ("llama_qwen3", "llama", "qwen3", "qwen2", "phi3", "mistral"):
-        from serve.models.llama_qwen3 import LlamaQwen3
-        return LlamaQwen3()
-    if arch == "nemotron_h":
-        from serve.models.nemotron_h import NemotronH
-        return NemotronH()
-    if arch in ("qwen3_moe", "qwen3moe", "gpt_oss", "gpt-oss", "mixtral"):
-        from serve.models.qwen3_moe import Qwen3Moe
-        return Qwen3Moe()
-    if arch in ("qwen4exp", "qwen35", "qwen35moe", None):
+    if arch in ("qwen4exp", None):
         from serve.models.qwen import Qwen
         from serve.models.qwen4 import QWEN4_PROTOCOL, Qwen4, is_qwen4_template
         if protocol == QWEN4_PROTOCOL or (template is not None and is_qwen4_template(template)):

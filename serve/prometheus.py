@@ -209,7 +209,7 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
         b.add_histogram("basalt_request_duration_seconds", "Histogram of end to end request latency in seconds.", ml, p["e2e"])
         b.add_histogram("basalt_time_per_output_token_seconds", "Histogram of time per output token in seconds.", ml, p["tpot"])
 
-        # ---- Basalt-specific engine metrics ----
+        # ---- Wavefire-specific engine metrics ----
         cur_state = str(live.get("state") or "idle")
         for st in STATES:
             b.add("basalt_model_state", "gauge", "Current model state (1 for active state).",

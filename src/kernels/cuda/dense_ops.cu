@@ -1,38 +1,31 @@
-// src/kernels/cuda/dense_ops.cu - see include/basalt/kernels/dense_ops.hpp.
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/kv_cells.cuh"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "basalt/kernels/pdl.hpp"
+// src/kernels/cuda/dense_ops.cu - see include/wavefire/kernels/dense_ops.hpp.
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/kv_cells.cuh"
+#include "wavefire/kernels/kv_fp4.cuh"
+#include "wavefire/kernels/pdl.hpp"
 #define GGML_COMMON_DECL_CUDA
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 #include "philox.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cooperative_groups.h>
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <type_traits>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int HD = 256;   // attention head width
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
@@ -98,15 +91,6 @@ __global__ void to_bf16_kernel(const float* __restrict__ x, __nv_bfloat16* __res
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) y[i] = __float2bfloat16_rn(x[i]);
 }
-__global__ void to_f32_kernel(const __nv_bfloat16* __restrict__ x, float* __restrict__ y, int64_t n) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) y[i] = __bfloat162float(x[i]);
-}
-
-__global__ void scale_values_kernel(float* __restrict__ y, const float* __restrict__ scale, int64_t n) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) y[i] *= *scale;
-}
 
 __global__ void swiglu_scaled_kernel(const float* g, const float* u, const float* __restrict__ sg,
                                      const float* __restrict__ su, float* h, int64_t rows, int64_t width, int64_t ld) {
@@ -146,14 +130,8 @@ __global__ void swiglu_clamped_kernel(const float* g, const float* u, float limi
 // c + 4 take values 2c and 2c + 1, so its loads are contiguous pairs (the sum is the same dot product).
 constexpr int RD_T = 16, RD_N = 48;
 __device__ __forceinline__ unsigned tf32_of(float f) {
-#if defined(__HIPCC__)
     uint32_t u = __float_as_uint(f);
     return (u + 0x1000u) & 0xFFFFE000u;
-#else
-    unsigned r;
-    asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(r) : "f"(f));
-    return r;
-#endif
 }
 __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w,
                                                            float* __restrict__ y, int64_t T, int64_t N, int64_t K) {
@@ -174,19 +152,10 @@ __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restri
 #pragma unroll
         for (int j = 0; j < RD_N / 8; ++j) {
             const unsigned wv = *reinterpret_cast<const unsigned*>(wr[j] + k);
-#if defined(__HIPCC__)
-            basalt::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+            wavefire::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                               l0, l1, l2, l3, wv << 16, wv & 0xFFFF0000u);
-            basalt::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+            wavefire::gpu::mma_m16n8k8_f32_tf32(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                               a0, a1, a2, a3, wv << 16, wv & 0xFFFF0000u);
-#else
-            asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                         : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
-                         : "r"(l0), "r"(l1), "r"(l2), "r"(l3), "r"(wv << 16), "r"(wv & 0xFFFF0000u));
-            asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                         : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
-                         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(wv << 16), "r"(wv & 0xFFFF0000u));
-#endif
         }
     }
 #pragma unroll
@@ -204,11 +173,7 @@ __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restri
 // Each output runs the kernel above's chain (the same tf32 terms and mma steps in k order), so the results are the same bits.
 constexpr int RT_W = 4, RT_KC = 128, RT_XS = RT_KC + 8, RT_WS = RT_KC + 8;
 __device__ __forceinline__ void rt_cp16(void* dst, const void* src) {
-#if defined(__HIPCC__)
-    basalt::gpu::cp_sync_16(dst, src);
-#else
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src));
-#endif
+    wavefire::gpu::cp_sync_16(dst, src);
 }
 __global__ void __launch_bounds__(32 * RT_W) bf16_rows_dot_tiles_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w,
                                                                         float* __restrict__ y, int64_t T, int64_t N, int64_t K) {
@@ -229,22 +194,13 @@ __global__ void __launch_bounds__(32 * RT_W) bf16_rows_dot_tiles_kernel(const fl
             const int r = q / (RT_KC / 8), k8 = (q % (RT_KC / 8)) * 8;
             rt_cp16(&ws[buf][r][k8], w + min(nb + r, N - 1) * K + k0 + k8);
         }
-#if !defined(__HIPCC__)
-        asm volatile("cp.async.commit_group;\n" ::);
-#endif
     };
     float acc[4] = {};
     load(0, 0);
     for (int kc = 0; kc < nkc; ++kc) {
         if (kc + 1 < nkc) {
             load((kc + 1) & 1, kc + 1);
-#if !defined(__HIPCC__)
-            asm volatile("cp.async.wait_group 1;\n" ::);
-#endif
         } else {
-#if !defined(__HIPCC__)
-            asm volatile("cp.async.wait_group 0;\n" ::);
-#endif
         }
         __syncthreads();
         const int buf = kc & 1;
@@ -259,19 +215,10 @@ __global__ void __launch_bounds__(32 * RT_W) bf16_rows_dot_tiles_kernel(const fl
                 const unsigned a0 = tf32_of(fa.x), a1 = tf32_of(fb.x), a2 = tf32_of(fa.y), a3 = tf32_of(fb.y);
                 const unsigned l0 = tf32_of(fa.x - __uint_as_float(a0)), l1 = tf32_of(fb.x - __uint_as_float(a1));
                 const unsigned l2 = tf32_of(fa.y - __uint_as_float(a2)), l3 = tf32_of(fb.y - __uint_as_float(a3));
-#if defined(__HIPCC__)
-                basalt::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
+                wavefire::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
                                                   l0, l1, l2, l3, wv << 16, wv & 0xFFFF0000u);
-                basalt::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
+                wavefire::gpu::mma_m16n8k8_f32_tf32(acc[0], acc[1], acc[2], acc[3],
                                                   a0, a1, a2, a3, wv << 16, wv & 0xFFFF0000u);
-#else
-                asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                             : "+f"(acc[0]), "+f"(acc[1]), "+f"(acc[2]), "+f"(acc[3])
-                             : "r"(l0), "r"(l1), "r"(l2), "r"(l3), "r"(wv << 16), "r"(wv & 0xFFFF0000u));
-                asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                             : "+f"(acc[0]), "+f"(acc[1]), "+f"(acc[2]), "+f"(acc[3])
-                             : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(wv << 16), "r"(wv & 0xFFFF0000u));
-#endif
             }
         }
         __syncthreads();
@@ -321,28 +268,16 @@ f32_rows_dot_cpasync_kernel(const float* __restrict__ x, const float* __restrict
     const int preload = min(ST - 1, n_stages);
     for (int stg = 0; stg < preload; ++stg) {
         issue_stage(stg, stg);
-#if !defined(__HIPCC__)
-        asm volatile("cp.async.commit_group;" ::: "memory");
-#endif
     }
 
     float acc[RT][RN] = {};
     for (int stg = 0; stg < n_stages; ++stg) {
         const int cur = stg % ST;
-#if !defined(__HIPCC__)
-        const int rem_after = min(ST - 2, (n_stages - 1) - stg);
-        if (rem_after == 2) asm volatile("cp.async.wait_group 2;" ::: "memory");
-        else if (rem_after == 1) asm volatile("cp.async.wait_group 1;" ::: "memory");
-        else asm volatile("cp.async.wait_group 0;" ::: "memory");
-#endif
         __syncthreads();
 
         if (stg + (ST - 1) < n_stages) {
             const int nxt = (stg + ST - 1) % ST;
             issue_stage(nxt, stg + ST - 1);
-#if !defined(__HIPCC__)
-            asm volatile("cp.async.commit_group;" ::: "memory");
-#endif
         }
 
 #pragma unroll
@@ -438,150 +373,15 @@ constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
 constexpr int GP_S = 8, GP_TT = 64;
 // In: FP32 x (two BF16 terms) or BF16 x (exact: one term); GP_HV the value heads (48 or 32)
 template <class In, int GP_HV>
-#if defined(__HIPCC__)
 __global__ void __launch_bounds__(128)
-#else
-__global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
-#endif
     gdn_gating_proj_kernel(const In* __restrict__ x, const uint16_t* __restrict__ w, const float* __restrict__ dt,
                            const float* __restrict__ ssm_a, float* __restrict__ gate, float* __restrict__ beta, int64_t T,
                            int64_t K) {
-#if defined(BASALT_HIP_GFX11)
-    constexpr int GP_LD = 2 * GP_HV + 8;
-    constexpr int GP_JW = (2 * GP_HV) / 16;
-    constexpr int GP_KS = 32;
-    union Smem {
-        struct {
-            uint16_t ws[2 * GP_HV][GP_KS];
-            uint16_t xs[GP_TT][GP_KS];
-            uint16_t xs_lo[GP_TT][GP_KS];
-        } k;
-        float part[GP_TT * GP_LD];
-    };
-    __shared__ __align__(16) Smem smem;
-    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const int l_row = lane & 15, l_half = lane >> 4;
-    const int64_t tile0 = (int64_t) blockIdx.x * GP_TT;
-
-    basalt::gpu::wmma_v8f32 acc[GP_JW];
-#pragma unroll
-    for (int j = 0; j < GP_JW; ++j) acc[j] = {0, 0, 0, 0, 0, 0, 0, 0};
-
-    for (int64_t k0 = 0; k0 < K; k0 += GP_KS) {
-        {
-            constexpr int W_CH = (2 * GP_HV) * 4;
-#pragma unroll
-            for (int u = 0; u < W_CH; u += 128) {
-                const int id = tid + u;
-                const int r = id >> 2, c4 = id & 3;
-                const int sw = c4 ^ (r & 3);
-                *reinterpret_cast<uint4*>(&smem.k.ws[r][sw * 8]) =
-                    *reinterpret_cast<const uint4*>(w + (int64_t) r * K + k0 + c4 * 8);
-            }
-        }
-        if constexpr (sizeof(In) == 2) {
-#pragma unroll
-            for (int u = 0; u < 256; u += 128) {
-                const int id = tid + u;
-                const int r = id >> 2, c4 = id & 3;
-                const int sw = c4 ^ (r & 3);
-                const int64_t t = min(tile0 + r, T - 1);
-                *reinterpret_cast<uint4*>(&smem.k.xs[r][sw * 8]) =
-                    *reinterpret_cast<const uint4*>(x + t * K + k0 + c4 * 8);
-            }
-        } else {
-#pragma unroll
-            for (int u = 0; u < 512; u += 128) {
-                const int id = tid + u;
-                const int r = id >> 3, c8 = id & 7;
-                const int c4 = c8 >> 1, sub = c8 & 1;
-                const int sw = c4 ^ (r & 3);
-                const int64_t t = min(tile0 + r, T - 1);
-                const float4 fx = *reinterpret_cast<const float4*>(x + t * K + k0 + c8 * 4);
-                const __nv_bfloat162 h0 = __floats2bfloat162_rn(fx.x, fx.y);
-                const __nv_bfloat162 h1 = __floats2bfloat162_rn(fx.z, fx.w);
-                const __nv_bfloat162 l0 = __floats2bfloat162_rn(fx.x - __low2float(h0), fx.y - __high2float(h0));
-                const __nv_bfloat162 l1 = __floats2bfloat162_rn(fx.z - __low2float(h1), fx.w - __high2float(h1));
-                const uint2 hi_u = make_uint2(*reinterpret_cast<const unsigned*>(&h0), *reinterpret_cast<const unsigned*>(&h1));
-                const uint2 lo_u = make_uint2(*reinterpret_cast<const unsigned*>(&l0), *reinterpret_cast<const unsigned*>(&l1));
-                *reinterpret_cast<uint2*>(&smem.k.xs[r][sw * 8 + sub * 4]) = hi_u;
-                *reinterpret_cast<uint2*>(&smem.k.xs_lo[r][sw * 8 + sub * 4]) = lo_u;
-            }
-        }
-        __syncthreads();
-#pragma unroll
-        for (int kk = 0; kk < 2; ++kk) {
-            const int c0 = kk * 2;
-            const int ar = warp * 16 + l_row;
-            const int asw0 = c0 ^ (ar & 3), asw1 = (c0 + 1) ^ (ar & 3);
-            basalt::gpu::wmma_v16bf16 va_hi, va_lo;
-            {
-                uint4 p[2] = {
-                    *reinterpret_cast<const uint4*>(&smem.k.xs[ar][asw0 * 8]),
-                    *reinterpret_cast<const uint4*>(&smem.k.xs[ar][asw1 * 8])
-                };
-                __builtin_memcpy(&va_hi, p, 32);
-            }
-            if constexpr (sizeof(In) == 4) {
-                uint4 p[2] = {
-                    *reinterpret_cast<const uint4*>(&smem.k.xs_lo[ar][asw0 * 8]),
-                    *reinterpret_cast<const uint4*>(&smem.k.xs_lo[ar][asw1 * 8])
-                };
-                __builtin_memcpy(&va_lo, p, 32);
-            }
-#pragma unroll
-            for (int j = 0; j < GP_JW; ++j) {
-                const int br = j * 16 + l_row;
-                const int bsw0 = c0 ^ (br & 3), bsw1 = (c0 + 1) ^ (br & 3);
-                basalt::gpu::wmma_v16bf16 vb;
-                uint4 p[2] = {
-                    *reinterpret_cast<const uint4*>(&smem.k.ws[br][bsw0 * 8]),
-                    *reinterpret_cast<const uint4*>(&smem.k.ws[br][bsw1 * 8])
-                };
-                __builtin_memcpy(&vb, p, 32);
-                if constexpr (sizeof(In) == 4) {
-                    acc[j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(va_lo, vb, acc[j]);
-                }
-                acc[j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(va_hi, vb, acc[j]);
-            }
-        }
-        __syncthreads();
-    }
-#pragma unroll
-    for (int j = 0; j < GP_JW; ++j) {
-        const int col = j * 16 + l_row;
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int tl = warp * 16 + l_half + 2 * i;
-            smem.part[tl * GP_LD + col] = acc[j][i];
-        }
-    }
-    __syncthreads();
-    for (int idx = tid; idx < GP_TT * GP_HV; idx += 128) {
-        const int tl = idx / GP_HV, h = idx % GP_HV;
-        const int64_t t = tile0 + tl;
-        if (t >= T) continue;
-        const float a = smem.part[tl * GP_LD + h];
-        const float b = smem.part[tl * GP_LD + GP_HV + h];
-        const float v = a + dt[h];
-        gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
-        beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
-    }
-#else
-#if !defined(__HIPCC__)
-    namespace cg = cooperative_groups;
-#endif
     constexpr int GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
     __shared__ __align__(16) float part[GP_TT * GP_LD];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
-#if defined(__HIPCC__)
     const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
     const int64_t kslice = K, kbeg = 0;
-#else
-    const int rank = blockIdx.z;
-    const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
-    const int64_t kslice = K / GP_S, kbeg = rank * kslice;
-#endif
     const int64_t ta = min(t0 + g, T - 1), tb = min(t0 + g + 8, T - 1);
     // thread c reads 8 consecutive k per 32 (an mma step takes them as the pairs 0,1 and 2,3: the k order inside a step is
     // free), so the four lanes of a row read 128 contiguous bytes of x and 64 of w, one wide load each
@@ -591,7 +391,6 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
     float acc[GP_NF][4] = {};
     auto bf2 = [](float lo, float hi) { return __floats2bfloat162_rn(lo, hi); };
     auto bits = [](__nv_bfloat162 v) { return *reinterpret_cast<unsigned*>(&v); };
-#if defined(__HIPCC__)
     // Stream w directly per j with unrolled j so acc[GP_NF][4] stays in VGPRs (priv=0 B instead of 592 B scratch).
     for (int64_t k = 0; k < kslice; k += 32) {
         if constexpr (sizeof(In) == 2) {
@@ -600,9 +399,9 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
 #pragma unroll
             for (int j = 0; j < GP_NF; ++j) {
                 const uint4 wv = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    ua.x, ub.x, ua.y, ub.y, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    ua.z, ub.z, ua.w, ub.w, wv.z, wv.w);
             }
         } else {
@@ -627,88 +426,22 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
 #pragma unroll
             for (int j = 0; j < GP_NF; ++j) {
                 const uint4 wv = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    lo0a, lo1a, lo2a, lo3a, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    hi0a, hi1a, hi2a, hi3a, wv.x, wv.y);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    lo0b, lo1b, lo2b, lo3b, wv.z, wv.w);
-                basalt::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
+                wavefire::gpu::mma_m16n8k16_f32_bf16(acc[j][0], acc[j][1], acc[j][2], acc[j][3],
                                                    hi0b, hi1b, hi2b, hi3b, wv.z, wv.w);
             }
         }
     }
-#else
-    float4 qx[GP_AHEAD][4];   // the loads run GP_AHEAD steps of 32 k ahead of the products (a register queue)
-    uint4 qw[GP_AHEAD][GP_NF];
-    auto fetch = [&](int d, int64_t k) {
-        if constexpr (sizeof(In) == 4) {
-            qx[d][0] = *reinterpret_cast<const float4*>(xa + k);
-            qx[d][1] = *reinterpret_cast<const float4*>(xa + k + 4);
-            qx[d][2] = *reinterpret_cast<const float4*>(xb + k);
-            qx[d][3] = *reinterpret_cast<const float4*>(xb + k + 4);
-        } else {   // the eight BF16 values as raw bits in the first two queue slots
-            const uint4 ua = *reinterpret_cast<const uint4*>(xa + k), ub = *reinterpret_cast<const uint4*>(xb + k);
-            qx[d][0] = *reinterpret_cast<const float4*>(&ua);
-            qx[d][2] = *reinterpret_cast<const float4*>(&ub);
-        }
-#pragma unroll
-        for (int j = 0; j < GP_NF; ++j) qw[d][j] = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
-    };
-#pragma unroll
-    for (int d = 0; d < GP_AHEAD; ++d) fetch(d, 32 * d);
-    for (int64_t k = 0; k < kslice; k += 32 * GP_AHEAD) {
-#pragma unroll
-        for (int d = 0; d < GP_AHEAD; ++d) {
-            float4 fx[4];
-            uint4 wv[GP_NF];
-#pragma unroll
-            for (int i = 0; i < 4; ++i) fx[i] = qx[d][i];
-#pragma unroll
-            for (int j = 0; j < GP_NF; ++j) wv[j] = qw[d][j];
-            if (k + 32 * (GP_AHEAD + d) < kslice) fetch(d, k + 32 * (GP_AHEAD + d));
-#pragma unroll
-            for (int step = 0; step < 2; ++step) {   // x = hi + lo, both BF16 (about 17 bits of x), one m16n8k16 each
-                if constexpr (sizeof(In) == 2) {   // BF16 x: the codes themselves, one term
-                    const uint4 ua = *reinterpret_cast<const uint4*>(&fx[0]), ub = *reinterpret_cast<const uint4*>(&fx[2]);
-                    const unsigned h0 = step ? ua.z : ua.x, h1 = step ? ub.z : ub.x, h2 = step ? ua.w : ua.y, h3 = step ? ub.w : ub.y;
-#pragma unroll
-                    for (int j = 0; j < GP_NF; ++j) {
-                        const unsigned b0 = step ? wv[j].z : wv[j].x, b1 = step ? wv[j].w : wv[j].y;
-                        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                                     : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
-                                     : "r"(h0), "r"(h1), "r"(h2), "r"(h3), "r"(b0), "r"(b1));
-                    }
-                    continue;
-                }
-                const float4 xa4 = fx[step], xb4 = fx[2 + step];
-                const __nv_bfloat162 ha0 = bf2(xa4.x, xa4.y), ha1 = bf2(xa4.z, xa4.w);
-                const __nv_bfloat162 hb0 = bf2(xb4.x, xb4.y), hb1 = bf2(xb4.z, xb4.w);
-                const unsigned hi0 = bits(ha0), hi1 = bits(hb0), hi2 = bits(ha1), hi3 = bits(hb1);
-                const unsigned lo0 = bits(bf2(xa4.x - __low2float(ha0), xa4.y - __high2float(ha0)));
-                const unsigned lo1 = bits(bf2(xb4.x - __low2float(hb0), xb4.y - __high2float(hb0)));
-                const unsigned lo2 = bits(bf2(xa4.z - __low2float(ha1), xa4.w - __high2float(ha1)));
-                const unsigned lo3 = bits(bf2(xb4.z - __low2float(hb1), xb4.w - __high2float(hb1)));
-#pragma unroll
-                for (int j = 0; j < GP_NF; ++j) {
-                    const unsigned b0 = step ? wv[j].z : wv[j].x, b1 = step ? wv[j].w : wv[j].y;
-                    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                                 : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
-                                 : "r"(lo0), "r"(lo1), "r"(lo2), "r"(lo3), "r"(b0), "r"(b1));
-                    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                                 : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
-                                 : "r"(hi0), "r"(hi1), "r"(hi2), "r"(hi3), "r"(b0), "r"(b1));
-                }
-            }
-        }
-    }
-#endif
 #pragma unroll
     for (int j = 0; j < GP_NF; ++j) {
         *reinterpret_cast<float2*>(part + (warp * 16 + g) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][0], acc[j][1]);
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
-#if defined(__HIPCC__)
     __syncthreads();
     for (int idx = tid; idx < GP_TT * GP_HV; idx += 128) {
         const int tl = idx / GP_HV, h = idx % GP_HV;
@@ -720,26 +453,6 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
         gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
         beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
     }
-#else
-    cg::cluster_group cluster = cg::this_cluster();
-    cluster.sync();
-    const float* remote[GP_S];
-#pragma unroll
-    for (int q = 0; q < GP_S; ++q) remote[q] = cluster.map_shared_rank(part, q);
-    for (int idx = tid; idx < (GP_TT / GP_S) * GP_HV; idx += 128) {
-        const int tl = rank * (GP_TT / GP_S) + idx / GP_HV, h = idx % GP_HV;
-        float a = 0.f, b = 0.f;
-#pragma unroll
-        for (int q = 0; q < GP_S; ++q) { a += remote[q][tl * GP_LD + h]; b += remote[q][tl * GP_LD + GP_HV + h]; }
-        const int64_t t = tile0 + tl;
-        if (t >= T) continue;
-        const float v = a + dt[h];
-        gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
-        beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
-    }
-    cluster.sync();   // no block leaves while another still reads its partial sums
-#endif
-#endif
 }
 
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
@@ -1138,81 +851,6 @@ __global__ void attn_gate_kernel(const float* __restrict__ attn, const float* __
     out[i] = attn[i] / (1.0f + expf(-g));
 }
 
-// attn_gate_kernel's values of one token's row (block per token) for the out projection.  E4M3: rounded with scale
-// amax / 448 as prefill::fp8::quantize rounds them (bitwise).  Else rounded to BF16 (out16) with the token's largest
-// |value| as stored (rowmax, for prefill::fp4_dense::quantize_amax).
-template <class Q, class A = float, bool E4M3 = true>
-__global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restrict__ attn, const Q* __restrict__ q_full,
-                                                              int n_head, uint8_t* __restrict__ codes, float* __restrict__ scales,
-                                                              __nv_bfloat16* __restrict__ out16 = nullptr,
-                                                              float* __restrict__ rowmax = nullptr) {
-    constexpr int kPer = 8;   // values a thread keeps: n_head * HD <= 256 * 4 * kPer
-    __shared__ float red[8];
-    const int64_t t = blockIdx.x;
-    const int cols = n_head * HD;
-    float4 v[kPer];
-    float m = 0.0f;
-#pragma unroll
-    for (int j = 0; j < kPer; ++j) {
-        const int i = (j * 256 + (int) threadIdx.x) * 4;
-        if (i >= cols) break;
-        const int h = i / HD, d = i % HD;
-        float4 a;
-        if constexpr (sizeof(A) == 4) {
-            a = *reinterpret_cast<const float4*>(attn + t * cols + i);
-        } else {
-            const uint2 u = *reinterpret_cast<const uint2*>(attn + t * cols + i);
-            const float2 x0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.x));
-            const float2 x1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.y));
-            a = make_float4(x0.x, x0.y, x1.x, x1.y);
-        }
-        float4 g;
-        if constexpr (sizeof(Q) == 4) {
-            g = *reinterpret_cast<const float4*>(q_full + (t * n_head + h) * 2 * HD + HD + d);
-        } else {
-            const uint2 u = *reinterpret_cast<const uint2*>(q_full + (t * n_head + h) * 2 * HD + HD + d);
-            const float2 a = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.x));
-            const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.y));
-            g = make_float4(a.x, a.y, b.x, b.y);
-        }
-        const float4 val = make_float4(a.x / (1.0f + expf(-g.x)), a.y / (1.0f + expf(-g.y)),
-                                       a.z / (1.0f + expf(-g.z)), a.w / (1.0f + expf(-g.w)));
-        if constexpr (E4M3) {
-            v[j] = val;
-            m = fmaxf(m, fmaxf(fmaxf(fabsf(val.x), fabsf(val.y)), fmaxf(fabsf(val.z), fabsf(val.w))));
-        } else {
-            const __nv_bfloat162 lo = __floats2bfloat162_rn(val.x, val.y);
-            const __nv_bfloat162 hi = __floats2bfloat162_rn(val.z, val.w);
-            *reinterpret_cast<uint2*>(out16 + t * cols + i) =
-                make_uint2(*reinterpret_cast<const unsigned*>(&lo), *reinterpret_cast<const unsigned*>(&hi));
-            m = fmaxf(m, fmaxf(fmaxf(fabsf(__low2float(lo)), fabsf(__high2float(lo))),
-                               fmaxf(fabsf(__low2float(hi)), fabsf(__high2float(hi)))));
-        }
-    }
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = m;
-    __syncthreads();
-    float amax = 0.0f;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) amax = fmaxf(amax, red[i]);
-    if constexpr (E4M3) {
-        if (threadIdx.x == 0) scales[t] = amax / 448.0f;
-        const float q = amax > 0.0f ? 448.0f / amax : 0.0f;
-#pragma unroll
-        for (int j = 0; j < kPer; ++j) {
-            const int i = (j * 256 + (int) threadIdx.x) * 4;
-            if (i >= cols) break;
-            const __nv_fp8x2_storage_t lo = __nv_cvt_float2_to_fp8x2(make_float2(v[j].x * q, v[j].y * q), __NV_SATFINITE, __NV_E4M3);
-            const __nv_fp8x2_storage_t hi = __nv_cvt_float2_to_fp8x2(make_float2(v[j].z * q, v[j].w * q), __NV_SATFINITE, __NV_E4M3);
-            *reinterpret_cast<uint32_t*>(codes + t * cols + i) = (uint32_t) lo | ((uint32_t) hi << 16);
-        }
-    } else {
-        if (threadIdx.x == 0 && rowmax) rowmax[t] = amax;
-    }
-}
-
-
 }  // namespace
 
 
@@ -1246,17 +884,6 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream) {
     to_bf16_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(x, reinterpret_cast<__nv_bfloat16*>(y), n);
     check("to_bf16");
 }
-void to_f32(const uint16_t* x, float* y, int64_t n, void* stream) {
-    if (n <= 0) return;
-    to_f32_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), y, n);
-    check("to_f32");
-}
-
-void scale_values(float* y, const float* scale, int64_t n, void* stream) {
-    if (n <= 0 || scale == nullptr) return;
-    scale_values_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(y, scale, n);
-    check("scale_values");
-}
 
 void swiglu_scaled(const float* g, const float* u, const float* sg, const float* su, float* h, int64_t rows,
                    int64_t width, int64_t ld_gu, void* stream) {
@@ -1283,7 +910,7 @@ void swiglu_clamped(const float* g, const float* u, float limit, float* h, int64
 
 void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64_t N, int64_t K, void* stream, bool tiles) {
     if (T <= 0) return;
-    if (K % 8 != 0) { basalt::log::error("basalt", "bf16_rows_dot: K %lld", (long long) K); std::exit(1); }
+    if (K % 8 != 0) { wavefire::log::error("wavefire", "bf16_rows_dot: K %lld", (long long) K); std::exit(1); }
     if (tiles && N <= 64 && K >= 1024 && K % RT_KC == 0) {   // few outputs over a long K: a warp per 8 outputs, x staged once
         bf16_rows_dot_tiles_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + 8 * RT_W - 1) / (8 * RT_W))), 32 * RT_W, 0,
                                      (cudaStream_t) stream>>>(x, w, y, T, N, K);
@@ -1297,7 +924,7 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
 
 void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N, int64_t K, void* stream) {
     if (T <= 0) return;
-    if (K % FD_K != 0) { basalt::log::error("basalt", "f32_rows_dot: K %lld", (long long) K); std::exit(1); }
+    if (K % FD_K != 0) { wavefire::log::error("wavefire", "f32_rows_dot: K %lld", (long long) K); std::exit(1); }
     if (K % 32 == 0 && (((uintptr_t) x | (uintptr_t) w) & 15) == 0) {
         if (T < 1024) {
             f32_rows_dot_cpasync_kernel<16, 32, 32, 3, 8, 8, 6>
@@ -1320,14 +947,10 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
-        basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
+        wavefire::log::error("wavefire", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-#if defined(BASALT_BACKEND_HIP)
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, 1);
-#else
-    const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S);
-#endif
     if (HV == 32) gdn_gating_proj_kernel<float, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
     else gdn_gating_proj_kernel<float, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
     check("gdn_gating_proj");
@@ -1336,14 +959,10 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
-        basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
+        wavefire::log::error("wavefire", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-#if defined(BASALT_BACKEND_HIP)
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, 1);
-#else
-    const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S);
-#endif
     const auto* xb = reinterpret_cast<const __nv_bfloat16*>(x);
     if (HV == 32) gdn_gating_proj_kernel<__nv_bfloat16, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
     else gdn_gating_proj_kernel<__nv_bfloat16, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
@@ -1381,7 +1000,7 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
                      int64_t cap, const int32_t* cell0_dev, KvInt8 q8, KvFar far_kv) {
     if (T <= 0) return;
     if (rope.rot <= 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare: a rotary width of %d in %d-wide heads", rope.rot, hd);
+        wavefire::log::error("wavefire", "attn_qk_prepare: a rotary width of %d in %d-wide heads", rope.rot, hd);
         std::exit(1);
     }
     const dim3 grid((unsigned) T, (unsigned) (n_head + n_kv));
@@ -1398,28 +1017,12 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
     check("attn_qk_prepare");
 }
 
-void attn_qk_prepare_segs_dev(const float* q_full, const float* k, const float* v, const float* q_norm, const float* k_norm,
-                              float eps, const RopeSpec& rope, const int32_t* pos, int rows, int n_head, int n_kv,
-                              float* q_out, const AttnBatchMeta* meta, const AttnSegKv* kv, int kv_stride, void* stream) {
-    if (rows <= 0 || !meta || !kv || kv_stride < 1 || rope.rot <= 0 || rope.rot > 256 || rope.rot % 2) {
-        basalt::log::error("basalt", "attn_qk_prepare_segs_dev: invalid arguments");
-        std::exit(1);
-    }
-    const dim3 grid((unsigned) rows, (unsigned) (n_head + n_kv));
-    const RopeSpec r = rope_tables(rope);
-    const DevPrepSegs segs{meta, kv, kv_stride};
-    launch_pdl(attn_qk_prepare_kernel<256, float, float, DevPrepSegs>, grid, dim3(256), 0, (cudaStream_t) stream, q_full, k, v,
-               q_norm, k_norm, eps, r, pos, n_head, n_kv, q_out, (__half*) nullptr, (__half*) nullptr, (int64_t) 0, 512,
-               (int64_t) 0, (const int32_t*) nullptr, KvInt8{}, KvFar{}, segs);
-    check("attn_qk_prepare_segs_dev");
-}
-
 void attn_qk_prepare_segs(const float* q_full, const float* k, const float* v, const float* q_norm, const float* k_norm,
                           float eps, const RopeSpec& rope, const int32_t* pos, int n_head, int n_kv, float* q_out,
                           const PrepSegs& segs, void* stream, int hd, bool gated, int64_t cap) {
     if (segs.n < 1 || segs.n > kWindowSegsMax || segs.row0[segs.n] <= 0 || rope.rot <= 0 || rope.rot > hd || rope.rot % 2 ||
         (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare_segs: invalid arguments");
+        wavefire::log::error("wavefire", "attn_qk_prepare_segs: invalid arguments");
         std::exit(1);
     }
     const dim3 grid((unsigned) segs.row0[segs.n], (unsigned) (n_head + n_kv));
@@ -1442,7 +1045,7 @@ void attn_qk_prepare_bf16(const uint16_t* q_full, const uint16_t* k, const uint1
                           int hd, bool gated, int64_t cap) {
     if (T <= 0) return;
     if (rope.rot <= 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
-        basalt::log::error("basalt", "attn_qk_prepare_bf16: a rotary width of %d in %d-wide heads", rope.rot, hd);
+        wavefire::log::error("wavefire", "attn_qk_prepare_bf16: a rotary width of %d in %d-wide heads", rope.rot, hd);
         std::exit(1);
     }
     const dim3 grid((unsigned) T, (unsigned) (n_head + n_kv));
@@ -1491,7 +1094,7 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
                     void* stream, const float* u_scale, const float* c_scale, float* pairs, const SelectorRows& sel) {
     if (n <= 0) return;
     if (top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_path: %d candidates of rank %d", top, rank);
+        wavefire::log::error("wavefire", "candidate_path: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
     const cudaStream_t st = (cudaStream_t) stream;
@@ -1515,7 +1118,7 @@ void candidate_path_slots(const float* lp_rows, int stride, int top, const float
                           const SelectorRows& sel, const CandidateDraw* draws) {
     if (n <= 0 || nslots <= 0) return;
     if (top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_path_slots: %d candidates of rank %d", top, rank);
+        wavefire::log::error("wavefire", "candidate_path_slots: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
     candidate_path_kernel<<<nslots, rank, 0, (cudaStream_t) stream>>>(
@@ -1682,248 +1285,12 @@ void candidate_tree(const float* lp_rows, int stride, int top, const float* h, c
                     int rank, const int32_t* anchor, int max_depth, int n_nodes, DraftTree* out, void* stream,
                     const float* u_scale, const float* c_scale) {
     if (n_nodes <= 0 || n_nodes > 32 || top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
-        basalt::log::error("basalt", "candidate_tree: invalid n_nodes=%d top=%d rank=%d", n_nodes, top, rank);
+        wavefire::log::error("wavefire", "candidate_tree: invalid n_nodes=%d top=%d rank=%d", n_nodes, top, rank);
         std::exit(1);
     }
     candidate_tree_kernel<<<1, rank, (size_t) rank * sizeof(float), (cudaStream_t) stream>>>(
         lp_rows, stride, top, h, pred, succ, rank, anchor, max_depth, n_nodes, out, u_scale, c_scale);
     check("candidate_tree");
-}
-
-__global__ void compact_tree_rec_kernel(float* __restrict__ dacc, int H, float* __restrict__ rec_h,
-                                        float* __restrict__ rec_qkv, float* __restrict__ rec_gate,
-                                        float* __restrict__ rec_beta, int n_gdn, int batch_stride, int C, int HV,
-                                        TreePath path) {
-    const int bi = (int) blockIdx.x;
-    const int tid = (int) threadIdx.x;
-    if (bi < n_gdn) {
-        const size_t bc = (size_t) bi * batch_stride * C;
-        const size_t bv = (size_t) bi * batch_stride * HV;
-        for (int k = 1; k < path.len; ++k) {
-            const int src = path.idx[k];
-            if (src != k) {
-                for (int i = tid; i < C; i += blockDim.x) {
-                    rec_h[bc + (size_t) k * C + i] = rec_h[bc + (size_t) src * C + i];
-                    rec_qkv[bc + (size_t) k * C + i] = rec_qkv[bc + (size_t) src * C + i];
-                }
-                for (int i = tid; i < HV; i += blockDim.x) {
-                    rec_gate[bv + (size_t) k * HV + i] = rec_gate[bv + (size_t) src * HV + i];
-                    rec_beta[bv + (size_t) k * HV + i] = rec_beta[bv + (size_t) src * HV + i];
-                }
-            }
-            __syncthreads();
-        }
-    } else if (dacc != nullptr) {
-        for (int k = 1; k < path.len; ++k) {
-            const int src = path.idx[k];
-            if (src != k) {
-                for (int i = tid; i < H; i += blockDim.x)
-                    dacc[(size_t) k * H + i] = dacc[(size_t) src * H + i];
-            }
-            __syncthreads();
-        }
-    }
-}
-
-void compact_tree_rec(float* dacc, int H, float* rec_h, float* rec_qkv, float* rec_gate, float* rec_beta, int n_gdn,
-                      int batch_stride, int C, int HV, TreePath path, void* stream) {
-    if (path.len <= 1) return;
-    compact_tree_rec_kernel<<<(unsigned) (n_gdn + 1), 256, 0, (cudaStream_t) stream>>>(
-        dacc, H, rec_h, rec_qkv, rec_gate, rec_beta, n_gdn, batch_stride, C, HV, path);
-    check("compact_tree_rec");
-}
-
-__global__ void compact_tree_kv_kernel(KvCompactPlan plan, int64_t pos0, TreePath path) {
-    const int bi = (int) blockIdx.x;
-    const int tid = (int) threadIdx.x;
-    uint8_t* base = plan.ptr[bi];
-    const size_t st = plan.stride[bi];
-    const uint32_t nb = plan.bytes[bi];
-    const bool aligned4 = (((uintptr_t) base | st | nb) & 3u) == 0;
-    for (int k = 1; k < path.len; ++k) {
-        const int src = path.idx[k];
-        if (src != k) {
-            uint8_t* dst_p = base + (size_t) (pos0 + k) * st;
-            const uint8_t* src_p = base + (size_t) (pos0 + src) * st;
-            if (aligned4) {
-                uint32_t* d4 = reinterpret_cast<uint32_t*>(dst_p);
-                const uint32_t* s4 = reinterpret_cast<const uint32_t*>(src_p);
-                const uint32_t n4 = nb >> 2;
-                for (uint32_t i = (uint32_t) tid; i < n4; i += (uint32_t) blockDim.x) d4[i] = s4[i];
-            } else {
-                for (uint32_t i = (uint32_t) tid; i < nb; i += (uint32_t) blockDim.x) dst_p[i] = src_p[i];
-            }
-        }
-        __syncthreads();
-    }
-}
-
-void compact_tree_kv(const KvCompactPlan& plan, int64_t pos0, TreePath path, void* stream) {
-    if (path.len <= 1 || plan.n_planes <= 0) return;
-    compact_tree_kv_kernel<<<(unsigned) plan.n_planes, 256, 0, (cudaStream_t) stream>>>(plan, pos0, path);
-    check("compact_tree_kv");
-}
-
-__global__ void tree_verify_sample_kernel(const float* __restrict__ logits, int n_vocab, int T,
-                                          const DraftTree* __restrict__ tree, const int32_t* __restrict__ fallback_picks,
-                                          float temperature, uint64_t seed, uint64_t counter,
-                                          TreeVerifyOut* __restrict__ out) {
-    __shared__ float s_red[8];
-    __shared__ int32_t s_children[32];
-    __shared__ int32_t s_child_tok[32];
-    __shared__ float s_child_q[32];
-    __shared__ int32_t s_n_children;
-    __shared__ int32_t s_cur;
-    __shared__ int32_t s_acc_child;
-    __shared__ int32_t s_done;
-    __shared__ float s_max_l;
-    __shared__ float s_inv_z;
-    __shared__ float s_res_mass;
-    __shared__ float s_thr;
-    __shared__ int32_t s_bonus;
-    __shared__ float s_thread_sum[256];
-
-    const int tid = (int) threadIdx.x;
-    const int lane = tid & 31, warp = tid >> 5;
-    const float inv_t = 1.0f / temperature;
-    if (tid == 0) {
-        s_cur = 0;
-        s_done = 0;
-        out->len = 0;
-    }
-    __syncthreads();
-
-    for (int step = 0; step < T; ++step) {
-        if (s_done) break;
-        const int cur = s_cur;
-        if (tid == 0) {
-            out->path[step] = cur;
-            int nc = 0;
-            for (int c = cur + 1; c < T; ++c) {
-                if (tree->parent[c] == cur) {
-                    s_children[nc] = c;
-                    s_child_tok[nc] = tree->tokens[c];
-                    s_child_q[nc] = tree->edge_p[c];
-                    ++nc;
-                }
-            }
-            s_n_children = nc;
-            if (nc == 0) {
-                out->tokens[step] = fallback_picks[cur];
-                out->len = step + 1;
-                s_done = 1;
-            }
-        }
-        __syncthreads();
-        if (s_done) break;
-
-        const float* row = logits + (size_t) cur * (size_t) n_vocab;
-        float mx = -INFINITY;
-        for (int i = tid; i < n_vocab; i += 256) mx = fmaxf(mx, row[i]);
-        for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
-        if (lane == 0) s_red[warp] = mx;
-        __syncthreads();
-        if (tid == 0) {
-            float m = -INFINITY;
-            for (int w = 0; w < 8; ++w) m = fmaxf(m, s_red[w]);
-            s_max_l = m;
-        }
-        __syncthreads();
-
-        const float max_l = s_max_l;
-        float z = 0.0f;
-        for (int i = tid; i < n_vocab; i += 256) z += expf((row[i] - max_l) * inv_t);
-        for (int o = 16; o > 0; o >>= 1) z += __shfl_xor_sync(0xffffffffu, z, o);
-        if (lane == 0) s_red[warp] = z;
-        __syncthreads();
-        if (tid == 0) {
-            float tot = 0.0f;
-            for (int w = 0; w < 8; ++w) tot += s_red[w];
-            s_inv_z = tot > 0.0f ? 1.0f / tot : 0.0f;
-            const int nc = s_n_children;
-            const uint64_t ctr = counter + (uint64_t) tree->depth[cur];
-            int acc = -1;
-            for (int j = 0; j < nc; ++j) {
-                const int32_t tok = s_child_tok[j];
-                const float p_c = expf((row[tok] - max_l) * inv_t) * s_inv_z;
-                const float q_c = s_child_q[j];
-                const float u = philox_uniform(seed, ctr, kPhiloxKeep + (uint32_t) j);
-                if (q_c > 0.0f && (p_c >= q_c || u * q_c < p_c)) {
-                    acc = s_children[j];
-                    break;
-                }
-            }
-            s_acc_child = acc;
-            if (acc >= 0) {
-                out->tokens[step] = tree->tokens[acc];
-                out->len = step + 1;
-                s_cur = acc;
-            }
-        }
-        __syncthreads();
-        if (s_acc_child >= 0) continue;
-
-        // No child accepted: draw bonus token from residual max(p(i) - q_children(i), 0)
-        const int nc = s_n_children;
-        const float inv_z = s_inv_z;
-        auto q_of = [&](int i) {
-            float q = 0.0f;
-            for (int j = 0; j < nc; ++j)
-                if (s_child_tok[j] == i) q += s_child_q[j];
-            return q;
-        };
-        float my_mass = 0.0f;
-        for (int i = tid; i < n_vocab; i += 256) {
-            const float p = expf((row[i] - max_l) * inv_t) * inv_z;
-            my_mass += fmaxf(p - q_of(i), 0.0f);
-        }
-        s_thread_sum[tid] = my_mass;
-        __syncthreads();
-        if (tid == 0) {
-            float tot = 0.0f;
-            for (int t = 0; t < 256; ++t) tot += s_thread_sum[t];
-            s_res_mass = tot;
-            const uint64_t ctr = counter + (uint64_t) tree->depth[cur];
-            s_thr = philox_uniform(seed, ctr) * tot;
-            s_bonus = fallback_picks[cur];
-        }
-        __syncthreads();
-        if (s_res_mass > 0.0f) {
-            if (tid == 0) {
-                float prefix = 0.0f;
-                int chosen_t = 255;
-                for (int t = 0; t < 256; ++t) {
-                    if (prefix + s_thread_sum[t] >= s_thr) { chosen_t = t; break; }
-                    prefix += s_thread_sum[t];
-                }
-                float rem = s_thr - prefix;
-                for (int i = chosen_t; i < n_vocab; i += 256) {
-                    const float p = expf((row[i] - max_l) * inv_t) * inv_z;
-                    const float r = fmaxf(p - q_of(i), 0.0f);
-                    if (r > 0.0f) {
-                        s_bonus = i;
-                        if (rem <= r) break;
-                        rem -= r;
-                    }
-                }
-            }
-        }
-        __syncthreads();
-        if (tid == 0) {
-            out->tokens[step] = s_bonus;
-            out->len = step + 1;
-            s_done = 1;
-        }
-        __syncthreads();
-    }
-}
-
-void tree_verify_sample(const float* logits, int n_vocab, int T, const DraftTree* tree, const int32_t* fallback_picks,
-                        float temperature, uint64_t seed, uint64_t counter, TreeVerifyOut* out, void* stream) {
-    if (T <= 0 || T > 32) return;
-    tree_verify_sample_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(
-        logits, n_vocab, T, tree, fallback_picks, temperature, seed, counter, out);
-    check("tree_verify_sample");
 }
 
 void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, int n_head, void* stream) {
@@ -1933,78 +1300,4 @@ void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, in
     check("attn_gate");
 }
 
-void attn_gate_e4m3(const float* attn, const float* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream) {
-    if (T <= 0) return;
-    if (n_head * HD > 256 * 4 * 8) {
-        basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
-        std::abort();
-    }
-    attn_gate_token_kernel<float><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(attn, q_full, n_head, codes, scales);
-    check("attn_gate_e4m3");
-}
-void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales,
-                    void* stream) {
-    if (T <= 0) return;
-    if (n_head * HD > 256 * 4 * 8) {
-        basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
-        std::abort();
-    }
-    attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
-    check("attn_gate_e4m3");
-}
-void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream) {
-    if (T <= 0) return;
-    if (n_head * HD > 256 * 4 * 8) {
-        basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
-        std::abort();
-    }
-    attn_gate_token_kernel<__nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
-    check("attn_gate_e4m3");
-}
-void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
-                    void* stream) {
-    if (T <= 0) return;
-    if (n_head * HD > 256 * 4 * 8) {
-        basalt::log::error("basalt", "attn_gate_bf16: %d heads", n_head);
-        std::abort();
-    }
-    attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr,
-        nullptr, reinterpret_cast<__nv_bfloat16*>(out), rowmax);
-    check("attn_gate_bf16");
-}
-void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
-                    void* stream) {
-    if (T <= 0) return;
-    if (n_head * HD > 256 * 4 * 8) {
-        basalt::log::error("basalt", "attn_gate_bf16: %d heads", n_head);
-        std::abort();
-    }
-    attn_gate_token_kernel<__nv_bfloat16, float, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr, nullptr,
-        reinterpret_cast<__nv_bfloat16*>(out), rowmax);
-    check("attn_gate_bf16");
-}
-
-// ---- q8_1 activations back to fp32 ------------------------------------------------------------------------------
-// A projection that multiplies fp32 activations by BF16 rows needs the values the q8_1 paths multiply, not the mix's
-// own fp32 output: dequantizing the blocks keeps a BF16-weight path comparable with a Q8_0 one bit for bit, at the
-// cost of one pass over the rows.
-__global__ void dequant_q8_1_rows_kernel(const block_q8_1* __restrict__ xq, float* __restrict__ out, long long n) {
-    const long long i = (long long) blockIdx.x * (long long) blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const block_q8_1* b = xq + (i >> 5);
-    out[i] = __half2float(b->data.d) * (float) b->qs[i & 31];
-}
-
-void dequant_q8_1_rows(const void* xq, float* out, int64_t n, void* stream) {
-    if (xq == nullptr || out == nullptr || n <= 0) return;
-    const unsigned blocks = (unsigned) ((n + 255) / 256);
-    dequant_q8_1_rows_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const block_q8_1*>(xq), out, (long long) n);
-    check("dequant_q8_1_rows");
-}
-
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

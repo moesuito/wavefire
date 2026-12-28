@@ -24,12 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 STOPS = (6, 17, 40)
 
 
-def default_fixtures(model: str) -> Path:
-    base = ROOT / "data" / "bench"
-    low = Path(model).name.lower()
-    if "inkling" in low and (base / "inkling2" / "conv.ids").is_file():
-        return base / "inkling2"
-    return base
+def default_fixtures() -> Path:
+    return ROOT / "data" / "bench"
 
 
 class Engine:
@@ -91,11 +87,11 @@ def main() -> int:
     args, extra = ap.parse_known_args()
     if extra and extra[0] == "--":
         extra = extra[1:]
-    fixtures = Path(args.fixtures) if args.fixtures else default_fixtures(args.model)
+    fixtures = Path(args.fixtures) if args.fixtures else default_fixtures()
     prompt = [int(t) for t in (fixtures / "conv.ids").read_text().splitlines()[0].split(",") if t.strip()][:200]
 
     failures = 0
-    with tempfile.TemporaryDirectory(prefix="basalt_batch_stop_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="wavefire_batch_stop_") as tmp:
         eng = Engine([args.engine, "--model", args.model, "--serve", "--max-running", "2", "--spec", "1",
                       "--prompt-cache", "1", "--max-context", "4096", *extra], Path(tmp) / "engine.log")
         try:

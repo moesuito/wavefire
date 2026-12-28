@@ -1,14 +1,14 @@
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 // The FP32-activation MMVF implementation below is adapted from llama.cpp
@@ -133,11 +133,7 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* __restrict__ x, int64_t 
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             if (r0 + r >= n_out) break;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
             const uint32_t weight = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(w + (size_t) (r0 + r) * n_in) + pair);
-#else
-            const uint32_t weight = reinterpret_cast<const uint32_t*>(w + (size_t) (r0 + r) * n_in)[pair];
-#endif
             const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
 #pragma unroll
             for (int k = 0; k < NT; ++k) {
@@ -277,7 +273,6 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
     // the weights are constant data: each row's first pair is staged and the rest are pulled into L2 before pdl_wait, so
     // the rows' bytes arrive during the previous kernel's tail
     const int npairs = n_in / 2;
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
     __shared__ float partials[R][NT][32];
     if constexpr (BLOCK_SIZE > 32) {
         if (t < 32)
@@ -363,49 +358,6 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
             }
         }
     }
-#else
-    uint32_t first_weight[R];
-#pragma unroll
-    for (int r = 0; r < R; ++r) {
-        first_weight[r] = t < npairs ? wr[r][t] : 0u;
-#if !defined(__HIPCC__)
-        for (int pair = t + BLOCK_SIZE; pair < npairs; pair += BLOCK_SIZE)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(wr[r] + pair));
-#endif
-    }
-    pdl_wait();
-    __shared__ float partials[R][NT][32];
-    if constexpr (BLOCK_SIZE > 32) {
-        if (t < 32)
-#pragma unroll
-            for (int r = 0; r < R; ++r)
-#pragma unroll
-                for (int k = 0; k < NT; ++k) partials[r][k][t] = 0.0f;
-        __syncthreads();
-    }
-    float acc[R][NT];
-#pragma unroll
-    for (int r = 0; r < R; ++r)
-#pragma unroll
-        for (int k = 0; k < NT; ++k) acc[r][k] = 0.0f;
-    for (int pair = t; pair < npairs; pair += BLOCK_SIZE) {
-        float2 in[NT];
-#pragma unroll
-        for (int k = 0; k < NT; ++k)
-            in[k] = k < n_tok ? reinterpret_cast<const float2*>(x + (size_t) k * ldx)[pair] : make_float2(0.f, 0.f);
-#pragma unroll
-        for (int r = 0; r < R; ++r) {
-            if (r0 + r >= n_out) break;
-            const uint32_t weight = pair == t ? first_weight[r] : wr[r][pair];
-            const float a = f32_from_bf16((uint16_t) weight), b = f32_from_bf16((uint16_t) (weight >> 16));
-#pragma unroll
-            for (int k = 0; k < NT; ++k) {
-                acc[r][k] = __fmaf_rn(a, in[k].x, acc[r][k]);
-                acc[r][k] = __fmaf_rn(b, in[k].y, acc[r][k]);
-            }
-        }
-    }
-#endif
     constexpr int P = R * NT;
     static_assert(P <= 32 && (P & (P - 1)) == 0, "the items of a block reduce as one warp's scatter");
     float p_acc[P];
@@ -434,7 +386,6 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
     }
 }
 
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 // bf16_gemv_fp32_mmvf_pair for 2048 inputs on RDNA 4, the one-row call's bits at every width: a block keeps its tile's NT
 // tokens in registers (four pairs a thread) for all of its RB rows, so an activation is read once for RB rows and a weight
 // once a tile, streamed straight to registers.  Rows go 32 / NT at a time; their 32 sums leave a warp together.
@@ -499,7 +450,6 @@ __global__ void __launch_bounds__(256, 2) bf16_f32_mmvf_pair_x2048_kernel(const 
         }
     }
 }
-#endif
 
 int sm_count() {
     static int sms[64] = {};
@@ -512,23 +462,6 @@ int sm_count() {
         sms[dev] = v > 0 ? v : 1;
     }
     return sms[dev];
-}
-
-bool is_gfx11() {
-#if defined(BASALT_BACKEND_HIP)
-    static int cached[64] = {};
-    int dev = 0;
-    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return false;
-    int v = cached[dev];
-    if (v != 0) return v > 0;
-    hipDeviceProp_t prop{};
-    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-              (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0);
-    cached[dev] = ok ? 1 : -1;
-    return ok;
-#else
-    return false;
-#endif
 }
 
 }  // namespace
@@ -630,8 +563,7 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_pair: even n_in/ldx, aligned pointers, rows in both");
     const cudaStream_t st = (cudaStream_t) stream;
     const int n_out = (int) (n0 + n1);
-#if defined(BASALT_BACKEND_HIP)
-    if (n_in == 2048 && !is_gfx11()) {
+    if (n_in == 2048) {
         constexpr int RB = 8;
         const dim3 g((unsigned) ((n_out + RB - 1) / RB), (unsigned) ((n_tok + 15) / 16));
         if (n_tok <= 4) launch_pdl(bf16_f32_mmvf_pair_x2048_kernel<4, RB>, g, dim3(256), 0, st, x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_tok);
@@ -641,13 +573,11 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         if (e != cudaSuccess) throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_pair launch: ") + cudaGetErrorString(e));
         return;
     }
-#endif
     const unsigned tiles = (unsigned) ((n_tok + 7) / 8);
     // one tile: as few rows a block as keep the launch to one wave; wider windows: the multi kernel's choice
     const int sms = sm_count();
     const int rows = tiles >= 4 ? 4 : tiles > 1 ? 2 :
-        (is_gfx11() ? (n_out <= 3 * sms ? 1 : n_out <= 6 * sms ? 2 : 4)
-                    : (n_out <= sms ? 1 : n_out <= 2 * sms ? 2 : 4));
+        n_out <= sms ? 1 : n_out <= 2 * sms ? 2 : 4;
     const dim3 grid((unsigned) ((n_out + rows - 1) / rows), tiles);
     const int ni = (int) n_in, n0i = (int) n0, n1i = (int) n1;
 #define MMVF_P(N, NT, R) launch_pdl(bf16_f32_mmvf_pair_kernel<N, NT, R>, grid, dim3(N), 0, st, x, ldx, w0, y0, ldy0, n0i, \
@@ -673,4 +603,4 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
         throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_pair launch: ") + cudaGetErrorString(result));
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

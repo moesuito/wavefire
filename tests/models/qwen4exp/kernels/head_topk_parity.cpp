@@ -6,11 +6,11 @@
 //   rows are distinct and in range, and each score is within a float rounding of the column's exact FP64 dot.
 //
 //   build/head_topk_parity [--dump FILE | --compare FILE]
-#include "basalt/kernels/head_topk.hpp"
-#include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
+#include "wavefire/kernels/head_topk.hpp"
+#include "wavefire/models/qwen4exp/kernels/i8p_head.hpp"
 
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -32,11 +32,11 @@ namespace {
         }                                                                                        \
     } while (0)
 
-namespace ht = basalt::kernels::head_topk;
+namespace ht = wavefire::kernels::head_topk;
 constexpr int K = ht::kHidden, R = 40960, CMAX = 128;
 
 // the head as its kernels take it
-void prepare_head(void* plane, int rows) { basalt::kernels::i8p_pack(plane, K, rows, nullptr); }
+void prepare_head(void* plane, int rows) { wavefire::kernels::i8p_pack(plane, K, rows, nullptr); }
 
 int fails = 0;
 

@@ -1,12 +1,12 @@
 // src/core/weights.cpp - the dense-weight loader.  See the header for the engine-vs-pack distinction.
-#include "basalt/core/weights.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/core/load_progress.hpp"
+#include "wavefire/core/weights.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/core/load_progress.hpp"
 
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -16,7 +16,7 @@
 #include <cstring>
 #include <limits>
 
-namespace basalt::core {
+namespace wavefire::core {
 namespace {
 
 bool add_u64(uint64_t a, uint64_t b, uint64_t& out) {
@@ -523,4 +523,4 @@ bool WeightTable::set_native(const std::string& name, const void* data, int type
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

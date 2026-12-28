@@ -1,5 +1,5 @@
-// src/vision/video.cpp - see basalt/vision/video.hpp.
-#include "basalt/vision/video.hpp"
+// src/vision/video.cpp - see wavefire/vision/video.hpp.
+#include "wavefire/vision/video.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,9 +14,9 @@
 #include <mutex>
 #include <thread>
 
-#include "basalt/vision/ffmpeg_api.hpp"
+#include "wavefire/vision/ffmpeg_api.hpp"
 
-namespace basalt::vision {
+namespace wavefire::vision {
 
 namespace {
 // What NVDEC takes for frames of `px` pixels: its surfaces (the reference frames and the output pool, about 40 frames
@@ -118,29 +118,6 @@ void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, cons
 }
 
 Image video_frame_to_canvas(const Image& frame, Size canvas) { return resize_bicubic_to(frame, canvas.w, canvas.h); }
-
-int64_t video_nvdec_bytes(const std::string& path) {
-    std::string why;
-    const Ffmpeg* F = ffmpeg(why);
-    if (F == nullptr) return -1;
-    ff::AVFormatContext* fmt = nullptr;
-    if (F->avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) return -1;
-    int64_t need = -1;
-    const ff::AVCodec* dec = nullptr;
-    if (F->avformat_find_stream_info(fmt, nullptr) >= 0) {
-        const int index = F->av_find_best_stream(fmt, ff::kMediaTypeVideo, -1, -1, &dec, 0);
-        ff::AVStream* const* streams = ff::field<ff::AVStream**>(fmt, ff::kFmtStreams);
-        if (index >= 0 && (unsigned) index < ff::field<unsigned>(fmt, ff::kFmtNbStreams) && streams != nullptr) {
-            const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(streams[index], F->abi.st_codecpar);
-            if (par != nullptr) {
-                const int pw = ff::field<int>(par, F->abi.par_width), ph = ff::field<int>(par, F->abi.par_height);
-                if (pw > 0 && ph > 0) need = nvdec_need((int64_t) pw * ph);
-            }
-        }
-    }
-    F->avformat_close_input(&fmt);
-    return need;
-}
 
 bool parse_encv(const std::string& line, std::string& video, std::string& output, VideoOptions& o, std::string& err) {
     std::vector<std::string> words;
@@ -622,4 +599,4 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
 
 }  // namespace
 
-}  // namespace basalt::vision
+}  // namespace wavefire::vision

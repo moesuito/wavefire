@@ -3,14 +3,14 @@
 // head), the norms as fp32 factors made from their BF16 weights at load.
 #pragma once
 
-#include "basalt/core/pooled_kv.hpp"
-#include "basalt/model/adapter.hpp"
-#include "basalt/model/memory_plan.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/model/batch_driver.hpp"
-#include "basalt/model/split_hooks.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/core/pooled_kv.hpp"
+#include "wavefire/model/adapter.hpp"
+#include "wavefire/model/memory_plan.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/model/batch_driver.hpp"
+#include "wavefire/model/split_hooks.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "models/museglimmer/split.hpp"
 #include "models/museglimmer/vision/encoder.hpp"
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 constexpr int64_t kDefaultContext = 8192;
 /// The layers whose residual outputs the DFlash 2 drafter reads (its target_layer_ids), tap j after layer kTapLayers[j].
@@ -198,4 +198,4 @@ uint64_t drafter_card_bytes(const Pack& pack);
 /// The split-K workspace of the decode window's products (floats of partial sums, tickets).
 void window_workspace(const Geometry& g, size_t& partial, size_t& tickets);
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

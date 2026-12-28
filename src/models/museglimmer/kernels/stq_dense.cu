@@ -3,11 +3,11 @@
 // Weight-stationary T = 9..64 kernels live in stq_dense_ws.cu so every TU stays compact and compiles quickly.
 // All T in 1..64 execute the exact same per-warp K-block partition (NWARP = 4), the exact same mma.m16n8k16
 // accumulation order, and the exact same warp reduction order, guaranteeing bit-identical rows across T and position.
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "stq_dense_internal.cuh"
 #include "stq_prompt_internal.cuh"
 
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -18,10 +18,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
-namespace bk = basalt::kernels;
+namespace bk = wavefire::kernels;
 using namespace stq_detail;
 
 void check_cuda(const char* what) {
@@ -135,9 +135,7 @@ __global__ void __launch_bounds__(kHad) stq_dense_in_kernel(const void* x, bool 
 template<class Policy>
 __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, int warp, int lane,
                                          float (*part)[kDecodeWarps][8][16], uint32_t (*wsmem)[kDecodeStages][256]
-#if defined(BASALT_HIP_GFX12)
                                          , uint32_t (*apack)[2][32][4]
-#endif
                                          ) {
     using LW = typename Policy::LW;
     const int pbands = a.rows / 32, m = (int) bx / pbands, pb = (int) bx % pbands;
@@ -149,7 +147,6 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
     const int b0 = warp * nb / kDecodeWarps, b1 = (warp + 1) * nb / kDecodeWarps;
     const uint32_t* pair_tiles = (m == 0 ? a.w0 : a.w1) + (size_t) pb * (size_t) kt_n * (size_t) n;
 
-#if defined(BASALT_HIP_GFX12)
     bk::pdl_wait();
     const int l_r = lane & 15, l_h = lane >> 4;
     const int t_act = min(l_r, a.T - 1);
@@ -177,8 +174,8 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
         RawWord p0 = half_word(2 * b0, q0), p1 = half_word(2 * b0, q1);
 #pragma unroll 1
         for (int b = b0; b < b1; ++b) {
-            basalt::gpu::wmma_v8f32 dh0 = {0, 0, 0, 0, 0, 0, 0, 0};
-            basalt::gpu::wmma_v8f32 dh1 = {0, 0, 0, 0, 0, 0, 0, 0};
+            wavefire::gpu::wmma_v8f32 dh0 = {0, 0, 0, 0, 0, 0, 0, 0};
+            wavefire::gpu::wmma_v8f32 dh1 = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll 1
             for (int half = 0; half < 2; ++half) {
                 store_half(p0, p1);
@@ -200,7 +197,7 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
                     for (int j = 0; j < LW::NW; ++j) w1[j] = t1[lw.idx[j]];
                     Policy::frag(lw, w0, pp, af0);
                     Policy::frag(lw, w1, pp, af1);
-                    basalt::gpu::wmma_v8f16 va0, va1;
+                    wavefire::gpu::wmma_v8f16 va0, va1;
                     wmma_pack_a_pair_lds_gfx12(af0, af1, va0, va1, apack[warp], lane);
                     wmma_accum_gfx12(dh0, va0, h[i]);
                     wmma_accum_gfx12(dh1, va1, h[i]);
@@ -219,85 +216,6 @@ __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, in
             part[1][warp][l_r][rbase + r] = rh1[r];
         }
     }
-#else
-    auto issue_half = [&](int stage, int hidx) {
-        const uint4* src4 = (const uint4*) (pair_tiles + (size_t) (4 * hidx) * (size_t) n);
-        uint4* dst4 = (uint4*) wsmem[warp][stage];
-        if (lane < n) cp_async_cg_16(dst4 + lane, src4 + lane);
-        if constexpr (!Policy::kStatic || Policy::kN > 32) {
-            if (lane + 32 < n) cp_async_cg_16(dst4 + lane + 32, src4 + lane + 32);
-        }
-        cp_async_commit();
-    };
-    if (b0 < b1) issue_half(0, 2 * b0);
-    bk::pdl_wait();
-
-    const int gid = lane >> 2, tig = lane & 3;
-    const int eb = gid, ec0 = 2 * tig, ec1 = ec0 + 1;
-    const int t_act = min(eb, a.T - 1), c0 = min(ec0, a.T - 1), c1 = min(ec1, a.T - 1);
-    const int kt_stride = a.T * 4;
-    const uint2* __restrict__ xh =
-        (const uint2*) a.hi + ((size_t) m * (size_t) kt_n * (size_t) a.T + (size_t) t_act) * 4u + tig;
-    const float* __restrict__ inv_m = a.inv + (size_t) m * (size_t) nb * (size_t) a.T;
-
-    float rh0[4] = {0.f, 0.f, 0.f, 0.f};
-    float rh1[4] = {0.f, 0.f, 0.f, 0.f};
-
-    if (b0 < b1) {
-        int stage = 0;
-#pragma unroll 1
-        for (int b = b0; b < b1; ++b) {
-            uint32_t dh0[2] = {0u, 0u};
-            uint32_t dh1[2] = {0u, 0u};
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const bool has_next = (half == 0) || (b + 1 < b1);
-                if (has_next) issue_half(stage ^ 1, 2 * b + half + 1);
-                const uint2* xh_h = xh + (size_t) (8 * b + 4 * half) * (size_t) kt_stride;
-                uint2 h[4];
-#pragma unroll
-                for (int i = 0; i < 4; ++i) h[i] = __ldg(xh_h + i * kt_stride);
-                if (has_next) cp_async_wait<1>();
-                else cp_async_wait<0>();
-                __syncwarp();
-                const uint32_t* cur = wsmem[warp][stage];
-                auto body = [&](int i, uint2 hv) {
-                    const uint32_t* t0 = cur + i * n;
-                    const uint32_t* t1 = t0 + W;
-                    uint32_t w0[LW::NW], af[4];
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w0[j] = t0[lw.idx[j]];
-                    Policy::frag(lw, w0, pp, af);
-                    mma16816_f16(dh0, af, hv.x, hv.y);
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w0[j] = t1[lw.idx[j]];
-                    Policy::frag(lw, w0, pp, af);
-                    mma16816_f16(dh1, af, hv.x, hv.y);
-                };
-#pragma unroll
-                for (int i = 0; i < 4; ++i) body(i, h[i]);
-                __syncwarp();
-                stage ^= 1;
-            }
-            const float* inv_b = inv_m + (size_t) b * (size_t) a.T;
-            fold_f16_block(rh0, rh1, dh0, dh1, __ldg(inv_b + c0), __ldg(inv_b + c1));
-        }
-    }
-    // Signal dependents only after the K-loop: launching them earlier parks their blocks on SM slots while they wait.
-    bk::pdl_launch_dependents();
-    if (ec0 < a.T) {
-        part[0][warp][ec0][gid] = rh0[0];
-        part[0][warp][ec0][gid + 8] = rh0[2];
-        part[1][warp][ec0][gid] = rh1[0];
-        part[1][warp][ec0][gid + 8] = rh1[2];
-    }
-    if (ec1 < a.T) {
-        part[0][warp][ec1][gid] = rh0[1];
-        part[0][warp][ec1][gid + 8] = rh0[3];
-        part[1][warp][ec1][gid] = rh1[1];
-        part[1][warp][ec1][gid + 8] = rh1[3];
-    }
-#endif
     __syncthreads();
     float* om = a.out + (size_t) m * (size_t) a.T * (size_t) a.rows;
     for (int idx = (int) threadIdx.x; idx < 32 * a.T; idx += 32 * kDecodeWarps) {
@@ -313,12 +231,8 @@ template<class Policy>
 __global__ void __launch_bounds__(32 * kDecodeWarps, 6) stq_dense_t8_kernel(DenseRowsArgs a) {
     __shared__ float part[2][kDecodeWarps][8][16];        // 4 KiB
     alignas(16) __shared__ uint32_t wsmem[kDecodeWarps][kDecodeStages][256];   // 8 KiB (RDNA 4: 4 KiB)
-#if defined(BASALT_HIP_GFX12)
     alignas(16) __shared__ uint32_t apack[kDecodeWarps][2][32][4];  // 4 KiB
     t8_stage<Policy>(a, blockIdx.x, threadIdx.x >> 5, threadIdx.x & 31, part, wsmem, apack);
-#else
-    t8_stage<Policy>(a, blockIdx.x, threadIdx.x >> 5, threadIdx.x & 31, part, wsmem);
-#endif
 }
 
 // ---- Stage 3: output Hadamard-128 * svh (Store, SwiGLU, or fused SwiGLU + down input Hadamard/scale) -----------------
@@ -485,9 +399,8 @@ void stq_prompt_scratch_init(StqPromptScratch& s, void* base, int rows, int64_t 
 }
 
 void stq_dense_prepare_device() {
-    // Decode kernels use <= 17 KiB static SMEM; cache current device SM count and configure MXFP8 prompt SMEM before capture.
+    // cache the current device's SM count before a capture
     (void) current_device_sm_count();
-    stq_prompt_mxfp8_prepare_device();
 }
 
 void stq_dense_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y, int64_t ld_y, int T,
@@ -580,4 +493,4 @@ void stq_dense_gemm_prepped(const StqDenseMat& m, float* y, int64_t ld_y, int T,
     check_cuda("stq_dense_out_prepped");
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

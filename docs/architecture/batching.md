@@ -17,7 +17,7 @@ own conversation differs:
 
 ## The interface
 
-The interface is `include/basalt/model/adapter.hpp`; the shared serve rounds (`src/program/serve/batch_round.cpp`) drive it,
+The interface is `include/wavefire/model/adapter.hpp`; the shared serve rounds (`src/program/serve/batch_round.cpp`) drive it,
 from the shared engine (`session_engine.cpp`) and from a model's own serving runtime alike. Every model batches through it:
 one batching path, no model-specific batching mode.
 
@@ -134,12 +134,12 @@ whose pool already grows with its conversation and lends the rest of the card to
    tokens and positions to the card, the launch bounds into the graph key), `batch_forward` (the layers over the segments and
    the head; false with an error when the window fails), `batch_take` (a segment's logits rows into its session, its
    history) and `batch_draw` (its draws, queued). A model whose forward only launches is captured by the driver, a graph per
-   composition. A model whose host steers its forward between launches (Hy4 places its experts between per-layer graphs)
+   composition. A model whose host steers its forward between launches (it places experts between per-layer graphs)
    returns false from `batch_captured`: the driver runs its forward directly every window and the model replays its own
    graphs of the stretches between. A session whose state the batch path does not cover yet returns false from
    `batch_ready`, and the batch's windows run in turn. `batch_end` (optional) runs once on every exit after `batch_stage`,
    with the status of the stream's sync after every draw (none on an earlier exit); false withholds the window's results.
-4. Run the checks: `basalt --model FILE --max-running 4 --tokens-file PROMPT --diag-batch-check` (every row of every composition
+4. Run the checks: `wavefire --model FILE --max-running 4 --tokens-file PROMPT --diag-batch-check` (every row of every composition
    bitwise its alone run from a fresh start, and a control pass that repeats the company pass), then `tools/batch_identity.py ENGINE --model FILE --slots 1,2,4,8` (every slot's tokens, alone
    and together, equal to a one-slot engine's).
 
@@ -147,89 +147,14 @@ whose pool already grows with its conversation and lends the rest of the card to
 
 Every model batches through the shared driver and the shared rounds: no separate batching path.
 
-- **Qwen3.8-27B and Qwen3.6-35B-A3B** (the dense stack, `src/dense`) are on the driver. A window holds up to 128 rows
-  (`kBatch`, two of the window gemm's 64-row groups); a decode window's routed experts run on tensor cores whatever its rows
-  (W4A16, FP32 chains, `moe_tile.cu`); its kernels read device-resident segment tables (GDN's `BatchTable` through
-  `dec_gdn_rec_seg_split`, attention's `AttnBatchMeta` and per-layer `AttnSegKv` through `attn_qk_prepare_segs_dev` and
-  `gqa_decode_attn_segs_dev`), which carry each segment's cache and recurrent-state addresses beside its rows. `batch_reserve`
-  settles a session (the last window's GDN commit on its side stream; the driver readies every session before it waits on any,
-  so the commits run side by side) and prepares its draw; `batch_stage` packs the rows' tokens, rope positions (each session's
-  offset), segment table and per-layer KV addresses (`stage_batch`); `batch_forward` is the layer walk and the head over every
-  row into `WindowScratch` (`batch_body`, keyed by launch shape alone via `batch_key_per_seg` and `batch_key_sessions` false);
-  `batch_take` copies each segment's logits, MTP hidden and block-drafter rows into its session and updates bookkeeping;
-  `batch_draw` runs its sampler. The window scratch is the model's, shared by every session. A layer split runs its two cards'
-  graphs itself (`batch_captured` false: `forward_batch` keeps each card's shape-keyed graphs in its model's `BatchShared`).
-  The block drafter's batched pass (`draft_batch`) stays the model's.
-- **Gemma 4** (`src/models/gemma4`) is on the driver. A window holds 16 rows a slot (`kRows`) up to 64 (`kBatchRows`); a pack with
-  experts keeps 16 without the KV pool or with experts off the card; the attention runs a window's rows in groups of 16 (its split scratch), each group with its rows'
-  segments (`KvSegs`).
-- **Qwen3.8-Flash-Next** (`src/models/qwen4exp`) keeps its own serving runtime (prompt split, elastic KV arena, peer
+- **Qwen4** (`src/models/qwen4exp`) keeps its own serving runtime (prompt split, elastic KV arena, peer
   expert tier, conversation cache); its slots batch through the shared rounds and driver (see Retrofits).
 
 ## Retrofits
 
 How each model sits on the driver: its state, the kernels that read it, its cap and what its sessions share.
 
-### Inkling 2 Mini
-
-- **State:** per visit (48 layer applications, the loop's core three times) a `VisitCache`: K/V (a window ring on sliding
-  layers, a cell per position on full ones) and four convolution rings (key and value inputs, attention output, experts'
-  sum), all indexed by position. The block-attention mixes, loop controllers and messages live inside one forward: no state.
-  The DSpark drafter's context is per session.
-- **Kernels that read state:** the attention's preparation (key and value convolutions, cache and ring writes), the attention
-  itself, `post_attn` (the attention output's convolution), `moe_finish` (the experts' sum's convolution), and `mix_norm`'s
-  L2 read-ahead of older cells. Each takes a segment table (`Segments` in its args: per segment its first row and its caches);
-  without one (n = 0) the call is one conversation's.
-- **The fused small-window attention** (1 to 3 rows, one cluster kernel) stays solo-only; a batch takes the prepare, split
-  and combine kernels, which give the same bits.
-- **Cap:** 320 rows (`kBatchRows`; 16 a slot below 20 slots) and 64 slots, the segments one window holds (`kWindowSegsMax`).
-- **On the driver:** `batch_stage` stages every row's token and position, `batch_forward` runs the visits with each
-  segment's caches, then the head over every row into the shared batch logits, and commits each session's drafter context
-  from its rows of the shared tap; `batch_take` copies a segment's head rows into its session's logits; `batch_draw` samples
-  with the session's own sampler into its pinned picks. With experts on the CPU, `batch_stage` takes the CPU experts'
-  admission and `batch_end` gives it up at the driver's sync, withholding a window the CPU experts' abort interrupted.
-- **Shared:** the forward's row buffers and expert scratch, the prompt path (its chunk buffers) and the drafter's tap.
-
-### Hy4-flash
-
-- **State:** MLA latent rows per sparse layer and the indexer's pooled keys (one per 4 positions), sliding-window rings, the
-  indexer's rows of the last positions, the Engram history (the conversation's own tokens), the DFly2 drafter's tap, the
-  sampler and the logits. Hyper-connections are stateless.
-- **Kernels:** they already take a position per row (`mla_query`, the row spans of `mla_attend`); only a cache's base is per
-  conversation. The batch runs each segment's cache write, attention and indexer (ring rows, pooled keys, selection) as one
-  launch of its rows over its own state; every other launch takes every row. The Engram's lookups read each row's own
-  history on the host.
-- **On the driver:** `batch_captured` is false: the host waits for the router's ids and places each layer's experts between
-  three graphs a layer. The graphs hold no session state (the per-segment launches run between them), so they are the card's,
-  keyed by a row bucket. `batch_ready` is false for a session holding a picture's rotary table.
-- **Cap:** 64 rows (8 a slot below 8 slots); a window wider than a session's own (8) asks the tier once for all its rows. With frozen tiers every row's
-  pick and logits equal its solo window's.
-- **Checks:** both with the tier frozen and its size pinned (`--diag-tier-frozen --expert-cache N`): each running slot costs
-  VRAM, so an unpinned tier holds fewer experts at more slots; a frozen tier never gives its slots to growing caches (a slot
-  the card cannot back waits for room). The serve check runs on one card: with a second card a
-  prompt's experts split between the cards by measured rates, so two engine starts can differ (in turn as well); together
-  equals alone on two cards too.
-- **Experts:** one tier shared by every session. Most decode time goes to experts on the bus and in RAM, so the MoE caveat
-  below decides whether more rows pay.
-
-### DeepSeek-V4.1-Flash
-
-- **State:** the window ring, the compressed KV rows and index keys of the kv-source layers, and the compressor's partial-group
-  state (`st_kv`, `st_sc`): order-dependent, so a segment's rows update its own state in order, like a recurrence. Engram as
-  Hy4.
-- **Kernels:** the compressor and the indexer take segments the way GDN does (`dec_gdn_rec_seg`: each segment from its own
-  state); the window and compressed attention take per-segment caches.
-- **On the driver:** the session derives `BatchSession`, `batch_rows` 8 a slot (a decode window's `kMaxT`) up to 64 (`kMaxRows`), `batch_captured` false
-  (the host places experts layer by layer, so the forward runs directly every window). Per segment: the attention through
-  that session's own ops (caches, ring, compressor state: the same call as its solo window of that many rows), the Engram
-  reads and projection, the DSpark feature rows. Every row: the mixes, norms, router, shared and routed experts and the
-  head. `draft_batch` runs each session's DSpark block in turn (one shared drafter) and holds its drafts for `draft_end`.
-- **Experts:** mostly in RAM and in the file on most machines. Batching is slower than the windows in turn when most
-  experts are in RAM (the MoE caveat below): a batch's rows reach a wider union of RAM experts, and past 8 slots the 64-row cap
-  trims each slot's drafts. That is a limit of the hardware, accepted for one batching path. One slot runs its solo window, the
-  same code, so it is unchanged.
-
-### Qwen3.8-Flash-Next
+### Qwen4 (`qwen4exp`)
 
 - **State:** per slot a session state carved like the solo session's (on one card slot 0 is the solo session): the GDN
   recurrences and convolution histories, the QSA layers' INT8 K/V (elastic: cells backed out of the expert cache's tail on
@@ -253,22 +178,22 @@ How each model sits on the driver: its state, the kernels that read it, its cap 
 - **Row invariance:** a window's CPU experts take a kernel by the window's row count, so a row's bits can depend on the
   other rows when its experts are in RAM. Solo windows against the same windows batched agree bitwise (the batch check);
   a slot decoding beside others can part from its tokens alone.
-- **Gate:** no slot count slower than Flash-Next's own rounds, measured with int8 KV, a pinned expert cache and adapting
-  tiers, on the bench fixtures in turn (A/B order alternated). Results are on the benchmark pages.
+- **Gate:** no slot count slower than the model's own rounds, measured with int8 KV, a pinned expert cache and adapting
+  tiers, on the bench fixtures in turn (A/B order alternated).
 
 ## The MoE caveat
 
 Rows from different conversations route independently. With k of E experts a row, R independent rows touch about
-`E (1 - (1 - k / E)^R)` distinct experts a layer: for Inkling (8 of 128) 8 at one row, 15.5 at 2, 29 at 4, 51 at 8. Draft rows of
+`E (1 - (1 - k / E)^R)` distinct experts a layer: for Qwen4-35B-A3B (8 of 256) 8 at one row, 15.8 at 2, 30.5 at 4, 57.4 at 8. Draft rows of
 one conversation overlap more than rows of different conversations, so 4 slots x 1 row reads more experts than 1 slot x 4
 rows.
 
 - **Experts on the card:** a window's cost is mostly fixed (launches, dense weights, attention); the union grows the expert
-  reads only. Inkling's decode is far from the card's bandwidth at one row, so a batch is close to free.
-- **Experts in RAM (Hy4, DeepSeek):** a RAM expert costs a bus copy or a CPU product per distinct expert touched, and the CPU
+  reads only.
+- **Experts in RAM:** a RAM expert costs a bus copy or a CPU product per distinct expert touched, and the CPU
   cost grows with its rows. The union grows those directly, so a batch costs close to linear in its slots where most routed
   pairs land in RAM. Such a model still batches every round, through the same path: a batch's wider union
-  raises the CPU lookups and tier drops, so it can run slower than its windows in turn did (see DeepSeek-V4.1-Flash).
+  raises the CPU lookups and tier drops, so it can run slower than its windows in turn did.
 
 ## Lossless identity
 
@@ -309,5 +234,5 @@ rows.
 - **Throughput:** the same tool's aggregate tokens per second (every slot's tokens over the wall time from the first slot's
   start to the last one's end) at 1, 2, 4 and 8 slots, drafting on and with `--spec 1`, main against the branch, the bench
   fixtures (conv, struct, prose). Label every result with its cards and power limits. Main's numbers are the in-turn
-  windows. Results live on the benchmark pages, not here.
+  windows.
 - **CTest:** `model_layering` and the CPU tests without a GPU.

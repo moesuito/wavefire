@@ -9,18 +9,18 @@
 //     build/hc_fused_parity [iters] [T min] [T max] [--tol] [--check-only] [--stress N]
 //
 // --tol prints every case's differences against the plain kernels, not only the failing ones.
-#include "basalt/core/diag.hpp"
-#include "basalt/kernels/bf16_gemv.hpp"
-#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/native_router.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
+#include "wavefire/models/qwen4exp/kernels/fused_gr.hpp"
+#include "wavefire/models/qwen4exp/kernels/hc_fused.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_router.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
 
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 
-namespace K = basalt::kernels;
+namespace K = wavefire::kernels;
 
 
 // the fused read's largest deviation from the plain kernels, relative to the output's largest value
@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
             }
             auto fin = [](float f) { return std::fabs(f) > 65504.f ? std::copysign(65504.f, f) : f; };
             const float d = fin(amax / 127.0f);
-            const uint16_t hd = basalt::kernels::f16_from_f32(fin(d)), hs = basalt::kernels::f16_from_f32(fin(v[0]));
+            const uint16_t hd = wavefire::kernels::f16_from_f32(fin(d)), hs = wavefire::kernels::f16_from_f32(fin(v[0]));
             std::memcpy(blk, &hd, 2);
             std::memcpy(blk + 2, &hs, 2);
             for (int i = 0; i < 32; ++i) {

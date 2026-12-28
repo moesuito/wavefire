@@ -1,7 +1,7 @@
 """The tokenizer's piece memo changes speed, never ids; the files it extracts are the same bytes on every OS.
 
     python3 -m unittest tools.test_tokenizer
-    BASALT_TOKENIZER_DIR=<pack>/tokenizer python3 -m unittest tools.test_tokenizer   # also the real vocabulary
+    WAVEFIRE_TOKENIZER_DIR=<pack>/tokenizer python3 -m unittest tools.test_tokenizer   # also the real vocabulary
 """
 import json
 import os
@@ -77,7 +77,7 @@ class PieceMemo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = synthetic(CORPUS * 2)
-        real = os.environ.get("BASALT_TOKENIZER_DIR")
+        real = os.environ.get("WAVEFIRE_TOKENIZER_DIR")
         cls.real = None
         if real:
             d = Path(real)
@@ -105,7 +105,7 @@ class PieceMemo(unittest.TestCase):
 
     def test_identical_real_vocabulary(self):
         if self.real is None:
-            self.skipTest("set BASALT_TOKENIZER_DIR to also check the real vocabulary")
+            self.skipTest("set WAVEFIRE_TOKENIZER_DIR to also check the real vocabulary")
         self.check_identical(self.real)
 
     def test_plain_span_and_resend(self):
@@ -152,19 +152,6 @@ class PreTokenizer(unittest.TestCase):
         tokens, merges, types = synthetic(CORPUS)
         return T.Tokenizer(tokens, merges, types, pre=pre)
 
-    def test_glm4_split(self):
-        tk = self.make("glm4")
-        self.assertTrue(tk.ignore_merges)                                     # llama.cpp gives CHATGLM4 ignore_merges
-        self.assertEqual(tk._split("1234567890"), ["123", "456", "789", "0"])   # digit runs of at most three
-        self.assertEqual(tk._split("it's here"), ["it", "'s", " here"])         # the contraction stays its own piece
-        self.assertEqual(tk._split("  blank  "), [" ", " blank", "  "])         # a space run splits at the word
-
-    def test_glm5_is_the_same_pre_tokenizer(self):
-        glm4, glm5 = self.make("glm4"), self.make("glm5")
-        self.assertTrue(glm5.ignore_merges)
-        for text in CORPUS:
-            self.assertEqual(glm4._split(text), glm5._split(text), text[:20])
-
     def test_museglimmer_is_the_o200k_split(self):
         """The split of the engine's own tokenizer (pretok_museglimmer): any other makes the ids of a reply the server resumes
         differ from the ones the engine read, and the whole prompt is read again."""
@@ -173,25 +160,16 @@ class PreTokenizer(unittest.TestCase):
         self.assertEqual(tk._split("1234567890"), ["123", "456", "789", "0"])
         self.assertEqual(tk._split("it's here"), ["it's", " here"])             # the contraction stays with its word
         self.assertEqual(tk._split("readFile();//x\n"), ["read", "File", "();//", "x", "\n"])   # cased words, a slash in a run
-        inkling2 = self.make("inkling2")
-        for text in CORPUS:
-            self.assertEqual(tk._split(text), inkling2._split(text), text[:20])
-
-    def test_mistral5_and_tekken_split_digits_from_the_right(self):
-        for pre in ("mistral5", "tekken"):
-            tokens = list(T.BYTE_TO_UNICODE.values()) + ["026", "123", "456"]
-            tk = T.Tokenizer(tokens, [], pre=pre)
-            self.assertEqual(tk.encode("2026-123456"), [tk.ids[s] for s in ("2", "026", "-", "123", "456")])
 
     def test_a_pack_names_the_pattern_it_split_with(self):
         tokens, merges, types = synthetic(CORPUS)
         md = {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": tokens, "tokenizer.ggml.merges": merges,
-              "tokenizer.ggml.token_type": types, "tokenizer.ggml.pre": "glm4"}
+              "tokenizer.ggml.token_type": types, "tokenizer.ggml.pre": "museglimmer"}
         with tempfile.TemporaryDirectory() as d:
             cfg = T.extract_metadata(md, d)
-        self.assertEqual(cfg["pre"], "glm4")
-        self.assertEqual(cfg["pre_patterns"], T.GLM4_PATTERNS)
-        self.assertIn("CHATGLM4", cfg["pre_pattern_source"])
+        self.assertEqual(cfg["pre"], "museglimmer")
+        self.assertEqual(cfg["pre_patterns"], T.MUSEGLIMMER_PATTERNS)
+        self.assertIn("GPT4O", cfg["pre_pattern_source"])
 
 
 class Qwen4PreTokenizer(unittest.TestCase):

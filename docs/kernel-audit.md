@@ -186,7 +186,7 @@ The shared encoder in `src/vision` was compiled but its dispatch was not traced.
 | `museglimmer/vision/attn_g11.cu` | whole file | `attention_g11_here`, `encoder.cpp:425, 534` |
 | `kernels/cuda/window_gemm_g11.cu` | whole file | `nvfp4_g11`, `window_gemm.cu:433` |
 | `kernels/cuda/head_topk.cu` | `draft_round_kernel`, `draft_score_kernel`, `draft_best_kernel` | `run_draft`, gfx11 only |
-| `include/basalt/kernels/i8p_screen.cuh` | `i8p_screen_kernel` | gfx12 skips the screen in `i8p_head.cu` |
+| `include/wavefire/kernels/i8p_screen.cuh` | `i8p_screen_kernel` | gfx12 skips the screen in `i8p_head.cu` |
 | `kernels/cuda/native_mmvq.cu` | `native_q8p_chain_gfx11_small_kernel` | empty on gfx1200 |
 | `kernels/cuda/fp8_gemm.cu` | `fp8_a8_gemm_wmma_gfx11_128_kernel`, `fp8_a8_gemm_hip_kernel` | 1184, 1207, 1249 need gfx11; the second is for cards without WMMA |
 | `qwen4exp/kernels/hc_fp8_mix.cu` | `*_fast_kernel`, `*_wmma_gfx11_kernel`, `*_t1_kernel`, `*_t1_q8_kernel` | `sc.is_gfx12` first; 1706 needs gfx11 |

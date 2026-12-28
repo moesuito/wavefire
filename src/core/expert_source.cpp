@@ -1,20 +1,20 @@
 // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
-#include "basalt/core/expert_source.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
+#include "wavefire/core/expert_source.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
 
-#include "basalt/core/pinned.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/core/ram_load.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/direct_file.hpp"
-#include "basalt/platform/memory.hpp"
-#include "basalt/platform/system.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/kernels/quantize_act.hpp"
+#include "wavefire/core/pinned.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/core/ram_load.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/direct_file.hpp"
+#include "wavefire/platform/memory.hpp"
+#include "wavefire/platform/system.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -33,9 +33,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::core {
+namespace wavefire::core {
 
 namespace detail {
 
@@ -183,8 +183,8 @@ namespace {
 
 // the RAM a copy may take: what page-locked memory may take when it is `pinned`
 bool available_memory_bytes(uint64_t& bytes, bool pinned) {
-    basalt::platform::HostMemory m;
-    if (!basalt::platform::host_available_memory(m)) return false;
+    wavefire::platform::HostMemory m;
+    if (!wavefire::platform::host_available_memory(m)) return false;
     bytes = pinned ? m.pinnable : m.available;
     return m.available > 0;
 }
@@ -199,7 +199,7 @@ FileExpertSource::~FileExpertSource() { advise_worker_.reset(); close(); }
 bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t n_expert, std::string& err) {
     close();
     if (n_layers <= 0 || n_expert <= 0) { err = "FileExpertSource: the geometry is empty"; return false; }
-    const auto& layout = basalt::kernels::cpu::expert_layout();
+    const auto& layout = wavefire::kernels::cpu::expert_layout();
     if (layout.n_layers != n_layers || layout.n_expert != n_expert) {
         err = "FileExpertSource: the requested geometry does not match the loaded expert layout";
         return false;
@@ -339,22 +339,22 @@ void FileExpertSource::close() {
         else {
             if (complement_partial_) unregister_complement();
             if (complement_locked_ > 0)
-                basalt::platform::unlock_resident((uint8_t*) complement_arena_ + complement_lock_off_, complement_locked_);
+                wavefire::platform::unlock_resident((uint8_t*) complement_arena_ + complement_lock_off_, complement_locked_);
             if (complement_allocation_.data()) complement_allocation_.reset();
-            else basalt::platform::free_aligned(complement_arena_);
+            else wavefire::platform::free_aligned(complement_arena_);
         }
     }
     if (top_arena_ != nullptr) {
         if (top_pinned_) (void) cudaFreeHost(top_arena_);
         else {
-            if (top_locked_ > 0) basalt::platform::unlock_resident(top_arena_, top_locked_);
+            if (top_locked_ > 0) wavefire::platform::unlock_resident(top_arena_, top_locked_);
             std::free(top_arena_);
         }
     }
     for (const detail::HomeRegion& r : homes_) {
         if (r.pinned) (void) cudaFreeHost(r.arena);
         else {
-            if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
+            if (r.locked > 0) wavefire::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
         }
     }
@@ -399,7 +399,7 @@ void FileExpertSource::close() {
     ram_reads_.store(0);
     file_read_bytes_.store(0);
     file_us_.store(0);
-    basalt::platform::ram_guard_reclaim_view(nullptr, 0);   // before the view is unmapped
+    wavefire::platform::ram_guard_reclaim_view(nullptr, 0);   // before the view is unmapped
     view_.reset();
     platform::close_fd(fd_);
     fd_ = -1;
@@ -421,7 +421,7 @@ void FileExpertSource::close() {
 bool ExpertSource::copy_blob(int64_t layer, int64_t expert, uint8_t* dst) {
     const uint8_t* b = blob(layer, expert);
     if (b == nullptr || dst == nullptr) return false;
-    std::memcpy(dst, b, (size_t) basalt::kernels::cpu::expert_layout().blob_size(layer, expert));
+    std::memcpy(dst, b, (size_t) wavefire::kernels::cpu::expert_layout().blob_size(layer, expert));
     return true;
 }
 
@@ -435,7 +435,7 @@ bool FileExpertSource::copy_from_files(int64_t layer, int64_t expert, uint8_t* d
 
 bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int device, const std::pair<int32_t, int32_t>* pairs,
                       const int32_t* slots, int64_t n, std::string& err) {
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     for (int64_t i = 0; i < n; ++i) {
         const auto [layer, expert] = pairs[i];
         uint8_t* dst = cache.device_slot(slots[i]);
@@ -466,14 +466,14 @@ bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int
 }
 
 bool FileExpertSource::advise_pairs(const std::pair<int32_t, int32_t>* pairs, int64_t n) const {
-    if (base_ == nullptr || !basalt::platform::read_ahead_enabled()) return false;
+    if (base_ == nullptr || !wavefire::platform::read_ahead_enabled()) return false;
     for (int64_t i = 0; pairs != nullptr && i < n; ++i) {
         const int64_t l = pairs[i].first, e = pairs[i].second;
         if (l < 0 || e < 0 || l >= n_layers_ || e >= n_expert_) continue;
         // an expert held in RAM is not read from the file
         if (complement_ready_ && complement_offsets_[(size_t) l * (size_t) n_expert_ + (size_t) e] != kNoComplement)
             continue;
-        if (const uint8_t* b = mapped_blob(l, e)) basalt::platform::advise_willneed(b, blob_bytes_at(l, e));
+        if (const uint8_t* b = mapped_blob(l, e)) wavefire::platform::advise_willneed(b, blob_bytes_at(l, e));
     }
     return true;
 }
@@ -627,9 +627,9 @@ bool FileExpertSource::plan_cache_complement(
         if (!what_fits && !pin) {
             // A forced --resident-budget-gib may reach into the RAM the machine has in total, not only what is free
             // now: the page cache the load drops is not free RAM, and the budget is what the copy will hold.
-            basalt::platform::HostMemory hm;
-            const bool have_hm = basalt::platform::host_available_memory(hm);
-            const uint64_t total = basalt::platform::total_physical_memory();
+            wavefire::platform::HostMemory hm;
+            const bool have_hm = wavefire::platform::host_available_memory(hm);
+            const uint64_t total = wavefire::platform::total_physical_memory();
             const uint64_t cgroup = have_hm ? hm.cgroup_limit : ~0ull;
             const uint64_t phys_total = std::min(total > 0 ? total : physical, cgroup);
             room = std::max(room_avail, ram_tier_room(phys_total, headroom_bytes, pin));
@@ -637,14 +637,14 @@ bool FileExpertSource::plan_cache_complement(
         budget_room = room;
         if (budget_bytes > room) {
             if (what_fits || pin) {
-                basalt::log::info("basalt", "FileExpertSource: RAM room for the complement: %.2f GiB (%.2f GiB %s "
+                wavefire::log::info("wavefire", "FileExpertSource: RAM room for the complement: %.2f GiB (%.2f GiB %s "
                                      "minus %.0f GiB reserve and the page tracking)",
                              (double) room / 1073741824.0, (double) physical / 1073741824.0,
                              pin ? "pinnable" : "available",
                              (double) headroom_bytes / 1073741824.0);
                 budget_bytes = room;
             } else {
-                basalt::log::warn("basalt", "FileExpertSource: forcing --resident-budget-gib %.2f over estimated room %.2f GiB "
+                wavefire::log::warn("wavefire", "FileExpertSource: forcing --resident-budget-gib %.2f over estimated room %.2f GiB "
                                      "(%.2f GiB available minus %.0f GiB reserve and the page tracking)",
                              (double) budget_bytes / 1073741824.0, (double) room_avail / 1073741824.0,
                              (double) physical / 1073741824.0, (double) headroom_bytes / 1073741824.0);
@@ -677,7 +677,7 @@ bool FileExpertSource::plan_cache_complement(
         // the budget holds every expert of the complement and the free places for the adaptive swaps: none is left to
         // the files, and the prompt path's lend region is kept in what the budget has left (a budget that holds the
         // experts but not the free places keeps them as before: the swaps would lose their places)
-        basalt::log::info("basalt", "FileExpertSource: RAM budget %.2f GiB holds the %.2f GiB of experts the GPU cache does "
+        wavefire::log::info("wavefire", "FileExpertSource: RAM budget %.2f GiB holds the %.2f GiB of experts the GPU cache does "
                              "not hold; the prompt path's lend region takes the rest of it",
                      (double) budget_bytes / 1073741824.0, (double) bytes / 1073741824.0);
         lend_cap = lend_room;
@@ -708,9 +708,9 @@ bool FileExpertSource::plan_cache_complement(
                 err = "FileExpertSource: the RAM has no room for any expert of the complement";
                 return false;
             }
-            basalt::log::info("basalt", "FileExpertSource: the complement starts empty for a later top-up");
+            wavefire::log::info("wavefire", "FileExpertSource: the complement starts empty for a later top-up");
         }
-        basalt::log::info("basalt", "FileExpertSource: RAM budget %.2f GiB: %lld of the %.2f GiB of experts the GPU cache does "
+        wavefire::log::info("wavefire", "FileExpertSource: RAM budget %.2f GiB: %lld of the %.2f GiB of experts the GPU cache does "
                              "not hold, by profile rank; the rest are read from the files",
                      (double) budget_bytes / 1073741824.0, (long long) held, (double) bytes / 1073741824.0);
         offsets.swap(ranked);
@@ -732,14 +732,14 @@ bool FileExpertSource::plan_cache_complement(
         budget = std::min(ram_tier_room(physical, headroom_bytes, pin), lend_cap);
         if (forced_budget) {
             // a forced --resident-budget-gib may reach into the RAM the machine has in total, not only what is free now
-            basalt::platform::HostMemory hm;
-            const bool have_hm = basalt::platform::host_available_memory(hm);
-            const uint64_t total = basalt::platform::total_physical_memory();
+            wavefire::platform::HostMemory hm;
+            const bool have_hm = wavefire::platform::host_available_memory(hm);
+            const uint64_t total = wavefire::platform::total_physical_memory();
             const uint64_t cgroup = have_hm ? hm.cgroup_limit : ~0ull;
             const uint64_t phys_total = std::min(total > 0 ? total : physical, cgroup);
             budget = std::max(budget, std::min(ram_tier_room(phys_total, headroom_bytes, pin), lend_cap));
             if (bytes > budget) {
-                basalt::log::warn("basalt", "FileExpertSource: proceeding with forced resident complement %.2f GiB over "
+                wavefire::log::warn("wavefire", "FileExpertSource: proceeding with forced resident complement %.2f GiB over "
                                      "estimated total-room %.2f GiB",
                              (double) bytes / 1073741824.0, (double) budget / 1073741824.0);
                 budget = bytes;
@@ -780,7 +780,7 @@ bool FileExpertSource::plan_cache_complement(
     const uint64_t spare_at = bytes;
     if (bytes == 0 || bytes + spare_bytes > budget) {   // no room: an evicted expert has nowhere to go
         if (spares_want_ > 0 && bytes > 0)
-            basalt::log::warn("basalt", "FileExpertSource: the adaptive swaps have no free place: the %.2f GiB of experts "
+            wavefire::log::warn("wavefire", "FileExpertSource: the adaptive swaps have no free place: the %.2f GiB of experts "
                                         "leave no room in the RAM budget for the %.2f GiB of places",
                          (double) bytes / 1073741824.0, (double) spare_bytes / 1073741824.0);
         spare_sizes.clear();
@@ -789,8 +789,8 @@ bool FileExpertSource::plan_cache_complement(
     // The experts the GPU cache was filled from sit in the file cache and the mapping; give them back first, so the
     // arena below does not have to reclaim them while the drive is being read.
     if (bytes > 0) {
-        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, 0, mapped_bytes_);
-        basalt::platform::advise_dontneed(fd_, file_off_, mapped_bytes_);
+        (void) wavefire::platform::drop_mapped_view(base_, mapped_bytes_, 0, mapped_bytes_);
+        wavefire::platform::advise_dontneed(fd_, file_off_, mapped_bytes_);
     }
 
     // The copy is allocated here and given its pages by the reads that fill it; it is pinned once they have landed
@@ -805,17 +805,17 @@ bool FileExpertSource::plan_cache_complement(
     auto release = [&]() {   // nothing is pinned or locked before the reads
         if (arena == nullptr) return;
         if (allocation.data()) allocation.reset();
-        else basalt::platform::free_aligned(arena);
+        else wavefire::platform::free_aligned(arena);
         arena = nullptr;
     };
     if (bytes > 0) {
-        basalt::log::info("basalt", "FileExpertSource: allocating %.2f GiB %s cache complement",
+        wavefire::log::info("wavefire", "FileExpertSource: allocating %.2f GiB %s cache complement",
                      (double) bytes / 1073741824.0, pin ? "page-locked" : "pageable resident");
         if (pin) {
             // Allocation-backed pins need no portable registration. Ordinary spans are registered after the read.
             const bool huge = !pin_reaches_cma(bytes);
             if (!huge)
-                basalt::log::info("basalt", "FileExpertSource: the complement reaches into the CMA pageblocks: base "
+                wavefire::log::info("wavefire", "FileExpertSource: the complement reaches into the CMA pageblocks: base "
                                             "pages, so its pin moves no huge page");
             if (allocation.allocate(bytes, true, huge)) arena = allocation.data();
             if (arena != nullptr) {
@@ -825,7 +825,7 @@ bool FileExpertSource::plan_cache_complement(
             }
         }
         if (arena == nullptr) {
-            arena = basalt::platform::alloc_aligned((size_t) bytes, kArenaAlign);
+            arena = wavefire::platform::alloc_aligned((size_t) bytes, kArenaAlign);
             if (arena == nullptr) {
                 err = "FileExpertSource: pageable resident complement allocation failed";
                 return false;
@@ -899,7 +899,7 @@ bool FileExpertSource::plan_cache_complement(
         for (const auto& [b, n] : spare_sizes)
             for (int64_t i = 0; i < n; ++i, at += stride(b)) spare_free_.emplace_back(at, b);
         if (!spare_sizes.empty())
-            basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
+            wavefire::log::info("wavefire", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
                          (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
     }
     complement_ready_ = true;
@@ -943,7 +943,7 @@ void FileExpertSource::pin_landed_complement() {
         }
     } else {
         // no memory the driver could register: the copy is locked in the working set instead
-        const basalt::platform::LockResult lr = basalt::platform::lock_resident((uint8_t*) arena, bytes);
+        const wavefire::platform::LockResult lr = wavefire::platform::lock_resident((uint8_t*) arena, bytes);
         locked = lr.locked_bytes;
         note += (note.empty() ? "" : "; ") + lr.note;
     }
@@ -974,9 +974,9 @@ void FileExpertSource::release_complement() {
             if (complement_slice_at_.empty()) (void) cudaHostUnregister(complement_arena_);
             else for (uint64_t off : complement_slice_at_) (void) cudaHostUnregister((uint8_t*) complement_arena_ + off);
         }
-        if (complement_locked_ > 0) basalt::platform::unlock_resident((uint8_t*) complement_arena_ + complement_lock_off_, complement_locked_);
+        if (complement_locked_ > 0) wavefire::platform::unlock_resident((uint8_t*) complement_arena_ + complement_lock_off_, complement_locked_);
         if (complement_allocation_.data()) complement_allocation_.reset();
-        else basalt::platform::free_aligned(complement_arena_);
+        else wavefire::platform::free_aligned(complement_arena_);
     }
     complement_arena_ = nullptr;
     complement_host_ = nullptr;
@@ -990,23 +990,23 @@ bool FileExpertSource::finish_complement(bool unbuffered, std::string& err) {
     const bool pin = pc.pin;
     const bool lend = pc.lend;
     const int64_t n_slots = pc.n_slots, lend_from_slot = pc.lend_from_slot;
-    if (!unbuffered) basalt::platform::advise_dontneed(fd_, file_off_, mapped_bytes_);
-    basalt::log::info("basalt", "FileExpertSource: cache complement: allocation %.1f s, registration %.1f s, %.2f GB read in "
+    if (!unbuffered) wavefire::platform::advise_dontneed(fd_, file_off_, mapped_bytes_);
+    wavefire::log::info("wavefire", "FileExpertSource: cache complement: allocation %.1f s, registration %.1f s, %.2f GB read in "
                  "the start's pass (%s)", pc.alloc_s, pc.reg_s, (double) pc.read_bytes / 1e9, unbuffered ? "unbuffered" : "buffered");
     // The GPU cache's experts are not in the complement: refilling a lent slot reads them through the view again.
-    basalt::platform::ram_guard_reclaim_view(base_, mapped_bytes_);
-    basalt::log::info("basalt", "FileExpertSource: %s cache complement ready: resident %.2f GiB, pinned %.2f GiB in %.0f s%s%s",
+    wavefire::platform::ram_guard_reclaim_view(base_, mapped_bytes_);
+    wavefire::log::info("wavefire", "FileExpertSource: %s cache complement ready: resident %.2f GiB, pinned %.2f GiB in %.0f s%s%s",
                  complement_pinned_ ? "mapped pinned" : pin ? "locked resident" : "pageable resident",
                  (double) resident_bytes() / 1073741824.0, (double) pinned_bytes() / 1073741824.0,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - pc.pin_t0).count(),
                  note.empty() ? "" : "; ", note.c_str());
     if (lend)
-        basalt::log::info("basalt", "FileExpertSource: %lld of the prompt path's %lld lendable slots keep their experts in RAM "
+        wavefire::log::info("wavefire", "FileExpertSource: %lld of the prompt path's %lld lendable slots keep their experts in RAM "
                              "too%s", (long long) complement_lent_slots_, (long long) (n_slots - lend_from_slot),
                      complement_lent_slots_ < n_slots - lend_from_slot
                          ? " (the others are read from the file when lent: not enough RAM for them)" : "");
     if (pc.additional_gpu > 0) {
-        basalt::log::info("basalt", "FileExpertSource: %zu experts held only by another GPU are not kept here (read from the "
+        wavefire::log::info("wavefire", "FileExpertSource: %zu experts held only by another GPU are not kept here (read from the "
                              "file when needed)",
                      pc.additional_gpu);
     }
@@ -1040,7 +1040,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
     }
     if (total == 0) return true;
     // the RAM left over keeps the homes reserve free above the reserve (what the guard stops a request at)
-    const uint64_t budget = basalt::platform::ram_budget(nullptr, complement_pinned_ || top_pinned_);
+    const uint64_t budget = wavefire::platform::ram_budget(nullptr, complement_pinned_ || top_pinned_);
     if (total > budget || homes_reserve_ > budget - total) {
         const uint64_t room = budget > homes_reserve_ ? budget - homes_reserve_ : 0;
         err = "the experts the cache gives back need " + std::to_string((total + (1u << 20) - 1) >> 20) +
@@ -1083,7 +1083,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
                 return false;
             }
             if (complement_locked_ > 0 || top_locked_ > 0)
-                r.locked = basalt::platform::lock_resident(r.arena, bytes).locked_bytes;
+                r.locked = wavefire::platform::lock_resident(r.arena, bytes).locked_bytes;
         }
         r.base = homes_next_;
         homes_next_ += bytes;
@@ -1146,7 +1146,7 @@ uint64_t FileExpertSource::homes_reclaim() {
         }
         if (r.pinned) (void) cudaFreeHost(r.arena);
         else {
-            if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
+            if (r.locked > 0) wavefire::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
         }
         freed += r.bytes;
@@ -1200,8 +1200,8 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
                                   const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count) {
     count = 0;
     if (!complement_ready_ || top_arena_ != nullptr || !override_.empty() || !staged_.empty()) return 0;
-    basalt::platform::HostMemory hm;
-    const uint64_t avail = basalt::platform::host_available_memory(hm) ? (pin ? hm.pinnable : hm.available) : 0;
+    wavefire::platform::HostMemory hm;
+    const uint64_t avail = wavefire::platform::host_available_memory(hm) ? (pin ? hm.pinnable : hm.available) : 0;
     if (avail == 0) return 0;
     // the experts no tier holds; what of them stays in the file keeps the file cache's floor free beside the reserve
     uint64_t want = 0;
@@ -1209,7 +1209,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
         for (int32_t e = 0; e < (int32_t) n_expert_; ++e)
             if (complement_offsets_[(size_t) l * (size_t) n_expert_ + (size_t) e] == kNoComplement && !skip(l, e))
                 want += blob_bytes_at(l, e);
-    const uint64_t reserve = plan_reserve(basalt::platform::ram_reserve());
+    const uint64_t reserve = plan_reserve(wavefire::platform::ram_reserve());
     const uint64_t keep = file_cache_keep(avail, reserve, pin, want, file_cache_);
     const uint64_t room =
         ram_tier_room(avail, reserve + (pin ? pinned_cache_keep(keep, hm.available - hm.pinnable) : keep), pin);
@@ -1254,7 +1254,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     if (arena == nullptr) {
         arena = std::malloc((size_t) total);
         if (arena == nullptr) return 0;
-        if (pin) locked = basalt::platform::lock_resident(arena, total).locked_bytes;
+        if (pin) locked = wavefire::platform::lock_resident(arena, total).locked_bytes;
     }
     LoadPlan top_plan;
     const int top_file = fd_ >= 0 ? top_plan.file_fd(fd_) : top_plan.file(path_);
@@ -1272,7 +1272,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     if (!top_loader.run(top_plan, read_err)) {
         if (pinned_ok) (void) cudaFreeHost(arena);
         else {
-            if (locked > 0) basalt::platform::unlock_resident(arena, locked);
+            if (locked > 0) wavefire::platform::unlock_resident(arena, locked);
             std::free(arena);
         }
         return 0;
@@ -1544,7 +1544,7 @@ struct FileExpertSource::AdviseWorker {
 };
 
 void FileExpertSource::advise_cpu(int64_t layer, const int32_t* ids, int64_t n) const {
-    if (base_ == nullptr || ids == nullptr || n <= 0 || !basalt::platform::read_ahead_enabled()) return;
+    if (base_ == nullptr || ids == nullptr || n <= 0 || !wavefire::platform::read_ahead_enabled()) return;
     std::call_once(advise_once_, [this] { advise_worker_.reset(new AdviseWorker(this)); });
     AdviseWorker& w = *advise_worker_;
     {
@@ -1709,7 +1709,7 @@ void hash_text(uint64_t& h, const std::string& s) {
 }
 
 // The fingerprint of the model's experts: the index and the layout in full, the experts sampled.
-bool shared_arena_range_hash(const ExpertFiles& files, const basalt::kernels::cpu::ExpertLayout& lay, uint64_t& out,
+bool shared_arena_range_hash(const ExpertFiles& files, const wavefire::kernels::cpu::ExpertLayout& lay, uint64_t& out,
                              std::string& err) {
     uint64_t h = 1469598103934665603ull;
     hash_text(h, "basalt-shared-expert-arena-pack-v1");
@@ -1757,7 +1757,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     close();
     const std::string& path = files_in.experts.path;
     // the layout (the per-layer blobs) was loaded by the driver
-    const basalt::kernels::cpu::ExpertLayout& lay = basalt::kernels::cpu::expert_layout();
+    const wavefire::kernels::cpu::ExpertLayout& lay = wavefire::kernels::cpu::expert_layout();
     if (lay.n_layers != n_layers || lay.n_expert != n_expert) {
         err = "ArenaExpertSource: the expert layout was loaded for a different geometry";
         return false;
@@ -1789,7 +1789,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     // still exiting) is refused as well, with the numbers: the arena is locked resident, so the room is needed up front.
     ram_warning_.clear();
     // (a shared arena, --shared-expert-arena, may already be in RAM for another engine: not checked)
-    if (basalt::platform::HostMemory hm; shared_arena_file.empty() && basalt::platform::host_available_memory(hm)) {
+    if (wavefire::platform::HostMemory hm; shared_arena_file.empty() && wavefire::platform::host_available_memory(hm)) {
         const uint64_t need = want + (uint64_t) blob;
         const double gib = 1073741824.0;
         char buf[512];
@@ -1839,7 +1839,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         return false;
     }
     // read through the file cache, which a warm restart serves from
-    const int fd = basalt::platform::open_fd_utf8(path);
+    const int fd = wavefire::platform::open_fd_utf8(path);
     if (fd < 0) {
         delete a;
         err = "ArenaExpertSource: cannot open " + path;
@@ -1860,7 +1860,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     std::string read_err;
     const bool read_ok = arena_loader.run(arena_plan, read_err);
     const double arena_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - arena_t0).count();
-    basalt::platform::close_fd(fd);
+    wavefire::platform::close_fd(fd);
     if (!read_ok) {
         delete a;
         err = "ArenaExpertSource: the expert load was refused: " + read_err;
@@ -1905,7 +1905,7 @@ void ArenaExpertSource::close() {
 
 void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
     if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     map_.prefetch(lay.blob_offset(layer, expert), lay.blob_size(layer, expert));
 }
 
@@ -1913,19 +1913,19 @@ void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
 // MappedFile::release).
 uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
     if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return 0;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     return map_.release(lay.blob_offset(layer, expert), lay.blob_size(layer, expert));
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
     if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return false;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     return lay.blob_offset(layer, expert) + lay.blob_size(layer, expert) <= pinned_bytes_;
 }
 
 const uint8_t* ArenaExpertSource::device_alias(int64_t layer, int64_t expert) const {
     if (dev_slice_.empty() || !pinned(layer, expert)) return nullptr;
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& lay = wavefire::kernels::cpu::expert_layout();
     if (slice_bytes_ == 0) return dev_slice_[0] + lay.blob_offset(layer, expert);
     // one registration slice per layer
     if ((size_t) layer >= dev_slice_.size()) return nullptr;
@@ -1935,7 +1935,7 @@ const uint8_t* ArenaExpertSource::device_alias(int64_t layer, int64_t expert) co
 const uint8_t* ArenaExpertSource::resident_blob(int64_t layer, int64_t expert) const {
     if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || layer * n_expert_ + expert >= blobs_)
         return nullptr;
-    return base_ + basalt::kernels::cpu::expert_layout().blob_offset(layer, expert);
+    return base_ + wavefire::kernels::cpu::expert_layout().blob_offset(layer, expert);
 }
 
 const uint8_t* ArenaExpertSource::blob(int64_t layer, int64_t expert) {
@@ -1946,7 +1946,7 @@ const uint8_t* ArenaExpertSource::blob(int64_t layer, int64_t expert) {
     ++reads_;
     // Pointer arithmetic into resident memory.  No fault, no copy, no mapping - which is the entire point of
     // this class over `FileExpertSource`.
-    return base_ + basalt::kernels::cpu::expert_layout().blob_offset(layer, expert);
+    return base_ + wavefire::kernels::cpu::expert_layout().blob_offset(layer, expert);
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

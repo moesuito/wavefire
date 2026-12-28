@@ -71,10 +71,10 @@ class MaxTokens(unittest.TestCase):
         """-> (status, body, prompt tokens, completion tokens); `budget` is merged into the request as given."""
         msgs = [{"role": "user", "content": text}]
         if api == "openai":
-            s, b = self.post("/v1/chat/completions", {"model": "basalt", "messages": msgs, **budget})
+            s, b = self.post("/v1/chat/completions", {"model": "wavefire", "messages": msgs, **budget})
             u = b.get("usage", {})
             return s, b, u.get("prompt_tokens"), u.get("completion_tokens")
-        s, b = self.post("/v1/messages", {"model": "basalt", "messages": msgs, **budget})
+        s, b = self.post("/v1/messages", {"model": "wavefire", "messages": msgs, **budget})
         u = b.get("usage", {})
         return s, b, u.get("input_tokens"), u.get("output_tokens")
 
@@ -95,7 +95,7 @@ class MaxTokens(unittest.TestCase):
     def test_count_tokens_is_the_prompt_messages_reads(self):
         # /v1/messages/count_tokens renders and tokenizes the same prompt /v1/messages would read, without running it
         msgs = [{"role": "user", "content": "how many tokens is this?"}]
-        s, b = self.post("/v1/messages/count_tokens", {"model": "basalt", "messages": msgs})
+        s, b = self.post("/v1/messages/count_tokens", {"model": "wavefire", "messages": msgs})
         self.assertEqual(s, 200)
         s2, _, n_in, _ = self.call("anthropic", "how many tokens is this?", max_tokens=8)
         self.assertEqual(s2, 200)
@@ -528,7 +528,7 @@ class StopStrings(unittest.TestCase):
     def post(self, api, stream, **extra):
         """-> (status, text, finish or stop_reason, stop_sequence, the streamed text pieces)"""
         path = "/v1/chat/completions" if api == "openai" else "/v1/messages"
-        body = {"model": "basalt", "max_tokens": 400, "stream": stream, "messages": [{"role": "user", "content": "hi"}],
+        body = {"model": "wavefire", "max_tokens": 400, "stream": stream, "messages": [{"role": "user", "content": "hi"}],
                 **extra}
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={
             "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
@@ -633,9 +633,9 @@ class StopStrings(unittest.TestCase):
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
             for path, body in (
-                ("/v1/chat/completions", {"model": "basalt", "max_tokens": 5, "reasoning_effort": "none",
+                ("/v1/chat/completions", {"model": "wavefire", "max_tokens": 5, "reasoning_effort": "none",
                                           "stop": ["\n\n"], "messages": [{"role": "user", "content": "hi"}]}),
-                ("/v1/messages", {"model": "basalt", "max_tokens": 5, "thinking": {"type": "disabled"},
+                ("/v1/messages", {"model": "wavefire", "max_tokens": 5, "thinking": {"type": "disabled"},
                                   "stop_sequences": ["\n\n"], "messages": [{"role": "user", "content": "hi"}]}),
             ):
                 req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={
@@ -829,7 +829,7 @@ class UnfinishedToolCall(unittest.TestCase):
         try:
             for api, path in (("openai", "/v1/chat/completions"), ("anthropic", "/v1/messages")):
                 for stream in (False, True):
-                    body = {"model": "basalt", "max_tokens": max_tokens, "stream": stream, "tools": tools[api],
+                    body = {"model": "wavefire", "max_tokens": max_tokens, "stream": stream, "tools": tools[api],
                             "messages": [{"role": "user", "content": "save my notes"}]}
                     req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={
                         "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
@@ -925,7 +925,7 @@ class ClientShapes(unittest.TestCase):
         return bytes(i for i in self.engine.last_ids if i < 256).decode("utf-8", "replace")
 
     def test_query_string(self):
-        body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
+        body = {"model": "wavefire", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
         for path in ("/v1/messages?beta=true", "/v1/chat/completions?api-version=1", "/v1/messages/?beta=true"):
             status, b = self.post(path, body)
             self.assertEqual(status, 200, (path, b))
@@ -934,7 +934,7 @@ class ClientShapes(unittest.TestCase):
 
     def test_a_base_url_that_ends_in_v1(self):
         # an Anthropic client adds /v1/messages to its base URL itself: given ".../v1" it posts /v1/v1/messages
-        body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
+        body = {"model": "wavefire", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
         status, b = self.post("/v1/v1/messages?beta=true", body)
         self.assertEqual((status, b.get("type")), (200, "message"), b)
         status, b = self.post("/v1/v1/messages/count_tokens", body)
@@ -952,7 +952,7 @@ class ClientShapes(unittest.TestCase):
 
     def test_anthropic_mid_conversation_system(self):
         status, b = self.post("/v1/messages?beta=true", {
-            "model": "basalt", "max_tokens": 50,
+            "model": "wavefire", "max_tokens": 50,
             "system": [{"type": "text", "text": "You are terse."}],
             "messages": [
                 {"role": "user", "content": [{"type": "text", "text": "1+1? digits only"}]},
@@ -966,7 +966,7 @@ class ClientShapes(unittest.TestCase):
 
     def test_openai_late_developer_and_system(self):
         status, b = self.post("/v1/chat/completions", {
-            "model": "basalt", "max_tokens": 50,
+            "model": "wavefire", "max_tokens": 50,
             "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hello"},
                          {"role": "assistant", "content": "hi"}, {"role": "developer", "content": "Now use digits."},
                          {"role": "system", "content": "Also this."}, {"role": "user", "content": "1+1?"}]})
@@ -985,12 +985,12 @@ class ClientShapes(unittest.TestCase):
             template, self.svc.template = self.svc.template, ChatTemplate.from_file(tpl)
             try:
                 status, b = self.post("/v1/chat/completions", {
-                    "model": "basalt", "max_tokens": 20, "messages": [{"role": "system", "content": "Only a system."}]})
+                    "model": "wavefire", "max_tokens": 20, "messages": [{"role": "system", "content": "Only a system."}]})
                 self.assertEqual(status, 400, b)
                 self.assertIn("No user query found", b["error"]["message"])
             finally:
                 self.svc.template = template
-        status, b = self.post("/v1/chat/completions", {"model": "basalt", "max_tokens": 20,
+        status, b = self.post("/v1/chat/completions", {"model": "wavefire", "max_tokens": 20,
                                                        "messages": [{"role": "user", "content": "hi"}]})
         self.assertEqual(status, 200, b)                            # the server goes on
 
@@ -999,10 +999,10 @@ class ClientShapes(unittest.TestCase):
         encoded = json.dumps([{"role": "user", "content": "1+1?"}])
         for path in ("/v1/chat/completions", "/v1/messages"):
             with self.subTest(path=path):
-                status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "messages": encoded})
+                status, b = self.post(path, {"model": "wavefire", "max_tokens": 20, "messages": encoded})
                 self.assertEqual(status, 200, b)
                 self.assertIn("1+1?", self.prompt_text())
-                status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "messages": ["hi"]})
+                status, b = self.post(path, {"model": "wavefire", "max_tokens": 20, "messages": ["hi"]})
                 self.assertEqual(status, 400, b)
                 self.assertIn("messages must be a list of objects", b["error"]["message"])
 
@@ -1015,10 +1015,10 @@ class ClientShapes(unittest.TestCase):
         for path in ("/v1/chat/completions", "/v1/messages"):
             for tools in bad:
                 with self.subTest(path=path, tools=tools):
-                    status, b = self.post(path, {"model": "basalt", "max_tokens": 8, "messages": msgs, "tools": tools})
+                    status, b = self.post(path, {"model": "wavefire", "max_tokens": 8, "messages": msgs, "tools": tools})
                     self.assertEqual(status, 400, b)
                     self.assertIn("tools", b["error"]["message"])
-        status, b = self.post("/v1/chat/completions", {"model": "basalt", "max_tokens": 8, "messages": msgs})
+        status, b = self.post("/v1/chat/completions", {"model": "wavefire", "max_tokens": 8, "messages": msgs})
         self.assertEqual(status, 200, b)                            # the server goes on
 
     def test_a_tool_schema_that_is_not_an_object_is_a_400(self):
@@ -1032,7 +1032,7 @@ class ClientShapes(unittest.TestCase):
         for path, shapes in bad.items():
             for tools in shapes:
                 with self.subTest(path=path, tools=tools):
-                    status, b = self.post(path, {"model": "basalt", "max_tokens": 8, "messages": msgs, "tools": tools})
+                    status, b = self.post(path, {"model": "wavefire", "max_tokens": 8, "messages": msgs, "tools": tools})
                     self.assertEqual(status, 400, b)
                     self.assertIn("tools[0] (f)", b["error"]["message"])
                     self.assertIn("must be an object", b["error"]["message"])
@@ -1040,7 +1040,7 @@ class ClientShapes(unittest.TestCase):
                             ("/v1/chat/completions", [{"name": "f", "parameters": None}]),
                             ("/v1/messages", [{"name": "f", "input_schema": {}}])):
             with self.subTest(path=path, tools=tools):
-                status, b = self.post(path, {"model": "basalt", "max_tokens": 8, "messages": msgs, "tools": tools})
+                status, b = self.post(path, {"model": "wavefire", "max_tokens": 8, "messages": msgs, "tools": tools})
                 self.assertEqual(status, 200, b)
 
     def test_well_formed_tools_still_work(self):
@@ -1053,7 +1053,7 @@ class ClientShapes(unittest.TestCase):
                             ("/v1/messages", [{"name": "get_weather", "input_schema": {"type": "object"}}]),
                             ("/v1/messages", [])):
             with self.subTest(path=path, tools=tools):
-                status, b = self.post(path, {"model": "basalt", "max_tokens": 8, "messages": msgs, "tools": tools})
+                status, b = self.post(path, {"model": "wavefire", "max_tokens": 8, "messages": msgs, "tools": tools})
                 self.assertEqual(status, 200, b)
                 if tools:
                     self.assertIn("get_weather", self.prompt_text())
@@ -1067,7 +1067,7 @@ class ClientShapes(unittest.TestCase):
                 raise BrokenPipeError("the encoder is gone")
 
         v = Vision.__new__(Vision)
-        v._init_workdir("basalt-vision")
+        v._init_workdir("wavefire-vision")
         v.lock, v.cache, v.cache_bytes, v.pinned = threading.Lock(), {}, 0, {}
         v.proc = mock.Mock(stdin=Gone())
         with self.assertRaisesRegex(ValueError, "the vision encoder stopped"):
@@ -1104,7 +1104,7 @@ class ClientShapes(unittest.TestCase):
             for fn in (openai_to_messages, anthropic_to_messages):
                 with self.subTest(bad=bad, fn=fn.__name__):
                     with self.assertRaisesRegex(ValueError, "messages must be a list of objects"):
-                        fn({"model": "basalt", "messages": bad})
+                        fn({"model": "wavefire", "messages": bad})
         for calls in (["f"], "[1]", [{"function": "f"}], "{"):
             with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, "tool_calls must be a list of objects"):
                 openai_to_messages({"messages": [{"role": "assistant", "content": "", "tool_calls": calls}]})
@@ -1169,7 +1169,7 @@ class SamplingChecked(unittest.TestCase):
                                ("/v1/responses", {"input": "hi"})):
                 for stream in (False, True):
                     with self.subTest(path=path, stream=stream):
-                        data = {"model": "basalt", "max_tokens": 4, "top_k": -3, "stream": stream, **body}
+                        data = {"model": "wavefire", "max_tokens": 4, "top_k": -3, "stream": stream, **body}
                         req = urllib.request.Request(base + path, headers={"Content-Type": "application/json"},
                                                      data=json.dumps(data).encode())
                         with self.assertRaises(urllib.error.HTTPError) as cm:
@@ -1178,7 +1178,7 @@ class SamplingChecked(unittest.TestCase):
                             self.assertEqual(e.code, 400)
                             self.assertIn("top_k", e.read().decode())
             self.assertEqual(engine.requests, [])
-            data = {"model": "basalt", "max_tokens": 4, "top_k": 1000, "seed": 0,
+            data = {"model": "wavefire", "max_tokens": 4, "top_k": 1000, "seed": 0,
                     "messages": [{"role": "user", "content": "hi"}]}
             req = urllib.request.Request(base + "/v1/chat/completions", headers={"Content-Type": "application/json"},
                                          data=json.dumps(data).encode())
@@ -1311,21 +1311,21 @@ class GpuChoice(unittest.TestCase):
         ok = mock.Mock(returncode=0, stderr="",
                        stdout='{"devices":"1,0","cards":[{"smi":1},{"smi":0}],"notes":[],"warning":"","error":""}\n')
         with mock.patch("subprocess.run", return_value=ok) as run:
-            self.assertEqual(model_plan("/x/basalt", "/m.basalt", "1,0", ["--kv", "int8"])["devices"], "1,0")
-            self.assertEqual(run.call_args.args[0], ["/x/basalt", "--model", "/m.basalt", "--kv", "int8", "--gpu-plan", "--gpu", "1,0"])
-            model_plan("/x/basalt", "/m.basalt", [1, 0], [], "peer", [3, 1])
-            self.assertEqual(run.call_args.args[0], ["/x/basalt", "--model", "/m.basalt", "--gpu-plan", "--gpu", "1,0", "--gpu-mode", "peer",
+            self.assertEqual(model_plan("/x/wavefire", "/m.basalt", "1,0", ["--kv", "int8"])["devices"], "1,0")
+            self.assertEqual(run.call_args.args[0], ["/x/wavefire", "--model", "/m.basalt", "--kv", "int8", "--gpu-plan", "--gpu", "1,0"])
+            model_plan("/x/wavefire", "/m.basalt", [1, 0], [], "peer", [3, 1])
+            self.assertEqual(run.call_args.args[0], ["/x/wavefire", "--model", "/m.basalt", "--gpu-plan", "--gpu", "1,0", "--gpu-mode", "peer",
                                                      "--gpu-share", "3,1"])
-            model_plan("/x/basalt", "/m.basalt", None, [])
-            self.assertEqual(run.call_args.args[0], ["/x/basalt", "--model", "/m.basalt", "--gpu-plan"])
+            model_plan("/x/wavefire", "/m.basalt", None, [])
+            self.assertEqual(run.call_args.args[0], ["/x/wavefire", "--model", "/m.basalt", "--gpu-plan"])
         bad = mock.Mock(returncode=2, stderr="", stdout='{"devices":"","cards":[],"notes":[],"warning":"","error":"gpu 2: 2 GPUs are visible (0-1)"}')
         with mock.patch("subprocess.run", return_value=bad), self.assertRaisesRegex(ValueError, "2 GPUs are visible"):
-            model_plan("/x/basalt", "/m.basalt", "2", [])
-        refused = mock.Mock(returncode=2, stdout="", stderr="basalt: error: unknown argument: --kv\nusage: basalt\n")
+            model_plan("/x/wavefire", "/m.basalt", "2", [])
+        refused = mock.Mock(returncode=2, stdout="", stderr="wavefire: error: unknown argument: --kv\nusage: wavefire\n")
         with mock.patch("subprocess.run", return_value=refused), self.assertRaisesRegex(ValueError, "unknown argument: --kv"):
-            model_plan("/x/basalt", "/m.basalt", None, ["--kv", "int8"])
+            model_plan("/x/wavefire", "/m.basalt", None, ["--kv", "int8"])
         with mock.patch("subprocess.run", side_effect=OSError), self.assertRaisesRegex(ValueError, "could not check"):
-            model_plan("/x/basalt", "/m.basalt", "auto", [])
+            model_plan("/x/wavefire", "/m.basalt", "auto", [])
 
     def test_vision_modes(self):
         from serve.engine.vision import vision_mode
@@ -1395,7 +1395,7 @@ class SessionOnTheMockEngine(unittest.TestCase):
         url = f"http://127.0.0.1:{httpd.server_address[1]}/v1/chat/completions"
         try:
             for headers, extra in (({"x-session-id": "s1"}, {}), ({}, {"session_id": "s2"}), ({}, {})):
-                body = {"model": "basalt", "max_tokens": 20, "reasoning_effort": "none",
+                body = {"model": "wavefire", "max_tokens": 20, "reasoning_effort": "none",
                         "messages": [{"role": "user", "content": "hi"}], **extra}
                 req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                              headers={"Content-Type": "application/json", **headers})
@@ -1431,7 +1431,7 @@ class ClientHangUp(unittest.TestCase):
 
     def hang_up(self, stream):
         import socket as so
-        body = json.dumps({"model": "basalt", "max_tokens": 20, "stream": stream,
+        body = json.dumps({"model": "wavefire", "max_tokens": 20, "stream": stream,
                            "messages": [{"role": "user", "content": "a long prompt"}]}).encode()
         c = so.create_connection(("127.0.0.1", self.port))
         c.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
@@ -1471,13 +1471,13 @@ class EngineDeath(unittest.TestCase):
                     with e:
                         return e.code, e.read().decode()
             msgs = [{"role": "user", "content": "hi"}]
-            code, text = post({"model": "basalt", "messages": msgs, "max_tokens": 50, "stream": True})
+            code, text = post({"model": "wavefire", "messages": msgs, "max_tokens": 50, "stream": True})
             self.assertEqual(code, 200)
             self.assertIn('"error"', text)
             self.assertIn("stopped unexpectedly", text)
             self.assertTrue(text.rstrip().endswith("data: [DONE]"))
             self.assertEqual(svc.metrics()["requests"][0]["finish"], "error")
-            code, text = post({"model": "basalt", "messages": msgs, "max_tokens": 50})
+            code, text = post({"model": "wavefire", "messages": msgs, "max_tokens": 50})
             self.assertEqual(code, 200, text)
             self.assertEqual(eng.restarts, 1)
             self.assertEqual(json.loads(text)["usage"]["completion_tokens"], 50)
@@ -1497,9 +1497,9 @@ class EngineDeath(unittest.TestCase):
         httpd = serve(svc, port=0)
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
-            for path, body in [("/v1/chat/completions", {"model": "basalt", "stream": True, "max_tokens": 20,
+            for path, body in [("/v1/chat/completions", {"model": "wavefire", "stream": True, "max_tokens": 20,
                                                           "messages": [{"role": "user", "content": "hi"}]}),
-                               ("/v1/messages", {"model": "basalt", "stream": True, "max_tokens": 20,
+                               ("/v1/messages", {"model": "wavefire", "stream": True, "max_tokens": 20,
                                                  "messages": [{"role": "user", "content": "hi"}]})]:
                 req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                              headers={"Content-Type": "application/json"})
@@ -1541,7 +1541,7 @@ class DraftCounts(unittest.TestCase):
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
             for _ in range(3):
-                body = json.dumps({"model": "basalt", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+                body = json.dumps({"model": "wavefire", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
                 with urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=body.encode(),
                                                                    headers={"Content-Type": "application/json"}),
                                             timeout=30) as r:
@@ -1634,24 +1634,24 @@ class DraftHeadHint(unittest.TestCase):
         return str(p), len(before.encode())
 
     def test_the_engines_hint_is_relayed(self):
-        p, off = self.log("basalt mtp: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
-                          "basalt mtp: hint: free VRAM (...)\n"
-                          "basalt serve: mtp: the draft head does not fit\n")
+        p, off = self.log("wavefire mtp: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
+                          "wavefire mtp: hint: free VRAM (...)\n"
+                          "wavefire serve: mtp: the draft head does not fit\n")
         h = start_failure_hint(p, off)
         self.assertIn("the draft head does not fit", h)
         self.assertIn("348 MiB", h)
         self.assertIn("free VRAM", h)
 
     def test_without_the_engines_hint_the_server_gives_one(self):
-        p, off = self.log("basalt serve: mtp: the draft head does not fit\n")
+        p, off = self.log("wavefire serve: mtp: the draft head does not fit\n")
         self.assertIn("--spec 0", start_failure_hint(p, off))
 
     def test_other_failures_and_earlier_starts_add_nothing(self):
-        p, off = self.log("basalt serve: cannot open the pack\n")
+        p, off = self.log("wavefire serve: cannot open the pack\n")
         self.assertEqual(start_failure_hint(p, off), "")
         # an earlier start's failure (before this start's offset) is not this one's
-        p, off = self.log("basalt serve: cannot open the pack\n",
-                          before="basalt serve: mtp: the draft head does not fit\n")
+        p, off = self.log("wavefire serve: cannot open the pack\n",
+                          before="wavefire serve: mtp: the draft head does not fit\n")
         self.assertEqual(start_failure_hint(p, off), "")
         self.assertEqual(start_failure_hint(None, 0), "")
         self.assertEqual(start_failure_hint(str(Path(tempfile.mkdtemp()) / "missing.log"), 0), "")
@@ -1664,16 +1664,16 @@ class StartFailureLog(unittest.TestCase):
         from serve.engine.progress import start_last_line
         d = tempfile.mkdtemp()
         p = Path(d) / "engine.log"
-        before = "basalt serve: an earlier start's line\n"
-        p.write_text(before + "basalt serve: line 1\nbasalt generate: cannot open the pack\n"
-                     "basalt warning: slow disk\n\n", encoding="utf-8")
+        before = "wavefire serve: an earlier start's line\n"
+        p.write_text(before + "wavefire serve: line 1\nwavefire generate: cannot open the pack\n"
+                     "wavefire warning: slow disk\n\n", encoding="utf-8")
         self.assertEqual(start_last_line(str(p), len(before.encode())), "cannot open the pack")
         self.assertEqual(start_last_line(str(p), p.stat().st_size), "")   # nothing from this start
         self.assertEqual(start_last_line(None, 0), "")
         self.assertEqual(start_last_line(str(Path(d) / "missing.log"), 0), "")
 
     def test_the_start_error_has_them(self):
-        fake = "import sys\nsys.stderr.write('basalt serve: cannot open the pack packs/x\\n')\nsys.exit(2)\n"
+        fake = "import sys\nsys.stderr.write('wavefire serve: cannot open the pack packs/x\\n')\nsys.exit(2)\n"
         with tempfile.TemporaryDirectory() as d:
             script, log = Path(d) / "fake_engine.py", Path(d) / "engine.log"
             script.write_text(fake, encoding="utf-8")
@@ -1683,7 +1683,7 @@ class StartFailureLog(unittest.TestCase):
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)), \
                     mock.patch("serve.engine.process.narrate_start", lambda *a, **k: None):
                 with self.assertRaises(EngineStartError) as cm:
-                    ProcessEngine("basalt", [], log=str(log))
+                    ProcessEngine("wavefire", [], log=str(log))
             self.assertEqual(str(cm.exception), "cannot open the pack packs/x")
             self.assertEqual(cm.exception.log, str(log))
 
@@ -1696,7 +1696,7 @@ class StartFailureLog(unittest.TestCase):
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)), \
                     mock.patch("serve.engine.process.narrate_start", lambda *a, **k: None):
                 with self.assertRaises(EngineStartError) as cm:
-                    ProcessEngine("basalt", [], log=str(log))
+                    ProcessEngine("wavefire", [], log=str(log))
             self.assertIn("exited before it was ready", str(cm.exception))
 
     def test_a_failed_reload_says_so_and_raises_engine_died(self):
@@ -1718,60 +1718,60 @@ class StartFailureLog(unittest.TestCase):
 
 
     def test_the_engines_own_error_is_the_message(self):
-        fake = ("import sys\nsys.stderr.write('basalt generate: GPU 0\\n')\n"
-                "sys.stderr.write('basalt error: the experts need 40.0 GiB of RAM, 27.1 GiB is available; use "
+        fake = ("import sys\nsys.stderr.write('wavefire generate: GPU 0\\n')\n"
+                "sys.stderr.write('wavefire error: the experts need 40.0 GiB of RAM, 27.1 GiB is available; use "
                 "--resident-experts or --mmap-experts\\n')\nsys.exit(1)\n")
         with tempfile.TemporaryDirectory() as d:
             script, log = Path(d) / "fake_engine.py", Path(d) / "engine.log"
             script.write_text(fake, encoding="utf-8")
-            log.write_text("basalt error: an earlier start\n", encoding="utf-8")
+            log.write_text("wavefire error: an earlier start\n", encoding="utf-8")
             real = subprocess.Popen
             with mock.patch.object(subprocess, "Popen",
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)), \
                     mock.patch("serve.engine.process.narrate_start", lambda *a, **k: None):
                 with self.assertRaises(EngineStartError) as cm:
-                    ProcessEngine("basalt", [], log=str(log))
+                    ProcessEngine("wavefire", [], log=str(log))
             self.assertEqual(str(cm.exception), "the experts need 40.0 GiB of RAM, 27.1 GiB is available; use "
                                                 "--resident-experts or --mmap-experts")
 
     def test_error_lines(self):
         from serve.engine.progress import engine_error
-        self.assertEqual(engine_error("basalt error: x y"), "x y")
-        self.assertIsNone(engine_error("basalt error: "))
-        self.assertIsNone(engine_error("basalt warning: x"))
+        self.assertEqual(engine_error("wavefire error: x y"), "x y")
+        self.assertIsNone(engine_error("wavefire error: "))
+        self.assertIsNone(engine_error("wavefire warning: x"))
 
     def test_route_warnings_reach_the_start_output(self):
         from serve.engine.progress import engine_warning
         self.assertEqual(
-            engine_warning("basalt: warning: --route-tail-skip 9 drops low-ranked missed experts"),
+            engine_warning("wavefire: warning: --route-tail-skip 9 drops low-ranked missed experts"),
             "--route-tail-skip 9 drops low-ranked missed experts")
 
     def test_route_prior_warning_reaches_the_start_output(self):
         from serve.engine.progress import engine_warning
         self.assertEqual(
-            engine_warning("basalt: warning: --route-prior 0.5 changes expert routing"),
+            engine_warning("wavefire: warning: --route-prior 0.5 changes expert routing"),
             "--route-prior 0.5 changes expert routing")
 
     def test_marked_lines_of_any_area(self):
         from serve.engine.progress import engine_error, engine_ram_floor, engine_warning, start_errors
-        self.assertEqual(engine_error("basalt generate: error: the weight arena failed"), "the weight arena failed")
-        self.assertEqual(engine_error("basalt: error: dec_moe_vram: formats 1 / 2"), "dec_moe_vram: formats 1 / 2")
-        self.assertIsNone(engine_error("basalt generate: warning: x"))
-        self.assertIsNone(engine_error("basalt generate: no error here, nothing failed"))
+        self.assertEqual(engine_error("wavefire generate: error: the weight arena failed"), "the weight arena failed")
+        self.assertEqual(engine_error("wavefire: error: dec_moe_vram: formats 1 / 2"), "dec_moe_vram: formats 1 / 2")
+        self.assertIsNone(engine_error("wavefire generate: warning: x"))
+        self.assertIsNone(engine_error("wavefire generate: no error here, nothing failed"))
         self.assertIsNone(engine_error("CUDA error: out of memory"))
-        self.assertEqual(engine_warning("basalt serve: warning: model 60.0 GiB"), "model 60.0 GiB")
-        self.assertEqual(engine_warning("basalt warning: older form"), "older form")
-        self.assertIsNone(engine_warning("basalt generate: WARNING: not a marker"))
-        self.assertIsNone(engine_warning("basalt serve: warning: "))
-        self.assertEqual(engine_ram_floor("basalt generate: RAM floor 4.0 GiB"), "4.0 GiB")
-        self.assertIsNone(engine_ram_floor("basalt serve: RAM floor 4.0 GiB"))
+        self.assertEqual(engine_warning("wavefire serve: warning: model 60.0 GiB"), "model 60.0 GiB")
+        self.assertEqual(engine_warning("wavefire warning: older form"), "older form")
+        self.assertIsNone(engine_warning("wavefire generate: WARNING: not a marker"))
+        self.assertIsNone(engine_warning("wavefire serve: warning: "))
+        self.assertEqual(engine_ram_floor("wavefire generate: RAM floor 4.0 GiB"), "4.0 GiB")
+        self.assertIsNone(engine_ram_floor("wavefire serve: RAM floor 4.0 GiB"))
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "engine.log"
-            log.write_text("basalt generate: error: an earlier start\n", encoding="utf-8")
+            log.write_text("wavefire generate: error: an earlier start\n", encoding="utf-8")
             off = log.stat().st_size
             with open(log, "a", encoding="utf-8") as f:
-                f.write("basalt generate: GPU 0\nbasalt generate: warning: slow\nbasalt generate: error: first\n"
-                        "basalt serve: error: second\nbasalt serve: no error\n")
+                f.write("wavefire generate: GPU 0\nwavefire generate: warning: slow\nwavefire generate: error: first\n"
+                        "wavefire serve: error: second\nwavefire serve: no error\n")
             self.assertEqual(start_errors(str(log), off), ["first", "second"])
             from serve.engine.progress import start_last_line
             self.assertEqual(start_last_line(str(log), off), "no error")
@@ -1779,9 +1779,9 @@ class StartFailureLog(unittest.TestCase):
     def test_the_draft_head_hint_reads_marked_lines(self):
         d = tempfile.mkdtemp()
         p = Path(d) / "engine.log"
-        p.write_text("basalt mtp: warning: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
-                     "basalt mtp: hint: free VRAM (...)\n"
-                     "basalt serve: error: mtp: the draft head does not fit\n", encoding="utf-8")
+        p.write_text("wavefire mtp: warning: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
+                     "wavefire mtp: hint: free VRAM (...)\n"
+                     "wavefire serve: error: mtp: the draft head does not fit\n", encoding="utf-8")
         h = start_failure_hint(str(p), 0)
         self.assertIn("348 MiB", h)
         self.assertIn("free VRAM", h)
@@ -1793,22 +1793,22 @@ class Tty(io.StringIO):
 
 
 class LoadProgress(unittest.TestCase):
-    """The engine's `basalt load:` lines: one bar for the whole start, one line when it is done."""
+    """The engine's `wavefire load:` lines: one bar for the whole start, one line when it is done."""
 
     def test_parse(self):
         from serve.engine.progress import engine_warning, load_progress, load_total
-        self.assertEqual(load_progress("basalt load: weights 10 100"), ("weights", 10, 100))
-        self.assertIsNone(load_progress("basalt load: ngram 1073741824 3221225472"))   # no phase beside the weights
-        self.assertIsNone(load_progress("basalt load: total 100"))
-        self.assertIsNone(load_progress("basalt load: weights ten 100"))
-        self.assertIsNone(load_progress("basalt load: cuda0 10 100"))        # no per-device lines any more
-        self.assertIsNone(load_progress("basalt generate: loaded 3 GiB"))
-        self.assertEqual(load_total("basalt load: total 4096"), 4096)
-        self.assertIsNone(load_total("basalt load: total many"))
-        self.assertIsNone(load_total("basalt load: weights 1 2"))
-        self.assertEqual(engine_warning("basalt warning: model 60.0 GiB, free 40.0 GiB"), "model 60.0 GiB, free 40.0 GiB")
-        self.assertIsNone(engine_warning("basalt warning: "))
-        self.assertIsNone(engine_warning("basalt generate: WARNING: x"))
+        self.assertEqual(load_progress("wavefire load: weights 10 100"), ("weights", 10, 100))
+        self.assertIsNone(load_progress("wavefire load: ngram 1073741824 3221225472"))   # no phase beside the weights
+        self.assertIsNone(load_progress("wavefire load: total 100"))
+        self.assertIsNone(load_progress("wavefire load: weights ten 100"))
+        self.assertIsNone(load_progress("wavefire load: cuda0 10 100"))        # no per-device lines any more
+        self.assertIsNone(load_progress("wavefire generate: loaded 3 GiB"))
+        self.assertEqual(load_total("wavefire load: total 4096"), 4096)
+        self.assertIsNone(load_total("wavefire load: total many"))
+        self.assertIsNone(load_total("wavefire load: weights 1 2"))
+        self.assertEqual(engine_warning("wavefire warning: model 60.0 GiB, free 40.0 GiB"), "model 60.0 GiB, free 40.0 GiB")
+        self.assertIsNone(engine_warning("wavefire warning: "))
+        self.assertIsNone(engine_warning("wavefire generate: WARNING: x"))
 
     def test_log_output_prints_only_the_result(self):
         from serve.engine.progress import LoadBars
@@ -1846,11 +1846,11 @@ class LoadProgress(unittest.TestCase):
 
     def test_the_one_bar_says_where_the_engine_places(self):
         from serve.engine.progress import LoadBars, load_into
-        self.assertEqual(load_into("basalt load: into cuda0"), "cuda0")
-        self.assertEqual(load_into("basalt load: into ram"), "ram")
-        self.assertEqual(load_into("basalt load: into n-gram table"), "n-gram table")   # a part the engine names
-        self.assertIsNone(load_into("basalt load: into 5"))
-        self.assertIsNone(load_into("basalt load: weights 1 2"))
+        self.assertEqual(load_into("wavefire load: into cuda0"), "cuda0")
+        self.assertEqual(load_into("wavefire load: into ram"), "ram")
+        self.assertEqual(load_into("wavefire load: into n-gram table"), "n-gram table")   # a part the engine names
+        self.assertIsNone(load_into("wavefire load: into 5"))
+        self.assertIsNone(load_into("wavefire load: weights 1 2"))
         out = Tty()
         bars = LoadBars(out, gpus=[2, 3])                               # CUDA ordinals 0, 1 are nvidia-smi 2, 3
         bars.set_total(4 << 30)
@@ -1875,10 +1875,10 @@ class LoadProgress(unittest.TestCase):
 
     def test_four_cards_then_ram_on_one_bar_that_never_shifts(self):
         from serve.engine.progress import LoadBars, load_stages
-        stages = load_stages("basalt load: stages cuda0, cuda1, cuda2, cuda3, ram")
+        stages = load_stages("wavefire load: stages cuda0, cuda1, cuda2, cuda3, ram")
         self.assertEqual(stages, ["cuda0", "cuda1", "cuda2", "cuda3", "ram"])
-        self.assertEqual(load_stages("basalt load: stages cuda0, n-gram table, ram"), ["cuda0", "n-gram table", "ram"])
-        self.assertIsNone(load_stages("basalt load: stages 5"))
+        self.assertEqual(load_stages("wavefire load: stages cuda0, n-gram table, ram"), ["cuda0", "n-gram table", "ram"])
+        self.assertIsNone(load_stages("wavefire load: stages 5"))
         bars = LoadBars(Tty(), gpus=[3, 10, 1, 0])                      # nvidia-smi numbers: cuda10 is the widest
         bars.set_total(10 << 30)
         bars.set_stages(stages)
@@ -1980,13 +1980,13 @@ class LoadProgress(unittest.TestCase):
 
     def test_parse_share(self):
         from serve.engine.progress import load_progress, load_share
-        self.assertEqual(load_share("basalt load: share cuda0 0 13421772800"), ("cuda0", 0, 13421772800))
-        self.assertEqual(load_share("basalt load: share ram 5 9"), ("ram", 5, 9))
-        self.assertEqual(load_share("basalt load: share n-gram table 5 9"), ("n-gram table", 5, 9))   # a part by name
-        self.assertIsNone(load_share("basalt load: share 5 9"))
-        self.assertIsNone(load_share("basalt load: share cuda0 x 9"))
-        self.assertIsNone(load_share("basalt load: share cuda0 9"))
-        self.assertIsNone(load_progress("basalt load: share cuda0 0 9"))
+        self.assertEqual(load_share("wavefire load: share cuda0 0 13421772800"), ("cuda0", 0, 13421772800))
+        self.assertEqual(load_share("wavefire load: share ram 5 9"), ("ram", 5, 9))
+        self.assertEqual(load_share("wavefire load: share n-gram table 5 9"), ("n-gram table", 5, 9))   # a part by name
+        self.assertIsNone(load_share("wavefire load: share 5 9"))
+        self.assertIsNone(load_share("wavefire load: share cuda0 x 9"))
+        self.assertIsNone(load_share("wavefire load: share cuda0 9"))
+        self.assertIsNone(load_progress("wavefire load: share cuda0 0 9"))
 
     def test_a_total_that_grows_or_shrinks_moves_the_bar(self):
         from serve.engine.progress import LoadBars
@@ -2001,11 +2001,11 @@ class LoadProgress(unittest.TestCase):
         """An n-gram table kept in RAM is a part of the start's total under the name the engine gives it: the one row's
         label while the pass places it, and a part of the result line, with no row of its own."""
         from serve.engine.progress import LoadBars, load_into, load_share
-        self.assertEqual(load_share("basalt load: share n-gram table 0 3221225472"), ("n-gram table", 0, 3 << 30))
-        self.assertEqual(load_share("basalt load: share cuda0 5 10"), ("cuda0", 5, 10))
-        self.assertIsNone(load_share("basalt load: share cuda0 5"))
-        self.assertEqual(load_into("basalt load: into n-gram table"), "n-gram table")
-        self.assertIsNone(load_into("basalt load: into"))
+        self.assertEqual(load_share("wavefire load: share n-gram table 0 3221225472"), ("n-gram table", 0, 3 << 30))
+        self.assertEqual(load_share("wavefire load: share cuda0 5 10"), ("cuda0", 5, 10))
+        self.assertIsNone(load_share("wavefire load: share cuda0 5"))
+        self.assertEqual(load_into("wavefire load: into n-gram table"), "n-gram table")
+        self.assertIsNone(load_into("wavefire load: into"))
         out = Tty()
         bars = LoadBars(out, gpus=[2, 3])
         bars.set_total(5 << 30)
@@ -2087,13 +2087,13 @@ class LoadProgress(unittest.TestCase):
 
     def test_kv_is_a_line_after_the_result_and_not_a_load(self):
         from serve.engine.progress import LoadBars, load_kv, load_progress
-        self.assertEqual(load_kv("basalt load: kv cuda0 4509715660 262144"), ("cuda0", 4509715660, 262144, ""))
-        self.assertEqual(load_kv("basalt load: kv slot cuda1 100 5"), ("cuda1", 100, 5, "slot"))
-        self.assertEqual(load_kv("basalt load: kv draft cuda0 100 5"), ("cuda0", 100, 5, "draft"))
-        self.assertIsNone(load_kv("basalt load: kv cuda0 x 1"))
-        self.assertIsNone(load_kv("basalt load: kv other cuda0 1 2"))
-        self.assertIsNone(load_kv("basalt load: kv slot cuda1 100 5 900"))      # a line states one size: what is backed
-        self.assertIsNone(load_progress("basalt load: kv cuda0 100 5"))
+        self.assertEqual(load_kv("wavefire load: kv cuda0 4509715660 262144"), ("cuda0", 4509715660, 262144, ""))
+        self.assertEqual(load_kv("wavefire load: kv slot cuda1 100 5"), ("cuda1", 100, 5, "slot"))
+        self.assertEqual(load_kv("wavefire load: kv draft cuda0 100 5"), ("cuda0", 100, 5, "draft"))
+        self.assertIsNone(load_kv("wavefire load: kv cuda0 x 1"))
+        self.assertIsNone(load_kv("wavefire load: kv other cuda0 1 2"))
+        self.assertIsNone(load_kv("wavefire load: kv slot cuda1 100 5 900"))      # a line states one size: what is backed
+        self.assertIsNone(load_progress("wavefire load: kv cuda0 100 5"))
         out = io.StringIO()
         bars = LoadBars(out, gpus=[2, 3])
         bars.set_total(2 << 30)
@@ -2125,8 +2125,8 @@ class LoadProgress(unittest.TestCase):
         self.assertEqual(info_kv_rooms("INFO kv_room=cuda0:1:2 kv_room=cuda1:3:4"), [("cuda0", 1, 2), ("cuda1", 3, 4)])
         self.assertEqual(info_kv_rooms("INFO kv=int8 kv_room=cuda0:x:1 kv_room=cuda0:1 kv_room=:1:2 elastic_kv_ceiling=5"), [])
         bars = LoadBars(io.StringIO(), gpus=[2, 3])
-        bars.set_kv(*load_kv("basalt load: kv cuda0 536870912 262144"))
-        bars.set_kv(*load_kv("basalt load: kv draft cuda0 107374182 262144"))
+        bars.set_kv(*load_kv("wavefire load: kv cuda0 536870912 262144"))
+        bars.set_kv(*load_kv("wavefire load: kv draft cuda0 107374182 262144"))
         bars.set_kv_room(*info_kv_rooms("INFO kv_room=cuda0:4080218931:262144")[0])
         self.assertEqual(bars.kv_lines(), ["[server] kv       0.6/4.4GiB cuda2 elastic ceiling=262144"])
         slots = LoadBars(io.StringIO())
@@ -2153,7 +2153,7 @@ class LoadProgress(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             log = os.path.join(d, "engine.log")
             with open(log, "w") as f:
-                f.write("basalt load: kv slot cuda0 120712704 1048576\nbasalt load: kv slot cuda0 0 1048576\n")
+                f.write("wavefire load: kv slot cuda0 120712704 1048576\nwavefire load: kv slot cuda0 0 1048576\n")
             done = threading.Event()
             rooms = [("cuda0", 11282677760, 936960)]
             done.set()
@@ -2173,10 +2173,10 @@ class LoadProgress(unittest.TestCase):
         from serve.engine.progress import narrate_start
         d = tempfile.mkdtemp()
         log = Path(d) / "engine.log"
-        log.write_text("basalt load: total 200\nbasalt warning: model 1.0 GiB, free VRAM + RAM 0.5 GiB: slow\n"
-                       "basalt load: weights 0 200\nbasalt generate: expert arena: resident, 31.64 GiB\n"
-                       "basalt load: weights 100 200\nbasalt load: weights 200 200\n"
-                       "basalt generate: session is up (engine 1)\n", encoding="utf-8")
+        log.write_text("wavefire load: total 200\nwavefire warning: model 1.0 GiB, free VRAM + RAM 0.5 GiB: slow\n"
+                       "wavefire load: weights 0 200\nwavefire generate: expert arena: resident, 31.64 GiB\n"
+                       "wavefire load: weights 100 200\nwavefire load: weights 200 200\n"
+                       "wavefire generate: session is up (engine 1)\n", encoding="utf-8")
         done, out = threading.Event(), io.StringIO()
         with contextlib.redirect_stdout(out):
             t = threading.Thread(target=narrate_start, args=(str(log), 0, done))
@@ -2192,12 +2192,12 @@ class LoadProgress(unittest.TestCase):
     def test_narrator_shows_the_ram_floor_line(self):
         from serve.engine.progress import engine_ram_floor, narrate_start
         text = "9.3 GiB (2.0 margin + 7.3 cache), 20.0 GiB experts on SSD, RAM copy <= 12.0 of 30.0 GiB"
-        self.assertEqual(engine_ram_floor("basalt generate: RAM floor " + text), text)
-        self.assertIsNone(engine_ram_floor("basalt generate: RAM floor "))
-        self.assertIsNone(engine_ram_floor("basalt generate: session is up"))
+        self.assertEqual(engine_ram_floor("wavefire generate: RAM floor " + text), text)
+        self.assertIsNone(engine_ram_floor("wavefire generate: RAM floor "))
+        self.assertIsNone(engine_ram_floor("wavefire generate: session is up"))
         d = tempfile.mkdtemp()
         log = Path(d) / "engine.log"
-        log.write_text("basalt generate: RAM floor " + text + "\nbasalt generate: session is up (engine 1)\n", encoding="utf-8")
+        log.write_text("wavefire generate: RAM floor " + text + "\nwavefire generate: session is up (engine 1)\n", encoding="utf-8")
         done, out = threading.Event(), io.StringIO()
         with contextlib.redirect_stdout(out):
             t = threading.Thread(target=narrate_start, args=(str(log), 0, done))
@@ -2209,11 +2209,11 @@ class LoadProgress(unittest.TestCase):
 
     def test_planning_is_said_before_the_bar(self):
         from serve.engine.progress import load_planning, narrate_start
-        self.assertTrue(load_planning("basalt load: planning"))
-        self.assertFalse(load_planning("basalt load: total 4096"))
+        self.assertTrue(load_planning("wavefire load: planning"))
+        self.assertFalse(load_planning("wavefire load: total 4096"))
         d = tempfile.mkdtemp()
         log = Path(d) / "engine.log"
-        log.write_text("basalt load: planning\nbasalt load: total 4096\nbasalt load: weights 0 4096\n", encoding="utf-8")
+        log.write_text("wavefire load: planning\nwavefire load: total 4096\nwavefire load: weights 0 4096\n", encoding="utf-8")
         done, out = threading.Event(), Tty()
         t = threading.Thread(target=narrate_start, args=(str(log), 0, done), kwargs={"out": out})
         t.start()
@@ -2228,7 +2228,7 @@ class LoadProgress(unittest.TestCase):
         from serve.engine.progress import narrate_start
         d = tempfile.mkdtemp()
         log = Path(d) / "engine.log"
-        log.write_text("basalt load: weights 0 0\nbasalt load: weights 100 0\n", encoding="utf-8")
+        log.write_text("wavefire load: weights 0 0\nwavefire load: weights 100 0\n", encoding="utf-8")
         done, out = threading.Event(), Tty()
         t = threading.Thread(target=narrate_start, args=(str(log), 0, done), kwargs={"out": out})
         t.start()
@@ -2269,7 +2269,7 @@ class CancelledRead(unittest.TestCase):
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
             for _ in range(3):
-                body = json.dumps({"model": "basalt", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+                body = json.dumps({"model": "wavefire", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
                 with urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=body.encode(),
                                                                    headers={"Content-Type": "application/json"}),
                                             timeout=30) as r:
@@ -2462,7 +2462,7 @@ class LiveRate(unittest.TestCase):
                     live_samples.append((live["generated"], live["tok_s"]))
                 time.sleep(0.01)
 
-        body = json.dumps({"model": "basalt", "max_tokens": self.TOKENS, "temperature": 0,
+        body = json.dumps({"model": "wavefire", "max_tokens": self.TOKENS, "temperature": 0,
                            "messages": [{"role": "user", "content": "hi"}]}).encode()
         watcher = threading.Thread(target=poll, daemon=True)
         watcher.start()
@@ -2500,7 +2500,7 @@ class LiveRate(unittest.TestCase):
         httpd = serve(svc, port=0)
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
-            body = json.dumps({"model": "basalt", "max_tokens": self.TOKENS, "stream": True,
+            body = json.dumps({"model": "wavefire", "max_tokens": self.TOKENS, "stream": True,
                                "messages": [{"role": "user", "content": "hi"}]}).encode()
             with urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=body,
                                                                headers={"Content-Type": "application/json"}),
@@ -2629,7 +2629,7 @@ class WebApp(unittest.TestCase):
                 self.assertEqual(self.get(path)[0], 404)
 
     def test_metrics(self):
-        data = json.dumps({"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 5}).encode()
+        data = json.dumps({"model": "wavefire", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 5}).encode()
         urllib.request.urlopen(urllib.request.Request(self.base + "/v1/chat/completions", data=data,
                                                       headers={"Content-Type": "application/json"}), timeout=10).read()
         code, ctype, body = self.get("/metrics")
@@ -2769,7 +2769,7 @@ class UsageAndStatus(unittest.TestCase):
             return r.status, r.read()
 
     def chat(self, path, stream=False):
-        body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}], "stream": stream}
+        body = {"model": "wavefire", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}], "stream": stream}
         status, raw = self.request(path, body)
         self.assertEqual(status, 200)
         if not stream:
@@ -2814,7 +2814,7 @@ class UsageAndStatus(unittest.TestCase):
 
     def test_sse_is_not_buffered_by_proxies(self):
         req = urllib.request.Request(self.base + "/v1/chat/completions", headers={"Content-Type": "application/json"},
-                                     data=json.dumps({"model": "basalt", "stream": True,
+                                     data=json.dumps({"model": "wavefire", "stream": True,
                                                       "messages": [{"role": "user", "content": "hi"}]}).encode())
         with urllib.request.urlopen(req, timeout=30) as r:
             self.assertEqual(r.headers.get("X-Accel-Buffering"), "no")
@@ -2890,7 +2890,7 @@ class UsageAndStatus(unittest.TestCase):
                       ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
         httpd = serve(svc, port=0)
         try:
-            data = json.dumps({"model": "basalt", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}).encode()
+            data = json.dumps({"model": "wavefire", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}).encode()
             req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/v1/chat/completions", data=data,
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -2958,7 +2958,7 @@ class SharingTheGpu(unittest.TestCase):
                 return e.code, json.loads(e.read())
 
     def chat(self):
-        return self.req("/v1/chat/completions", {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]})
+        return self.req("/v1/chat/completions", {"model": "wavefire", "messages": [{"role": "user", "content": "hi"}]})
 
     def test_unload_then_the_next_request_loads(self):
         self.assertEqual(self.req("/unload", {}), (200, {"status": "unloaded"}))
@@ -3048,7 +3048,7 @@ class SharingTheGpu(unittest.TestCase):
         self.assertTrue(self.svc.vision.alive())
 
     def test_crashed_vision_sidecar_restarts_for_next_image(self):
-        td = Path(tempfile.mkdtemp(prefix="basalt-vision-recover-"))
+        td = Path(tempfile.mkdtemp(prefix="wavefire-vision-recover-"))
         self.addCleanup(lambda: shutil.rmtree(td, ignore_errors=True))
 
         class CrashingSidecar:
@@ -3086,7 +3086,7 @@ class SharingTheGpu(unittest.TestCase):
         self.svc.min_free_vram_mib = 8000
         self.svc.free_vram_mib = lambda: 500
         img_req = {
-            "model": "basalt",
+            "model": "wavefire",
             "messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
                 {"type": "text", "text": "describe"},
@@ -3206,7 +3206,7 @@ class ThinkingBudget(unittest.TestCase):
                 return e.code, json.loads(e.read())
 
     def openai(self, **extra):
-        return self.post("/v1/chat/completions", {"model": "basalt", "messages": [{"role": "user", "content": "2+2?"}],
+        return self.post("/v1/chat/completions", {"model": "wavefire", "messages": [{"role": "user", "content": "2+2?"}],
                                                   "max_tokens": 600, **extra})
 
     def test_off_by_default(self):
@@ -3613,7 +3613,7 @@ class ThinkingBudget(unittest.TestCase):
 
     def test_anthropic_stream(self):
         from serve.service import REASONING_WRAP_UP
-        code, raw = self.post("/v1/messages", {"model": "basalt", "max_tokens": 400, "stream": True,
+        code, raw = self.post("/v1/messages", {"model": "wavefire", "max_tokens": 400, "stream": True,
                                                "reasoning_budget_tokens": 30,
                                                "messages": [{"role": "user", "content": "2+2?"}]})
         self.assertEqual(code, 200)
@@ -3649,7 +3649,7 @@ class ThinkingBudget(unittest.TestCase):
 
     def test_the_launch_default_applies_on_the_anthropic_path_too(self):
         self.svc.reasoning_budget_tokens = 20
-        code, raw = self.post("/v1/messages", {"model": "basalt", "max_tokens": 400, "stream": True,
+        code, raw = self.post("/v1/messages", {"model": "wavefire", "max_tokens": 400, "stream": True,
                                                 "messages": [{"role": "user", "content": "2+2?"}]})
         self.assertEqual(code, 200)
         self.assertEqual(self.anthropic_thinking(raw).startswith(ThinkingEngine.THOUGHT[:20]), True)
@@ -3661,7 +3661,7 @@ class ThinkingBudget(unittest.TestCase):
     def test_anthropics_budget_tokens_is_the_same_budget(self):
         from serve.service import REASONING_WRAP_UP
         wrap = REASONING_WRAP_UP.split("</think>")[0]
-        body = {"model": "basalt", "max_tokens": 400, "stream": True,
+        body = {"model": "wavefire", "max_tokens": 400, "stream": True,
                 "messages": [{"role": "user", "content": "2+2?"}]}
         code, raw = self.post("/v1/messages", {**body, "thinking": {"type": "enabled", "budget_tokens": 30}})
         self.assertEqual(code, 200)
@@ -3814,7 +3814,7 @@ class RestartWindow(unittest.TestCase):
             with mock.patch.object(subprocess, "Popen",
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
                 gate.touch()
-                eng = ProcessEngine("basalt", ["--gate", str(gate)])
+                eng = ProcessEngine("wavefire", ["--gate", str(gate)])
                 try:
                     self.assertEqual(eng.max_context, 4096)
                     self.assertTrue(eng.alive())
@@ -3860,7 +3860,7 @@ class RestartWindow(unittest.TestCase):
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)), \
                  mock.patch.object(ProcessEngine, "RESTART_RETRY_S", 0.0):
                 gate.touch()
-                eng = ProcessEngine("basalt", ["--gate", str(gate), "--fail", str(fail)])
+                eng = ProcessEngine("wavefire", ["--gate", str(gate), "--fail", str(fail)])
                 try:
                     self.assertEqual(eng.max_context, 4096)
                     self.assertEqual(eng.known_ctx, 4096)
@@ -3886,7 +3886,7 @@ class RestartWindow(unittest.TestCase):
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
             req = urllib.request.Request(base + "/v1/chat/completions",
-                                         data=json.dumps({"model": "basalt", "max_tokens": 16,
+                                         data=json.dumps({"model": "wavefire", "max_tokens": 16,
                                                           "messages": [{"role": "user", "content": "hi"}]}).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -3901,9 +3901,9 @@ class RestartWindow(unittest.TestCase):
         httpd = serve(svc, port=0)
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
-            for path, body in (("/v1/chat/completions", {"model": "basalt", "messages": [{"role": "user", "content": "hi"}],
+            for path, body in (("/v1/chat/completions", {"model": "wavefire", "messages": [{"role": "user", "content": "hi"}],
                                                          "max_tokens": 16}),
-                               ("/v1/messages", {"model": "basalt", "max_tokens": 16,
+                               ("/v1/messages", {"model": "wavefire", "max_tokens": 16,
                                                  "messages": [{"role": "user", "content": "hi"}]})):
                 req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                              headers={"Content-Type": "application/json"})
@@ -4020,13 +4020,13 @@ class LostStep(unittest.TestCase):
             real = subprocess.Popen
             with mock.patch.object(subprocess, "Popen",
                                    lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
-                eng = ProcessEngine("basalt", ["--mark", str(mark), "--mode", mode])
+                eng = ProcessEngine("wavefire", ["--mark", str(mark), "--mode", mode])
                 eng.silence_s = 0.5
                 tok = ByteTokenizer()
                 svc = Service(eng, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
                 httpd = serve(svc, port=0)
                 base = f"http://127.0.0.1:{httpd.server_address[1]}"
-                body = {"model": "basalt", "max_tokens": 2, "reasoning_effort": "none", "stream": stream,
+                body = {"model": "wavefire", "max_tokens": 2, "reasoning_effort": "none", "stream": stream,
                         "messages": [{"role": "user", "content": "hi"}]}
                 try:
                     first = eng.proc

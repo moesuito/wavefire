@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [string]$Arch = "",
-    [switch]$AllRdna,
     [string]$Models = "all",
     [string]$BuildDir = "build-hip",
     [ValidateSet("Auto", "Ninja", "VS2022")]
@@ -11,13 +10,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$AllRdnaArchs = "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201"
-$SupportedRdna = @("gfx1030", "gfx1031", "gfx1032", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201")
+$SupportedRdna = @("gfx1200", "gfx1201")
 $MinCMakeVersion = [version]"3.30.0"
 
 function Write-Info {
     param([string]$Message)
-    Write-Host "[caldera] $Message"
+    Write-Host "[wavefire] $Message"
 }
 
 function Fail {
@@ -131,16 +129,13 @@ function Get-DetectedRdnaArchs {
     return ($detected -join ";")
 }
 
-if ($AllRdna) {
-    $TargetArchs = $AllRdnaArchs
-    Write-Info "target architectures (-AllRdna): $TargetArchs"
-} elseif (-not [string]::IsNullOrWhiteSpace($Arch)) {
+if (-not [string]::IsNullOrWhiteSpace($Arch)) {
     $TargetArchs = $Arch
     Write-Info "target architectures (-Arch): $TargetArchs"
 } else {
     $TargetArchs = Get-DetectedRdnaArchs
     if ([string]::IsNullOrWhiteSpace($TargetArchs)) {
-        Fail "could not auto-detect a supported RDNA 2 / 3 / 3.5 / 4 GPU. Pass -Arch gfx1201 (or your target) or -AllRdna."
+        Fail "no RDNA 4 GPU found. Pass -Arch 'gfx1200;gfx1201' to build without the card."
     }
     Write-Info "auto-detected GPU target(s): $TargetArchs"
 }
@@ -149,9 +144,9 @@ if ($AllRdna) {
 $CMakeArgs = @(
     "-S", $RepoRoot,
     "-B", $BuildDir,
-    "-DBASALT_BACKEND=HIP",
-    "-DBASALT_MODELS=$Models",
-    "-DBASALT_HIP_ARCHES=$TargetArchs",
+    "-DWAVEFIRE_BACKEND=HIP",
+    "-DWAVEFIRE_MODELS=$Models",
+    "-DWAVEFIRE_HIP_ARCHES=$TargetArchs",
     "-DCMAKE_HIP_ARCHITECTURES=$TargetArchs",
     "-DGPU_TARGETS=$TargetArchs"
 )
@@ -180,24 +175,11 @@ if ($SelectedGen -eq "Ninja") {
 }
 if ($LASTEXITCODE -ne 0) { Fail "cmake build failed with exit code $LASTEXITCODE" }
 
-# 7. Create caldera.cmd and caldera-bench.cmd wrappers alongside basalt binaries.
+# 7. Check that the build put the engine in bin.
 $BinDir = Join-Path $RepoRoot "bin"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-
-$BasaltExe = Join-Path $BinDir "basalt.exe"
-if (-not (Test-Path $BasaltExe)) {
-    Fail "expected executable $BasaltExe not found after build."
-}
-
-$CalderaWrapper = "@echo off`r`n`"%~dp0basalt.exe`" %*`r`n"
-Set-Content -Path (Join-Path $BinDir "caldera.cmd") -Value $CalderaWrapper -Encoding Ascii
-Write-Info "created bin\caldera.cmd"
-
-$BasaltBenchExe = Join-Path $BinDir "basalt-bench.exe"
-if (Test-Path $BasaltBenchExe) {
-    $CalderaBenchWrapper = "@echo off`r`n`"%~dp0basalt-bench.exe`" %*`r`n"
-    Set-Content -Path (Join-Path $BinDir "caldera-bench.cmd") -Value $CalderaBenchWrapper -Encoding Ascii
-    Write-Info "created bin\caldera-bench.cmd"
+$WavefireExe = Join-Path $BinDir "wavefire.exe"
+if (-not (Test-Path $WavefireExe)) {
+    Fail "expected executable $WavefireExe not found after build."
 }
 
 # 8. Ensure Python server environment exists when uv is available.
@@ -210,10 +192,10 @@ if (-not (Test-Path $VenvDir) -and $UvCmd -and (Test-Path $PyProject)) {
 
 # 9. Verify machine setup.
 if (-not $SkipDoctor) {
-    Write-Info "running bin\caldera.cmd doctor"
-    & (Join-Path $BinDir "caldera.cmd") doctor
+    Write-Info "running bin\wavefire-device.exe"
+    & (Join-Path $BinDir "wavefire-device.exe")
 } else {
     Write-Info "skipping doctor (-SkipDoctor)"
 }
 
-Write-Info "install complete. Start the server with: .\bin\caldera.cmd serve --config examples\config-16gb.json"
+Write-Info "install complete. Start the server with: .\bin\wavefire.exe serve --config examples\config-16gb.json"

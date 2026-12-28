@@ -1,25 +1,21 @@
-// src/kernels/cuda/q6k_vhead.cu - see include/basalt/kernels/q6k_vhead.hpp.
+// src/kernels/cuda/q6k_vhead.cu - see include/wavefire/kernels/q6k_vhead.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q6_K x q8_1 dot this repeats on rescored rows.
-#include "basalt/kernels/q6k_vhead.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/head_proxy.cuh"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/kernels/q6k_vhead.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/head_proxy.cuh"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int QK = 256, Q8K = 32, WARP = 32;
@@ -118,14 +114,8 @@ __device__ __forceinline__ float q6k_row_one(const Q6KBlock* __restrict__ w, con
 }
 
 __device__ __forceinline__ void mma_s8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-#if defined(__HIPCC__)
     c[0] = c[1] = c[2] = c[3] = 0;
-    basalt::gpu::mma_m16n8k32_s32_s8(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
-#else
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
-        : "=r"(c[0]), "=r"(c[1]), "=r"(c[2]), "=r"(c[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
-#endif
+    wavefire::gpu::mma_m16n8k32_s32_s8(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 // Copy layout, per tile of 16 rows and quad q of 32-weight groups (groups 4q..4q+3): one uint4 of levels per lane of
@@ -620,7 +610,7 @@ int cur_device() {
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
-        basalt::log::error("basalt", "q6k_vhead: device %d out of range", dev);
+        wavefire::log::error("wavefire", "q6k_vhead: device %d out of range", dev);
         std::abort();
     }
     return dev;
@@ -685,7 +675,7 @@ void vhead_dispatch(const void* proxy, const void* weights, const void* x_q8_1, 
                 q6k_vscore_wide_kernel<BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                 (int) vscore_wide_smem<BPR>(kQ6kVheadMaxCols));
             if (ae != cudaSuccess || we != cudaSuccess) {
-                basalt::log::error("basalt", "q6k_vhead: shared-memory opt-in failed: %s",
+                wavefire::log::error("wavefire", "q6k_vhead: shared-memory opt-in failed: %s",
                                    cudaGetErrorString(ae != cudaSuccess ? ae : we));
                 std::abort();
             }
@@ -740,7 +730,7 @@ size_t q6k_vproxy_bytes(int n_in, int64_t n) {
 void q6k_vproxy_pack(const void* q6k_rows, int n_in, int64_t n, void* proxy, void* stream) {
     const int bpr = vhead_bpr(n_in);
     if (!bpr || n <= 0 || n % 16 != 0) {
-        basalt::log::error("basalt", "q6k_vproxy_pack: unsupported shape (n_in %d, rows %lld)", n_in, (long long) n);
+        wavefire::log::error("wavefire", "q6k_vproxy_pack: unsupported shape (n_in %d, rows %lld)", n_in, (long long) n);
         std::exit(1);
     }
     const auto s = (cudaStream_t) stream;
@@ -748,7 +738,7 @@ void q6k_vproxy_pack(const void* q6k_rows, int n_in, int64_t n, void* proxy, voi
     else vproxy_pack_dispatch<20>(q6k_rows, n, proxy, s);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q6k_vproxy_pack: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "q6k_vproxy_pack: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -764,7 +754,7 @@ void q6k_vhead(const void* proxy, const void* weights, const void* x_q8_1, float
                void* scratch, void* stream, const int* col_from) {
     const int bpr = vhead_bpr(n_in);
     if (!q6k_vhead_supported(n_in, n_out, ncols) || !proxy || !weights || !x_q8_1 || !y || !scratch) {
-        basalt::log::error("basalt", "q6k_vhead: unsupported shape (n_in %d, n_out %d, ncols %d)", n_in, n_out, ncols);
+        wavefire::log::error("wavefire", "q6k_vhead: unsupported shape (n_in %d, n_out %d, ncols %d)", n_in, n_out, ncols);
         std::exit(1);
     }
     const auto s = (cudaStream_t) stream;
@@ -773,9 +763,9 @@ void q6k_vhead(const void* proxy, const void* weights, const void* x_q8_1, float
     else vhead_dispatch<20>(proxy, weights, x_q8_1, y, n_out, ncols, vs, col_from, s);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q6k_vhead: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "q6k_vhead: %s", cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

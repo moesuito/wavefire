@@ -1,7 +1,7 @@
 // tests/model/batch_graph_memory_test.cu - a composition's graph that finds no device memory (GPU): its window already
 // ran direct, the batch goes on without a graph for that composition, and a composition captured once the card has room
 // again gets its graph.
-#include "basalt/model/batch_driver.hpp"
+#include "wavefire/model/batch_driver.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -17,31 +17,31 @@ constexpr int kLaunches = 4000;   // nodes: enough that instantiating the graph 
 
 __global__ void touch(int* p, int i) { p[i % 64] += 1; }
 
-class Fake final : public basalt::model::BatchSession {
+class Fake final : public wavefire::model::BatchSession {
 public:
-    Fake(basalt::model::BatchShared* sh, cudaStream_t st, int* buf) : sh_(sh), st_(st), buf_(buf) {}
-    basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
-    basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
+    Fake(wavefire::model::BatchShared* sh, cudaStream_t st, int* buf) : sh_(sh), st_(st), buf_(buf) {}
+    wavefire::model::Result decode_window(const wavefire::model::DecodeRequest&) override { return {}; }
+    wavefire::model::Result prefill_chunk(const wavefire::model::PrefillRequest&) override { return {}; }
     int forwards = 0;
 
 protected:
     const char* batch_name() const override { return "fake"; }
     int64_t batch_context() const override { return 4096; }
-    basalt::model::BatchShared& batch_shared() override { return *sh_; }
+    wavefire::model::BatchShared& batch_shared() override { return *sh_; }
     cudaStream_t batch_stream() const override { return st_; }
     int batch_rows() const override { return 16; }
-    bool batch_reserve(const basalt::model::DecodeRequest&, std::string&) override { return true; }
-    bool batch_stage(const basalt::model::BatchView&, basalt::model::GraphLru<basalt::core::CapturedGraph>::Key&, std::string&) override { return true; }
-    bool batch_forward(const basalt::model::BatchView&, std::string&) override {
+    bool batch_reserve(const wavefire::model::DecodeRequest&, std::string&) override { return true; }
+    bool batch_stage(const wavefire::model::BatchView&, wavefire::model::GraphLru<wavefire::core::CapturedGraph>::Key&, std::string&) override { return true; }
+    bool batch_forward(const wavefire::model::BatchView&, std::string&) override {
         ++forwards;
         for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, st_>>>(buf_, i);
         return cudaGetLastError() == cudaSuccess;
     }
-    void batch_take(const basalt::model::BatchView&, int) override {}
-    const int32_t* batch_draw(const basalt::model::BatchView&, int, std::string&) override { return pick_; }
+    void batch_take(const wavefire::model::BatchView&, int) override {}
+    const int32_t* batch_draw(const wavefire::model::BatchView&, int, std::string&) override { return pick_; }
 
 private:
-    basalt::model::BatchShared* sh_;
+    wavefire::model::BatchShared* sh_;
     cudaStream_t st_;
     int* buf_;
     int32_t pick_[4] = {7, 7, 7, 7};
@@ -50,7 +50,7 @@ private:
 }  // namespace
 
 int main() {
-    using namespace basalt::model;
+    using namespace wavefire::model;
     if (cudaFree(nullptr) != cudaSuccess) {
         std::printf("skip: no CUDA device\n");
         return 77;

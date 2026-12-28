@@ -2,33 +2,29 @@
 // products over moe_plan's groups, FP32 accumulation. NVFP4 runs on the pipelined kernels of kernels/cuda/expert_tma.cuh
 // with f16 activation rows at xh_pos; MXFP8 on expert_tile.cuh's own kernels with bf16 rows at xh_pos. An entry's bits
 // do not depend on the tile shape or the pairs beside it (expert_tile.cuh), so the shapes below serve every window.
-#include "basalt/kernels/moe_ffn.hpp"
+#include "wavefire/kernels/moe_ffn.hpp"
 
-#include "basalt/kernels/expert_plan.hpp"
-#include "basalt/kernels/expert_rows.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/kernels/expert_plan.hpp"
+#include "wavefire/kernels/expert_rows.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/log.hpp"
 #include "kernels/cuda/expert_tma.cuh"
 
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cstdlib>
 
-namespace basalt::kernels::moe {
+namespace wavefire::kernels::moe {
 namespace {
 
-namespace xt = basalt::kernels::xt;
+namespace xt = wavefire::kernels::xt;
 
 constexpr int kHidden = 2048, kFf = 512;   // the widths the kernels are built for (Qwen3.6-35B-A3B)
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::abort();
     }
 }
@@ -59,21 +55,12 @@ __global__ void rows_bf16_kernel(const float* __restrict__ x, int words, uint32_
 // small window's few experts still fill a card of many SMs) on the FP32 rows themselves, from there 64 + 64 rows by 16
 // entries over three (a wide window reads an expert's rows once) on the rows kernel's f16 rows. Down (its K is two stages): 64 rows by 8 entries, or 128 rows by 16 from
 // kWideDown pairs, where most experts have more than 8 entries.
-#if defined(BASALT_BACKEND_HIP)
 using GateUpSmall = xt::TmaCfg<kHidden, 4, 8, 2, true, 256, 4>;
 using GateUp = xt::TmaCfg<kHidden, 8, 16, 2>;
-#else
-using GateUpSmall = xt::TmaCfg<kHidden, 4, 8, 4, true, 256, 4>;
-using GateUp = xt::TmaCfg<kHidden, 8, 16, 3>;
-#endif
 constexpr int kWideGateUp = 256;
 // From kWideGateUp to kMidGateUp pairs the stages carry 512 values of k (288-byte row pieces stream faster than 144-byte
 // ones; 32 + 32 rows by 16 entries over two stages fit the shared memory), past it the wide shape.
-#if defined(BASALT_BACKEND_HIP)
 using GateUpMid = xt::TmaCfg<kHidden, 4, 16, 1, false, 512>;
-#else
-using GateUpMid = xt::TmaCfg<kHidden, 4, 16, 2, false, 512>;
-#endif
 constexpr int kMidGateUp = 1024;
 using Down = xt::TmaCfg<kFf, 4, 8, 2, false, 256, 4>;
 using DownWide = xt::TmaCfg<kFf, 8, 16, 2>;
@@ -128,9 +115,6 @@ void set_smem(const void* kern) {
     int dev = 0;
     cudaGetDevice(&dev);
     if (set_dev != dev) {
-#if !defined(BASALT_BACKEND_HIP)
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
-#endif
         set_dev = dev;
     }
 }
@@ -160,9 +144,6 @@ int grid_of(const void* kern, int items) {
     cudaGetDevice(&dev);
     if (set_dev != dev) {
         int sms = 0, per = 0;
-#if !defined(BASALT_BACKEND_HIP)
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
-#endif
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM);
         resident = sms * (per > 0 ? per : 1);
@@ -184,7 +165,7 @@ void gate_up_one(const Experts& e, const TilePlan& p, const void* xh, uint16_t* 
 void check_shape(const Experts& e, const TilePlan& p, const char* what) {
     if (e.hidden != kHidden || e.ff != kFf || e.n_expert > xt::kMaxGroups || p.pairs > kPlanMaxPairs ||
         (e.type != xt::kNvfp4 && e.type != xt::kMxfp8)) {
-        basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 %d x %d, "
+        wavefire::log::error("wavefire", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 %d x %d, "
                            "%d experts)", what, e.type, e.hidden, e.ff, e.n_expert, p.pairs, kHidden, kFf, xt::kMaxGroups);
         std::abort();
     }
@@ -393,4 +374,4 @@ void warm_layout(const NativeExpertLayout& L, int n_expert, const TilePlan& p, u
     }
 }
 
-}  // namespace basalt::kernels::moe
+}  // namespace wavefire::kernels::moe

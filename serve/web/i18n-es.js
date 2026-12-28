@@ -1,5 +1,5 @@
-window.BASALT_LOCALES = window.BASALT_LOCALES || {};
-window.BASALT_LOCALES.es = {
+window.WAVEFIRE_LOCALES = window.WAVEFIRE_LOCALES || {};
+window.WAVEFIRE_LOCALES.es = {
   name: "Español",
   strings: {
   "totals.pricingAndTotals": "Precios y totales",
@@ -202,7 +202,7 @@ window.BASALT_LOCALES.es = {
   "static.main.openLogsTitle": "Abrir los logs (L)",
   "static.main.pricingAndTotals": "Precios y totales",
   "static.main.supportBasalt": "Apoyar a Basalt",
-  "static.monitor.basaltRequests": "Peticiones de Wavefire",
+  "static.monitor.wavefireRequests": "Peticiones de Wavefire",
   "static.monitor.requests": "Peticiones",
   "static.monitor.clearAll": "Borrar todo",
   "topbar.chat": "Chat",

@@ -1,4 +1,4 @@
-// src/models/qwen4exp/kernels/qsa_topk_part.cu - see include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+// src/models/qwen4exp/kernels/qsa_topk_part.cu - see include/wavefire/models/qwen4exp/kernels/qsa_select.hpp
 // (qsa_block_topk_part).
 //
 // The prompt path's block top-k as a partitioned radix select, adapted from NInfer (Apache-2.0, see
@@ -11,21 +11,17 @@
 // selects among the partitions' candidates, FAN lists of candidates a CTA: past FAN partitions a level of merges
 // first leaves each group of FAN lists its K best (and again past FAN groups), so the context's depth adds levels and
 // never another kernel. The kept blocks' cells go out in ascending order.
-#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_select.hpp"
+#include "wavefire/log.hpp"
 
-#if defined(BASALT_BACKEND_HIP)
 #include <hipcub/block/block_scan.hpp>
 namespace cub = hipcub;
-#else
-#include <cub/block/block_scan.cuh>
-#endif
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int PT = 256;            // threads a CTA
@@ -279,7 +275,6 @@ __device__ void emit_cells(const uint64_t* sel, const Query& q, unsigned* bits, 
     }
     if (q.last_cells != RB) {
         const unsigned score = (unsigned) (local >> 32);
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         unsigned best = score;
         for (int off = 16; off > 0; off >>= 1) {
             const unsigned o = __shfl_xor_sync(~0u, best, off, 32);
@@ -290,10 +285,6 @@ __device__ void emit_cells(const uint64_t* sel, const Query& q, unsigned* bits, 
             const unsigned o = __shfl_xor_sync(~0u, id, off, 32);
             if (o < id) id = o;
         }
-#else
-        const unsigned best = __reduce_min_sync(~0u, score);
-        const unsigned id = __reduce_min_sync(~0u, score == best ? (unsigned) local : ~0u);
-#endif
         if ((tid & 31) == 0) atomicMin(&low, ((unsigned long long) best << 32) | id);
     }
     __syncthreads();
@@ -451,10 +442,10 @@ bool qsa_block_topk_part(const float* scores, const int32_t* steps, int64_t nq, 
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_block_topk_part: %s", cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "qsa_block_topk_part: %s", cudaGetErrorString(e));
         std::exit(1);
     }
     return true;
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

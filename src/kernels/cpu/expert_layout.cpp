@@ -1,16 +1,16 @@
 // src/kernels/cpu/expert_layout.cpp - the per-layer expert table.  See the header.
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/cpu/neon.hpp"
-#include "basalt/platform/cpu.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/kernels/cpu/neon.hpp"
+#include "wavefire/platform/cpu.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include "basalt/platform/compiler.hpp"
+#include "wavefire/platform/compiler.hpp"
 #include <sstream>
 
-namespace basalt::kernels::cpu {
+namespace wavefire::kernels::cpu {
 namespace {
 ExpertLayout g_layout;
 }
@@ -92,20 +92,6 @@ bool cpu_avxvnni_int8_ok() {
         if (r[0] < 1) return false;                        // leaf 7 has no sub-leaf 1
         platform::cpuid(7, 1, r);
         return ((r[3] >> 4) & 1u) != 0;                    // AVX-VNNI-INT8
-    }();
-    return ok;
-}
-
-bool cpu_avx1_ok() {
-    // AVX (Sandy Bridge, 2011): AVX + OSXSAVE with the OS saving the YMM state; FMA, F16C and AVX2 not needed.
-    // From the upstream fork (rwkeyes).
-    static const bool ok = [] {
-        if (cpu_isa_cap() < 1) return false;
-        unsigned r[4] = {0, 0, 0, 0};
-        platform::cpuid(1, 0, r);
-        if (!((r[2] >> 27) & 1u) || !((r[2] >> 28) & 1u)) return false;   // OSXSAVE, AVX
-        const unsigned long long xcr0 = platform::xgetbv0();
-        return (xcr0 & 0x6) == 0x6;
     }();
     return ok;
 }
@@ -349,4 +335,4 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
     return true;
 }
 
-}  // namespace basalt::kernels::cpu
+}  // namespace wavefire::kernels::cpu

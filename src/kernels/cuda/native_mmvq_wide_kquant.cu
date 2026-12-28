@@ -15,7 +15,7 @@
 // replay native_q5_k_mmvq_kernel / native_q4_k_mmvq_kernel's exact XOR butterfly (16, 8, 4, 2, 1).
 //
 // Every output column is bitwise identical to a single-column native_mmvq call on the same Q8_1 bytes.
-#include "basalt/kernels/dp4a.hpp"
+#include "wavefire/kernels/dp4a.hpp"
 #include "native_mmvq_wide.hpp"
 #include "native_mmvq_wide_common.cuh"
 
@@ -23,7 +23,7 @@
 #include <mutex>
 #include <type_traits>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 using detail::WideQ4KBlock;
@@ -41,7 +41,6 @@ using detail::wide_reduce_epilogue;
 __global__ void __launch_bounds__(128, 2)
 native_q6k_mma_wide_kernel(const WideQ6KBlock* __restrict__ w, const WideQ81Block* __restrict__ x,
                            float* __restrict__ y, int n_in, int n_out, int ncols) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     constexpr int NTILES = 2;
     constexpr int SLOTS = 128 * NTILES;
     extern __shared__ float s_part[];   // [32][SLOTS]
@@ -166,9 +165,6 @@ native_q6k_mma_wide_kernel(const WideQ6KBlock* __restrict__ w, const WideQ81Bloc
     }
     __syncthreads();
     wide_reduce_epilogue<NTILES, 128>(s_part, y, row0, c0, nc, n_out, std::size_t(n_out));
-#elif defined(__CUDA_ARCH__)
-    __trap();
-#endif
 }
 
 // ---- Q5_K & Q4_K -------------------------------------------------------------------------------
@@ -194,7 +190,6 @@ __global__ void __launch_bounds__(256, NTILES <= 2 ? 2 : 1)
 native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4KBlock>* __restrict__ w,
                             const WideQ81Block* __restrict__ x, float* __restrict__ y,
                             int n_in, int n_out, int ncols) {
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     using Block = std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4KBlock>;
     constexpr int SLOTS = 128 * NTILES;
     extern __shared__ float s_part[];   // [32][SLOTS]
@@ -341,9 +336,6 @@ native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4
     }
     __syncthreads();
     wide_reduce_epilogue<NTILES, 256>(s_part, y, row0, c0, nc, n_out, std::size_t(n_out));
-#elif defined(__CUDA_ARCH__)
-    __trap();
-#endif
 }
 
 // ---- Capability cache & dispatch ---------------------------------------------------------------
@@ -461,4 +453,4 @@ bool launch_kquant_wide(int ggml_type, const void* weights, const void* x_q8_1, 
 }
 
 }  // namespace detail
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

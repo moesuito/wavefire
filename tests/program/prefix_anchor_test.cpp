@@ -1,7 +1,7 @@
 // tests/program/prefix_anchor_test.cpp - a held conversation met against a prompt: the model's own pieces stand for
 // the bytes the prompt spells (header-only, CPU).
 #include "program/serve/prefix_anchor.hpp"
-#include "basalt/core/conversation_cache.hpp"
+#include "wavefire/core/conversation_cache.hpp"
 
 #include <climits>
 #include <cstdio>
@@ -9,13 +9,13 @@
 #include <string>
 #include <vector>
 
-using basalt::program::serve::HeldMeet;
-using basalt::program::serve::meet_held;
-using basalt::program::serve::respell_before_media;
-using basalt::program::serve::respell_fits;
-using basalt::program::serve::shared_start;
-using basalt::program::serve::slot_cover;
-using basalt::program::serve::splice_held;
+using wavefire::program::serve::HeldMeet;
+using wavefire::program::serve::meet_held;
+using wavefire::program::serve::respell_before_media;
+using wavefire::program::serve::respell_fits;
+using wavefire::program::serve::shared_start;
+using wavefire::program::serve::slot_cover;
+using wavefire::program::serve::splice_held;
 using Ids = std::vector<int32_t>;
 
 namespace {
@@ -139,22 +139,22 @@ int run_prefix_anchor_test() {
     }
     {   // A fork shares an earlier respelled turn checkpoint, even when the live conversation goes on differently.
         const Ids live = {10, 11, 1, 2, 13, 6, 13, 1, 1};
-        basalt::core::ConversationCheckpoint turn;
+        wavefire::core::ConversationCheckpoint turn;
         turn.ids = {10, 11, 1, 2, 13, 6};
         const Ids prompt = {10, 11, 3, 13, 6, 13, 2, 4};
         check(meet(prompt, live).held == 0, "a fork: the live ids past the fork do not meet");
-        check(basalt::core::conversation_prefix(turn, prompt, {}) == 0, "unrespelled, the fork misses the turn checkpoint");
+        check(wavefire::core::conversation_prefix(turn, prompt, {}) == 0, "unrespelled, the fork misses the turn checkpoint");
         const HeldMeet m = meet(prompt, turn.ids);
         check(m.held == 6 && m.resume == 5 && m.respelled(), "the turn checkpoint before the fork meets it");
         Ids out;
         splice_held(turn.ids.data(), m, prompt.data(), (int64_t) prompt.size(), out);
-        check(basalt::core::conversation_prefix(turn, out, {}) == 6, "respelled, the fork resumes at the turn checkpoint");
+        check(wavefire::core::conversation_prefix(turn, out, {}) == 6, "respelled, the fork resumes at the turn checkpoint");
     }
     {   // a conversation parked in the RAM cache with a reply in the model's pieces: the cache matches by ids, so the
         // canonical prompt reaches it only through the root; respelled against the parked live ids it reaches them all
-        using basalt::core::ConversationCache;
-        using basalt::core::ConversationCheckpoint;
-        using basalt::core::SavedConversation;
+        using wavefire::core::ConversationCache;
+        using wavefire::core::ConversationCheckpoint;
+        using wavefire::core::SavedConversation;
         const auto parked = [](const Ids& live, bool cvec) {
             SavedConversation s;
             s.live.ids = live;

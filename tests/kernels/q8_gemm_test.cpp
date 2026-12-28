@@ -1,8 +1,8 @@
 // tests/kernels/q8_gemm_test.cpp - parity, invariance, and microbench for prefill::q8 (2-CTA TMA block-32 Q8_0 GEMM).
-#include "basalt/prefill/q8_gemm.hpp"
+#include "wavefire/prefill/q8_gemm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,13 +13,13 @@
 #include <random>
 #include <vector>
 
-#include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/window_gemm.hpp"
+#include "wavefire/prefill/moe_mmq.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
 
 namespace {
 
-using namespace basalt::prefill;
+using namespace wavefire::prefill;
 struct alignas(2) block_q8_0 { uint16_t d; int8_t qs[32]; };
 static_assert(sizeof(block_q8_0) == 34);
 
@@ -39,8 +39,8 @@ void make_q8_0(const std::vector<float>& w_f32, int64_t rows, int64_t cols, std:
             float amax = 0.0f;
             for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(p[i]));
             const float d = amax / 127.0f;
-            const uint16_t dh = basalt::kernels::f16_from_f32(d);
-            const float d_eff = basalt::kernels::f32_from_f16(dh);
+            const uint16_t dh = wavefire::kernels::f16_from_f32(d);
+            const float d_eff = wavefire::kernels::f32_from_f16(dh);
             const float id = d_eff > 0.0f ? (1.0f / d_eff) : 0.0f;
             block_q8_0 blk{};
             blk.d = dh;
@@ -77,7 +77,7 @@ void ref_q8_double(const std::vector<float>& x, int64_t ntok, int64_t cols, cons
             double s = 0.0;
             for (int64_t b = 0; b < nb; ++b) {
                 const block_q8_0& blk = w[(size_t) (r * nb + b)];
-                const float d_eff = basalt::kernels::f32_from_f16(blk.d);
+                const float d_eff = wavefire::kernels::f32_from_f16(blk.d);
                 int idot = 0;
                 for (int i = 0; i < 32; ++i) idot += (int) aq[(size_t) (t * cols + b * 32 + i)] * (int) blk.qs[i];
                 s += (double) idot * ((double) ad[(size_t) (t * nb + b)] * (double) d_eff);
@@ -101,7 +101,7 @@ struct GpuWeight {
         ck(cudaMalloc(&d_raw, blocks.size() * sizeof(block_q8_0)), "malloc raw");
         ck(cudaMemcpy(d_raw, blocks.data(), blocks.size() * sizeof(block_q8_0), cudaMemcpyHostToDevice), "cpy raw");
         ck(cudaMalloc(&planes, (size_t)(r * (c / 32) * 34)), "malloc planes");
-        basalt::kernels::wgemm::q8_planes(d_raw, r, c, planes, nullptr);
+        wavefire::kernels::wgemm::q8_planes(d_raw, r, c, planes, nullptr);
         ck(cudaFree(d_raw), "free raw");
         ck(cudaMalloc(&scales_t, q8::scale_plane_bytes(r, c)), "malloc scales_t");
         const uint16_t* row_sc = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(planes) + r * c);
@@ -282,7 +282,7 @@ void test_invariance_and_segmented(std::mt19937& rng) {
 // bitwise the one-column launch's (native_i8row_mmvq's one-column path is the gemv kernel), for windows up to the
 // column cap.
 void test_i8row_window_invariance(std::mt19937& rng) {
-    namespace bk = basalt::kernels;
+    namespace bk = wavefire::kernels;
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "stream");
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
@@ -330,7 +330,7 @@ void test_i8row_window_invariance(std::mt19937& rng) {
 }
 
 void test_q8_planes_mmvq_parity(std::mt19937& rng) {
-    namespace bk = basalt::kernels;
+    namespace bk = wavefire::kernels;
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "stream");
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
@@ -491,7 +491,7 @@ void run_bench(std::mt19937& rng) {
         gw.init(wb, s.rows, s.cols);
 
         void* d_raw = nullptr;
-        const size_t pad = basalt::prefill::mmq::read_past_bytes(8, s.cols);
+        const size_t pad = wavefire::prefill::mmq::read_past_bytes(8, s.cols);
         ck(cudaMalloc(&d_raw, wb.size() * sizeof(block_q8_0) + pad), "raw");
         ck(cudaMemset(d_raw, 0, wb.size() * sizeof(block_q8_0) + pad), "zero raw");
         ck(cudaMemcpy(d_raw, wb.data(), wb.size() * sizeof(block_q8_0), cudaMemcpyHostToDevice), "cpy raw");
@@ -502,18 +502,18 @@ void run_bench(std::mt19937& rng) {
         ck(cudaMalloc(&d_x, x.size() * sizeof(float)), "x");
         ck(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x");
         ck(cudaMalloc(&d_act, q8::act_bytes(s.ntok, s.cols)), "act");
-        ck(cudaMalloc(&d_q81, basalt::prefill::mmq::q8_bytes(s.ntok, s.cols)), "q81");
+        ck(cudaMalloc(&d_q81, wavefire::prefill::mmq::q8_bytes(s.ntok, s.cols)), "q81");
         ck(cudaMalloc(&d_y, (size_t) (s.ntok * s.rows) * sizeof(float)), "y");
         ck(cudaMalloc(&d_bounds, 2 * sizeof(int32_t)), "bounds");
         ck(cudaMalloc(&d_ids, (size_t) s.ntok * sizeof(int32_t)), "ids");
         const int32_t hb[2] = {0, (int32_t) s.ntok};
         ck(cudaMemcpy(d_bounds, hb, sizeof(hb), cudaMemcpyHostToDevice), "cpy bounds");
-        basalt::prefill::mmq::iota(d_ids, s.ntok, nullptr);
+        wavefire::prefill::mmq::iota(d_ids, s.ntok, nullptr);
 
         q8::quantize(d_x, s.ntok, s.cols, s.cols, d_act, nullptr);
-        basalt::prefill::mmq::quantize(d_x, nullptr, d_q81, 8, s.cols, s.cols, s.ntok, nullptr);
-        basalt::prefill::mmq::Context mmq_ctx;
-        basalt::prefill::mmq::Product prod{};
+        wavefire::prefill::mmq::quantize(d_x, nullptr, d_q81, 8, s.cols, s.cols, s.ntok, nullptr);
+        wavefire::prefill::mmq::Context mmq_ctx;
+        wavefire::prefill::mmq::Product prod{};
         prod.w = d_raw;
         prod.type = 8;
         prod.w_rows = s.rows;
@@ -587,7 +587,7 @@ void run_bench(std::mt19937& rng) {
 
 // Decode-window projections through Q8_0 planes (native_q8_planes_mmvq) at the batch round's row counts.
 void run_bench_planes(std::mt19937& rng) {
-    namespace bk = basalt::kernels;
+    namespace bk = wavefire::kernels;
     struct Sh { const char* name; int M, K; };
     const Sh shs[] = {{"w.proj [8664x2304]", 8664, 2304}, {"w.out [2304x3072]", 2304, 3072}, {"lm_head [200064x2304]", 200064, 2304},
                       {"shared gate [512x2048]", 512, 2048}, {"shared down [2048x512]", 2048, 512}};
@@ -683,7 +683,7 @@ void test_native_entry(std::mt19937& rng) {
                 uint32_t u; std::memcpy(&u, &v, 4); h[i] = (uint16_t) (u >> 16);
                 const uint32_t back = (uint32_t) h[i] << 16; std::memcpy(&w[i], &back, 4);
             } else {
-                const uint16_t hv = basalt::kernels::f16_from_f32(v); h[i] = hv; w[i] = basalt::kernels::f32_from_f16(hv);
+                const uint16_t hv = wavefire::kernels::f16_from_f32(v); h[i] = hv; w[i] = wavefire::kernels::f32_from_f16(hv);
             }
         }
         if (bf == 0) h[5] = 0, w[5] = 0.0f;

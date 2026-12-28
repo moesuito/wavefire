@@ -224,7 +224,7 @@ class RealDocs(unittest.TestCase):
         self.assertIn("configuration/gpus.md", [p for p, _ in top("gpu-mode peer")[:3]])
         self.assertEqual(top("kv cache fp8")[0], ("configuration/index.md", "Context and KV cache"))
         self.assertEqual(top("max-running")[0], ("configuration/index.md", "Slots"))
-        for q in ("what is Caldera", "whats caldera", "who founded caldera"):
+        for q in ("what is Wavefire", "whats wavefire", "where did wavefire start"):
             self.assertEqual(top(q)[0][0], "about.md", q)
         self.assertTrue(all(len(x["snippet"]) <= 310 for x in INDEX.search("kv")))
         self.assertFalse(any(p.startswith(("community/", "img/", "assets/")) for q in ("peer", "kv", "run") for p, _ in top(q)))
@@ -238,7 +238,7 @@ class RealDocs(unittest.TestCase):
             "--kv fp8",
             "kv cache fp8",
             "max-running",
-            "what is Basalt",
+            "what is Wavefire",
             "what is",
             "disk_kv_in_files",
             "ple-io",

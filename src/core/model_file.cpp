@@ -1,10 +1,10 @@
 // src/core/model_file.cpp - the .basalt reader, the byte ranges the loaders share, a small JSON parser and the
 // hc8 table.  Host only.  See the header.
-#include "basalt/core/model_file.hpp"
+#include "wavefire/core/model_file.hpp"
 
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -15,7 +15,7 @@
 #include <limits>
 #include <string>
 
-namespace basalt::core {
+namespace wavefire::core {
 
 // ================================ byte ranges ================================
 
@@ -41,7 +41,7 @@ bool pread_direct(const std::string& path, void* dst, uint64_t n, uint64_t off) 
     if (n > kMaxU64 - off || off + n > kMaxU64 - (kAlign - 1)) return false;
     const int fd = platform::open_unbuffered(path);
     if (fd < 0) return false;
-    void* bounce = basalt::platform::alloc_aligned((size_t) (std::min<uint64_t>(n, kChunk) + 2 * kAlign), kAlign);
+    void* bounce = wavefire::platform::alloc_aligned((size_t) (std::min<uint64_t>(n, kChunk) + 2 * kAlign), kAlign);
     if (bounce == nullptr) { platform::close_fd(fd); return false; }
     bool ok = true;
     for (uint64_t done = 0; ok && done < n;) {
@@ -58,7 +58,7 @@ bool pread_direct(const std::string& path, void* dst, uint64_t n, uint64_t off) 
         if (ok) std::memcpy((uint8_t*) dst + done, (uint8_t*) bounce + (pos - a0), (size_t) len);
         done += len;
     }
-    basalt::platform::free_aligned(bounce);
+    wavefire::platform::free_aligned(bounce);
     platform::close_fd(fd);
     return ok;
 }
@@ -585,4 +585,4 @@ const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols) {
 bool hc_fp8_loaded() { return !hc_fp8_table().empty(); }
 const std::map<std::string, HcFp8Copy>& hc_fp8_all() { return hc_fp8_table(); }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

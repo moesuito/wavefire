@@ -1,5 +1,5 @@
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/expert_plan.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/expert_plan.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -23,7 +23,7 @@ template <typename T> struct Buffer {
 };
 
 void test(int experts, int rows, int k) {
-    using namespace basalt::kernels;
+    using namespace wavefire::kernels;
     const int pairs = rows * k;
     std::vector<int32_t> ids(pairs), tally(experts, 0), start, dst, tok;
     std::vector<unsigned long long> blobs(experts), ptr, ahead(kPlanAhead, 0);

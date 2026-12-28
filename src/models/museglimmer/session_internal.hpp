@@ -9,21 +9,21 @@
 // writing its own session's caches.
 #pragma once
 
-#include "basalt/core/conversation_cache.hpp"
-#include "basalt/core/device_copy.hpp"
-#include "basalt/core/expert_map.hpp"
-#include "basalt/core/graph.hpp"
-#include "basalt/core/head_draws.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/core/window_sync.hpp"
-#include "basalt/kernels/logprobs.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/sampler.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/log.hpp"
-#include "basalt/model/batch_driver.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/program/expert_spill.hpp"
+#include "wavefire/core/conversation_cache.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/core/expert_map.hpp"
+#include "wavefire/core/graph.hpp"
+#include "wavefire/core/head_draws.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/core/window_sync.hpp"
+#include "wavefire/kernels/logprobs.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/sampler.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/model/batch_driver.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/program/expert_spill.hpp"
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/prompt.hpp"
@@ -43,10 +43,10 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
-namespace bk = basalt::kernels;
-namespace wg = basalt::kernels::wgemm;
+namespace bk = wavefire::kernels;
+namespace wg = wavefire::kernels::wgemm;
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 
@@ -264,4 +264,4 @@ private:
     std::unique_ptr<DraftState> ds_;         // with a drafter: the rings and the last block's drafts
 };
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

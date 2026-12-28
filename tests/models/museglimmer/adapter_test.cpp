@@ -1,13 +1,13 @@
 // tests/models/museglimmer/adapter_test.cpp - what the Muse Glimmer adapter answers (CPU only): its architecture, its
 // caches, its turn and tool tokens, its card modes and its --spec checks; with a pack (argument or
-// BASALT_MUSEGLIMMER_PACK), the pack's metadata and geometry. Cases follow PierpaoloPernici's community port.
+// WAVEFIRE_MUSEGLIMMER_PACK), the pack's metadata and geometry. Cases follow PierpaoloPernici's community port.
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/meta.hpp"
 
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/core/model_file.hpp"
-#include "basalt/program/grammar/tool_form.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/core/model_file.hpp"
+#include "wavefire/program/grammar/tool_form.hpp"
+#include "wavefire/program/options.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -15,8 +15,8 @@
 #include <memory>
 #include <string>
 
-using namespace basalt;
-namespace mg = basalt::models::museglimmer;
+using namespace wavefire;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
         o.kv = "int8", o.spec = 99;
         check(a->finish_flags(o).has_value(), "--spec past the widest window is refused");
     }
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     if (!pack.empty()) {
         core::ModelFile file;

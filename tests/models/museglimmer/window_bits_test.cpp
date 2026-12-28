@@ -1,10 +1,10 @@
 // tests/models/museglimmer/window_bits_test.cpp - the same 16 tokens at the same positions cut into different decode windows leave
 // the same logits after every row, bit for bit, so a greedy reply does not hang on how many drafts its windows took.  After a
-// prompt of 3,000 tokens, and again deep in the context.  Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a
+// prompt of 3,000 tokens, and again deep in the context.  Needs a Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a
 // GPU; exits 77 without either.
 #include "models/museglimmer/adapter.hpp"
 
-#include "basalt/program/options.hpp"
+#include "wavefire/program/options.hpp"
 
 #include <cuda_runtime.h>
 
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-using namespace basalt;
+using namespace wavefire;
 
 namespace {
 
@@ -79,11 +79,11 @@ void at_depth(model::ModelSession& s, int vocab, int64_t at, const char* where) 
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();

@@ -7,25 +7,15 @@
 // rounded feed-forward chain (SwiGLU bf16 rows into down) against the double chain.
 // --bench: us per call and GB/s of weights, the weights rotated through copies larger than L2 (--bench-dflash2: the
 // Qwen4 DFlash 2 drafter's products in each format).  Exit 77 without a GPU.
-#include "basalt/core/loader.hpp"
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/window_gemm.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if defined(BASALT_BACKEND_HIP)
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+#include "wavefire/gpu/runtime.hpp"
 #include <hip/hip_fp16.h>
-#else
-#include <cuda_fp16.h>
-#endif
-#include "basalt/gpu/hip_shim/cuda_fp8.h"
-#else
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#endif
+#include "wavefire/gpu/hip_shim/cuda_fp8.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,8 +24,8 @@
 #include <random>
 #include <vector>
 
-namespace wg = basalt::kernels::wgemm;
-namespace np = basalt::kernels::nvfp4p;
+namespace wg = wavefire::kernels::wgemm;
+namespace np = wavefire::kernels::nvfp4p;
 
 namespace {
 
@@ -59,15 +49,11 @@ float bf16f(uint16_t b) {
     return f;
 }
 uint16_t bf16_of(float v) {
-#if defined(BASALT_BACKEND_HIP)
     uint32_t u;
     std::memcpy(&u, &v, 4);
     if ((u & 0x7fffffffu) > 0x7f800000u) return static_cast<uint16_t>((u >> 16) | 0x0040u);
     u += 0x7fffu + ((u >> 16) & 1u);
     return static_cast<uint16_t>(u >> 16);
-#else
-    return __bfloat16_as_ushort(__float2bfloat16_rn(v));
-#endif
 }
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
@@ -430,7 +416,7 @@ void parity_packs() {
     void *a1, *a2;
     cudaMalloc(&a1, wg::act_bytes(K));
     cudaMalloc(&a2, wg::act_bytes(K));
-    basalt::kernels::rms_norm_rows(d_x, d_w, d_xn, R, K, 1e-6f, nullptr);
+    wavefire::kernels::rms_norm_rows(d_x, d_w, d_xn, R, K, 1e-6f, nullptr);
     wg::pack(d_xn, K, K, R, a1, nullptr);
     wg::norm_pack(d_x, d_w, 1e-6f, K, R, a2, d_xn2, nullptr);
     const auto b1 = down((const uint8_t*) a1, wg::act_bytes(K)), b2 = down((const uint8_t*) a2, wg::act_bytes(K));
@@ -442,7 +428,7 @@ void parity_packs() {
         std::vector<uint16_t> x16(x.size());
         for (size_t i = 0; i < x.size(); ++i) x16[i] = bf16_of(x[i]);
         uint16_t* d_x16 = up(x16);
-        basalt::kernels::rms_norm_rows(d_x16, d_w, d_xn, R, K, 1e-6f, nullptr);
+        wavefire::kernels::rms_norm_rows(d_x16, d_w, d_xn, R, K, 1e-6f, nullptr);
         wg::pack(d_xn, K, K, R, a1, nullptr);
         wg::norm_pack(d_x16, d_w, 1e-6f, K, R, a2, d_xn2, nullptr);
         const auto c1 = down((const uint8_t*) a1, wg::act_bytes(K)), c2 = down((const uint8_t*) a2, wg::act_bytes(K));
@@ -549,7 +535,7 @@ void parity_drafter_rounding(int64_t rows, int64_t K, const char* name) {
     std::vector<uint16_t> w16((size_t) rows * K);
     for (size_t i = 0; i < w16.size(); ++i) w16[i] = bf16_of(0.02f * nd(rng) * (i % 97 == 0 ? 8.0f : 1.0f));   // a few outliers
     std::vector<uint8_t> blk((size_t) rows * (K / 32) * 34);
-    basalt::core::quantize_bf16_q8_0(w16.data(), w16.size(), blk.data());
+    wavefire::core::quantize_bf16_q8_0(w16.data(), w16.size(), blk.data());
     uint8_t* d_blk = up(blk);
     uint8_t *d_q8, *d_fp4;
     float* d_sc;
@@ -657,7 +643,7 @@ void parity_drafter_ffn(int64_t N, int64_t ff) {
         std::vector<uint16_t> w16((size_t) rows * K);
         for (auto& v : w16) v = bf16_of(0.03f * nd(rng));
         std::vector<uint8_t> blk((size_t) rows * (K / 32) * 34);
-        basalt::core::quantize_bf16_q8_0(w16.data(), w16.size(), blk.data());
+        wavefire::core::quantize_bf16_q8_0(w16.data(), w16.size(), blk.data());
         uint8_t* d_blk = up(blk);
         Rounded o;
         cudaMalloc(&o.d, np::bytes(rows, K));
@@ -779,7 +765,7 @@ void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool 
         wg::workspace_need(c, p, t);
         std::printf("%-24s tiles %zu, slices %zu\n", name, t, p ? p / R / (swiglu ? 2 * rows : rows) : 1);
     }
-    basalt::kernels::PdlScope pdl(true);   // as a decode window launches them
+    wavefire::kernels::PdlScope pdl(true);   // as a decode window launches them
     cudaEvent_t e0, e1;
     cudaEventCreate(&e0);
     cudaEventCreate(&e1);

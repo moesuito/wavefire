@@ -18,14 +18,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
-#include "basalt/models/qwen4exp/kernels/native_gr_norm.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_gr_norm.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,9 +30,9 @@
 #include <stdexcept>
 #include <string>
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 // the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had
 #define PLE_NS ple_2560
 #define PLE_N 2560
@@ -70,4 +67,4 @@ void native_ple_postops_batch(const float* key, float* hidden, const float* valu
     if (ple_wide()) ple_2560::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
     else ple_2048::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
 }
-} // namespace basalt::kernels
+} // namespace wavefire::kernels

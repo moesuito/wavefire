@@ -4,13 +4,13 @@
 // the call ([row][head][chunk][2] at part_ml), merged by attn.cu. A warp's stores fill whole 32-byte sectors.
 #pragma once
 
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_runtime.h>
 
 #include <cstdint>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 constexpr int kMaxChunks = 64;     // chunks a row's keys split into at most
 constexpr int kMinChunk = 16;      // keys a chunk holds at least
@@ -45,7 +45,5 @@ __device__ __forceinline__ Split split_of(int pos, int window) {
 // The chunks of every row (`a.max_keys` bounds the grid) into a.scratch, on RDNA 4's matrix units: one read of the keys and values for
 // up to 8 rows, a tree's too (attn_rows.cu).
 void attn_chunks(const Attn& a, int rows, cudaStream_t st);
-// The whole decode attention on gfx11's matrix units, merge included (attn_g11.cu); false: not for this call.
-bool attn_g11(const Attn& a, int rows, cudaStream_t st);
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

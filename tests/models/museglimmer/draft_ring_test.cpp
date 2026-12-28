@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace basalt::models::museglimmer;
+using namespace wavefire::models::museglimmer;
 
 namespace {
 

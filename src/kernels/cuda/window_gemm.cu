@@ -1,12 +1,9 @@
-// src/kernels/cuda/window_gemm.cu - see include/basalt/kernels/window_gemm.hpp: the activation packs, the plan and the
+// src/kernels/cuda/window_gemm.cu - see include/wavefire/kernels/window_gemm.hpp: the activation packs, the plan and the
 // dispatch to the kernel instantiations (window_gemm_f8.cu, window_gemm_nvfp4.cu).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "window_gemm_kernels.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -16,9 +13,9 @@
 #include <mutex>
 #include <utility>
 
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::kernels::wgemm {
+namespace wavefire::kernels::wgemm {
 namespace {
 
 using detail::Args;
@@ -27,12 +24,12 @@ using detail::Kernel;
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+        wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
 [[noreturn]] void refuse(const char* what, const Call& c) {
-    basalt::log::error("basalt", "window gemm: %s (%lld x %lld)", what, (long long) c.m[0].rows, (long long) c.K);
+    wavefire::log::error("wavefire", "window gemm: %s (%lld x %lld)", what, (long long) c.m[0].rows, (long long) c.K);
     std::exit(1);
 }
 
@@ -248,9 +245,6 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-#if !defined(BASALT_BACKEND_HIP)
-            cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-#endif
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem);
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);
@@ -429,8 +423,6 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
         if (c.fmt == Format::Nvfp4 && c.m[i].rows % 128 != 0) refuse("NVFP4 rows not a multiple of 128", c);
         if (c.m[i].row_scales && c.fmt != Format::F8) refuse("a scale per row on a matrix other than F8", c);
     }
-    static const bool g11 = [] { const char* e = std::getenv("BASALT_WG_G11"); return !e || std::atoi(e) != 0; }();
-    if (g11 && detail::nvfp4_g11(c, act, T, stream)) return check("window gemm: g11");
     const int64_t pr = part_rows(c);
     if (p.ks > 1 && ((size_t) groups * p.ks * kRows * pr > ws.partial_floats || (size_t) groups * p.tiles > ws.tickets_n))
         refuse("workspace too small", c);
@@ -473,4 +465,4 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
     check("window gemm");
 }
 
-}  // namespace basalt::kernels::wgemm
+}  // namespace wavefire::kernels::wgemm

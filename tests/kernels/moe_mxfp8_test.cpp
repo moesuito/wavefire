@@ -1,11 +1,11 @@
 // tests/kernels/moe_mxfp8_test.cpp - prefill::mxfp8 parity against double-precision CPU reference on real Inkling 2
 // Mini expert shapes (E=2304, F=1152) and --bench TOP/s. Exit 77 without a GPU.
-#include "basalt/prefill/moe_mxfp8.hpp"
+#include "wavefire/prefill/moe_mxfp8.hpp"
 #define GGML_COMMON_DECL_CPP
-#include "basalt/ggml/ggml_common.h"
+#include "wavefire/ggml/ggml_common.h"
 
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +15,7 @@
 #include <random>
 #include <vector>
 
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = wavefire::prefill::mxfp8;
 
 namespace {
 void ck(cudaError_t e, const char* what) {
@@ -35,7 +35,7 @@ double ue8m0_d(uint8_t u) {
     return std::ldexp(1.0, (int) u - 127);
 }
 double h2d(uint16_t u) {
-    return (double) basalt::kernels::f32_from_f16(u);
+    return (double) wavefire::kernels::f32_from_f16(u);
 }
 void fill_blocks(std::vector<uint8_t>& buf, uint64_t seed) {
     uint64_t x = seed * 0x9E3779B97F4A7C15ull + 1;

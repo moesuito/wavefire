@@ -1,6 +1,6 @@
 # Several GPUs
 
-How a run uses more than one card, for engine contributors. The user picks the cards and the mode; shared code places the work
+This project has one card: nothing on this page is tested here. How a run uses more than one card, for engine contributors. The user picks the cards and the mode; shared code places the work
 and reports it; each model fills a small contract per mode. The engine never prices or picks a mode, and a card is never left
 idle without the user having named it. Batching is built the same way (see [batching](batching.md)). The user-facing side is
 [configuration/gpus.md](../configuration/gpus.md).
@@ -8,12 +8,12 @@ idle without the user having named it. Batching is built the same way (see [batc
 ## The settings
 
 `gpu` says which cards, `gpu-mode` what they do together, `gpu-share` in what proportions. The same three names are used by the
-flags (`--gpu`, `--gpu-mode`, `--gpu-share`) of `basalt` and `basalt-bench`, and by the entry options of the
+flags (`--gpu`, `--gpu-mode`, `--gpu-share`) of `wavefire` and `wavefire-bench`, and by the entry options of the
 server config (`serve/config.py` `MODEL_OPTIONS`), so each model in a config sets its own.
 
 | Setting | Values | Default | Meaning |
 | --- | --- | --- | --- |
-| `gpu` | `0`, `0,1`, `1,0,2`, ..., `all` | GPU 0 alone, with one warning that names the other visible cards | The cards, numbered as `nvidia-smi` numbers them. The first card listed is the main card. `all` is every visible card in order, so GPU 0 is the main card. |
+| `gpu` | `0`, `0,1`, `1,0,2`, ..., `all` | GPU 0 alone, with one warning that names the other visible cards | The cards, numbered as the driver numbers them. The first card listed is the main card. `all` is every visible card in order, so GPU 0 is the main card. |
 | `gpu-mode` | `peer`, `split` (`tensor` parses, but no model runs it) | none | Required when `gpu` names two or more cards; an error with one card. |
 | `gpu-share` | positive numbers, one per card, such as `3,1` | see [shares](#shares) | Relative shares in the order of `gpu`; an error with one card. |
 
@@ -30,7 +30,7 @@ mode, not part of the shared layer.
 
 ### Parsing and refusals
 
-Parsing is `program/gpu_select.cpp`, before any CUDA call. The server asks the engine for the same checks with `--gpu-plan` (one
+Parsing is `program/gpu_select.cpp`, before any GPU call. The server asks the engine for the same checks with `--gpu-plan` (one
 JSON line with the cards, mode and shares; it takes the model, so the model's modes are checked too), so a config error stops the
 start before any load. `choose_gpus` checks the cards and `check_gpu_modes` the model's `gpu_modes()`; the shared deal and cut
 (`model/multi_gpu.cpp`) refuse what needs the shares. Texts, as printed (`gpu` is the setting as written, the model its registry name):
@@ -41,26 +41,23 @@ gpu 0,1: GPU 0 is listed twice
 gpu-mode "auto": expected peer, split or tensor
 gpu-mode peer: gpu names one card (gpu "0"); a mode needs two or more
 gpu-share: gpu names one card (gpu "0"); shares need two or more
-gpu-mode split: Hy4-flash does not run it; it runs peer
-gpu-mode tensor: Qwen3.8-27B does not run it (not built); it runs peer or split
-gpu-mode peer: Hy4-flash takes at most 4 cards (the main card and 3 peers); gpu names 5
-gpu-mode peer: GPU 1 (RTX 5060 Ti) would hold nothing: ...; use gpu 0
-gpu-mode split: GPU 1 (RTX 5060 Ti) would hold nothing: its share ...
-gpu 1,0: GPU 1 (RTX 4060 Ti) is sm_89; the main card must be sm_120
+gpu-mode peer: Muse Glimmer 1.5 does not run it; it runs split
+gpu-mode tensor: Qwen4-35B-A3B does not run it (not built); it runs peer or split
+gpu-mode peer: Qwen4-35B-A3B takes at most 4 cards (the main card and 3 peers); gpu names 5
+gpu-mode peer: GPU 1 (RX 9060 XT) would hold nothing: ...; use gpu 0
+gpu-mode split: GPU 1 (RX 9060 XT) would hold nothing: its share ...
+gpu 1,0: GPU 1 (RX 7900 XTX) is gfx110; the main card must be gfx1200;gfx1201
 ```
 
-- The main card must be sm_120. Split and tensor need every card sm_120. Peer also takes an sm_89 card in a `-DPEER_ADA=ON` build,
-  and only for a model whose `GpuModes::peer_ada` is true (its peer kernels are among those that build compiles for sm_89).
-- The `--vision` sidecar may be an older card too, in a build whose encoder is compiled for it: like the peer, it runs no model
-  layers, so the main card and every split and tensor card stay sm_120.
+- Every card must be RDNA 4.
 - A part that still does not fit its card is refused with its numbers (what it needs, what is free) and the settings to lower
   (`gpu-share`, `max-context` or `max-running`). A split cut that already fits is the share of every byte. Without `gpu-share`, one
   that does not fit moves layers onto a card with room before that. A peer that would hold nothing is refused, with `use gpu 0`.
 - A visible card `gpu` does not name is no error: when `gpu` is unset every model warns once at start, in the CLI, the server and
-  the bench: `GPU 1 (RTX 5060 Ti) unused; to use more cards set gpu (0,1 or all) and gpu-mode`.
+  the bench: `GPU 1 (RX 9060 XT) unused; to use more cards set gpu (0,1 or all) and gpu-mode`.
 - In the config `gpu` and `gpu-share` may be a number, a list or a string; the server forwards `--gpu-mode` and `--gpu-share`
-  beside a `--gpu` narrowed to the chosen cards (`CUDA_VISIBLE_DEVICES` is set to them before any CUDA call, so inside the
-  engine the main card is CUDA device 0).
+  beside a `--gpu` narrowed to the chosen cards (`HIP_VISIBLE_DEVICES` is set to them before any GPU call, so inside the
+  engine the main card is device 0).
 
 ### The start line
 
@@ -92,13 +89,13 @@ given `gpu-share` is used for every use; otherwise the default depends on what i
 
 | Piece | Where |
 | --- | --- |
-| Parsing `gpu`, `gpu-mode`, `gpu-share`; `GpuMode`, `GpuModes` and their refusals; the card table; `CUDA_VISIBLE_DEVICES` narrowing; the `--gpu-plan` JSON | `include/basalt/program/gpu_select.hpp`, `src/program/gpu_select.cpp` |
-| `GpuCards` (the cards main first, the mode, the shares, the diagnostic cut), `shares_for`, `split_cut`, `deal_experts`, `stage_cuts`, the start lines | `include/basalt/model/multi_gpu.hpp`, `src/model/multi_gpu.cpp` |
-| Peer's driver | `include/basalt/model/peer_hooks.hpp` |
-| Split's driver | `include/basalt/model/split_hooks.hpp`, `src/model/split_hooks.cpp` |
-| Transfers: peer access for every pair, device-to-device or host-staged copies, link probes | `include/basalt/core/card_link.hpp` |
+| Parsing `gpu`, `gpu-mode`, `gpu-share`; `GpuMode`, `GpuModes` and their refusals; the card table; `HIP_VISIBLE_DEVICES` narrowing; the `--gpu-plan` JSON | `include/wavefire/program/gpu_select.hpp`, `src/program/gpu_select.cpp` |
+| `GpuCards` (the cards main first, the mode, the shares, the diagnostic cut), `shares_for`, `split_cut`, `deal_experts`, `stage_cuts`, the start lines | `include/wavefire/model/multi_gpu.hpp`, `src/model/multi_gpu.cpp` |
+| Peer's driver | `include/wavefire/model/peer_hooks.hpp` |
+| Split's driver | `include/wavefire/model/split_hooks.hpp`, `src/model/split_hooks.cpp` |
+| Transfers: peer access for every pair, device-to-device or host-staged copies, link probes | `include/wavefire/core/card_link.hpp` |
 | Prompt stages and peer expert storage | `core/prompt_stage.hpp`, `core/peer_experts.hpp`, `core/expert_tier.cpp` |
-| The conformance check | `include/basalt/model/gpu_check.hpp`, `--diag-gpu-check`, `tools/gpu_identity.py` |
+| The conformance check | `include/wavefire/model/gpu_check.hpp`, `--diag-gpu-check`, `tools/gpu_identity.py` |
 
 The flow is the same for every model: parse and narrow the cards; check `gpu_modes()` (an unsupported mode, or more cards than the
 mode takes, is refused before the load and in `--gpu-plan`); the model states what it can divide, the shared layer deals or cuts
@@ -169,35 +166,20 @@ The most cards each mode takes, from each adapter's `gpu_modes()`. A model also 
 | Model | peer | split | tensor |
 | --- | --- | --- | --- |
 | Qwen3.8-Flash-Next | 4 cards: experts dealt one by one, and prompt stages | 8 cards | refused |
-| DeepSeek-V4.1-Flash | 5 cards: experts by layer block | 2 cards | refused |
-| Hy4-flash | 4 cards: experts by layer block | 2 cards | refused |
-| ERNIE-5.5-Flash | 4 cards: experts by layer block | 2 cards | refused |
-| Qwen3.8-27B | 2 cards: one prompt stage; decode stays on the main card | 8 cards | refused |
-| Inkling 2 Mini | 2 cards: the experts that spilled from the main card, held on the peer | 2 cards | refused |
-| Gemma 4 (single card only) | refused | refused | refused |
-| GLM-5.3-Flash | 2 cards: experts by layer block, computed in every expert block; no prompt share | refused | refused |
 
-`peer_ada` is set for Flash-Next and GLM-5.3-Flash. The block-deal models (DeepSeek, Hy4, ERNIE, GLM) share `core::ExpertTier`,
-which is their `PeerHooks`. Flash-Next's peer is `TierPeers` and its split `LayerSplit` (`src/models/qwen4exp/load`); the 27B's `Loaded`
-and Inkling's `InklingModel` derive both hooks.
+Qwen4's peer is `TierPeers` and its split `LayerSplit` (`src/models/qwen4exp/load`).
 
 Model-specific peer behaviour worth knowing when extending:
 
-- **Flash-Next** takes its prompt stage cuts over layers 2..n and splits a part into stages only while no other slot decodes; a
+- **Qwen4** takes its prompt stage cuts over layers 2..n and splits a part into stages only while no other slot decodes; a
   peer takes a prompt chunk's routed-only rows up to `kPeerSlowRows`. `--diag-main-card-bits` makes a stage on another card compute
   the main card's bits (its cuBLAS algorithms and the main card's SM count in kernel planning) so a peer or split is comparable
   bitwise against one card.
-- **27B** peer: the prompt stage reads within the last layers of the model (`stage_lo`); a peer that would read nothing
-  (`--kv-resident`, no prompt long enough at the context, no room for its layers) is refused. Split keeps each layer's cells and
-  state on its card.
-- **Inkling** peer: spilled experts live on the peer's VRAM only, with host copies only for the layers the peer
-  prefill arena holds; `core::PeerExperts` computes those pairs beside the CPU pool in decode, and a prompt layer's
-  rows with a pair on the peer go to a second lane whose partial sums come back.
 
 ## Conformance
 
 `model/gpu_check.hpp` checks a mode against a reference through the session interface only, so it names no model, in two runs
-since a mode and its reference are two loads. `basalt --tokens-file P --max-new N --diag-gpu-check --diag-gpu-trace T` reads the
+since a mode and its reference are two loads. `wavefire --tokens-file P --max-new N --diag-gpu-check --diag-gpu-trace T` reads the
 prompt in one prefill call (a long one takes the model's chunks and any prompt stage), then N greedy steps, and writes each step's
 logits and pick to T. The same command on the reference with `--diag-gpu-ref T` feeds T's picks (no step on two texts) and
 compares: bitwise steps, greedy identity, KLD (mean, worst), top-1; exit 0 only when bitwise.
@@ -209,15 +191,13 @@ compares: bitwise steps, greedy identity, KLD (mean, worst), top-1; exit 0 only 
   bitwise reference when the model does not fit one card.
 - `--diag-fixed-experts` (Flash-Next) fixes expert placement so runs agree: a prompt's experts all run on the GPU and a window's
   verifiers see none in VRAM. Without it a decode's missed experts run on the CPU pool in one run and on a card in the other.
-- `--diag-tier-frozen` (the block-deal models) freezes the peers' expert tier for comparisons.
 
 | Mode, part | Reference | Bar |
 | --- | --- | --- |
-| peer, prompt stages (27B; Flash-Next under `--diag-main-card-bits`) | the same chunks with every layer on the main card, same placement | bitwise: KLD 0, top-1 100%, greedy identical |
+| peer, prompt stages (Qwen4 under `--diag-main-card-bits`) | the same chunks with every layer on the main card, same placement | bitwise: KLD 0, top-1 100%, greedy identical |
 | peer, prompt stages, Flash-Next normal run | one card | KLD and top-1 the same or better |
 | peer, experts | per expert: its rows on the main card | bitwise rows (a kernel parity test per expert format) |
 | peer, experts, whole model | the same mode with the tier frozen; a single card is not bitwise, its spill runs on the CPU | greedy identical; decode-path KLD against the BF16 base and top-1 the same or better |
-| peer, Inkling | one card (CPU experts) | KLD and top-1 the same or better; a peer's rows equal the main card's for the same experts; every spilled expert copied back: bitwise |
 | split | one card where the model fits at the check's context; otherwise the same split with every part on one GPU (`--diag-gpu-same`) | bitwise: KLD 0, greedy identical |
 | tensor (reserved) | one card | KLD and top-1 the same or better; not bitwise if partial sums meet with a different rounding |
 
@@ -227,7 +207,7 @@ KLD, not a bug.
 
 ## Adding a mode to a model
 
-1. State `gpu_modes()` (the most cards per mode, 0 for a mode it lacks; `peer_ada` only if the peer kernels are built for sm_89).
+1. State `gpu_modes()` (the most cards per mode, 0 for a mode it lacks).
 2. Derive the hooks of the mode and write the contract above; keep what a card computes in the model, leave the deal, cut,
    shares, refusals and start line to the shared layer. If another model already deals the same thing, reuse its driver input
    (`Blocks` or `Experts`) rather than a new deal.

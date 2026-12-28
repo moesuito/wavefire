@@ -1,9 +1,9 @@
 // src/platform/direct_file_posix.cpp - POSIX/io_uring backend for DirectFile.
 #if !defined(_WIN32)
-#include "basalt/platform/direct_file.hpp"
+#include "wavefire/platform/direct_file.hpp"
 #include "direct_file_internal.hpp"
 
-#include "basalt/platform/file.hpp"
+#include "wavefire/platform/file.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -31,12 +31,12 @@
 #include <sys/syscall.h>
 #if defined(__NR_io_uring_setup) && defined(__NR_io_uring_enter) && defined(__NR_io_uring_register) && \
     defined(IO_URING_OP_SUPPORTED)
-#define BASALT_HAS_IO_URING 1
+#define WAVEFIRE_HAS_IO_URING 1
 #endif
 #endif
 #endif
 
-namespace basalt::platform {
+namespace wavefire::platform {
 using direct_file_detail::Pending;
 using direct_file_detail::update_size;
 using direct_file_detail::valid_aligned_io;
@@ -57,7 +57,7 @@ struct DirectFile::Impl {
     bool stop = false;
     std::vector<std::thread> pool;
 
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     struct Uring {
         struct Req {
             uint64_t offset = 0;
@@ -432,7 +432,7 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
     struct stat st;
     if (fstat(impl_->fd, &st) != 0) { err = "DirectFile: cannot size " + path; close(); return false; }
     impl_->size.store((uint64_t) st.st_size, std::memory_order_release);
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     if (impl_->uring.init(512)) return true;
 #endif
     // one blocking read per thread: a drive serves random pages at its full rate only with a deep queue
@@ -449,7 +449,7 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
 }
 
 void DirectFile::close() {
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     impl_->uring.close_ring(impl_->no_buffering);
 #endif
     impl_->stop_pool();
@@ -479,7 +479,7 @@ size_t DirectFile::submit_batch(const ReadRequest* reqs, size_t count, std::stri
     while (accepted < count && valid_request(reqs[accepted])) ++accepted;
     if (accepted < count) err = "DirectFile: unaligned request";
     if (accepted == 0) return 0;
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     if (impl_->uring.active) {
         auto& u = impl_->uring;
         if (u.submit_error != 0) {
@@ -551,7 +551,7 @@ bool DirectFile::truncate(uint64_t bytes, std::string& err) {
 }
 
 void DirectFile::wake() {
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     {
         std::lock_guard<std::mutex> lk(impl_->uring.wake_mu);
         if (impl_->uring.evfd >= 0) {
@@ -569,7 +569,7 @@ void DirectFile::wake() {
 
 int DirectFile::wait(Completion* out, int max, int timeout_ms) {
     if (max <= 0 || !is_open()) return 0;
-#if defined(BASALT_HAS_IO_URING)
+#if defined(WAVEFIRE_HAS_IO_URING)
     if (impl_->uring.active) {
         auto& u = impl_->uring;
         using clock = std::chrono::steady_clock;
@@ -616,5 +616,5 @@ int DirectFile::wait(Completion* out, int max, int timeout_ms) {
     return n;
 }
 
-}  // namespace basalt::platform
+}  // namespace wavefire::platform
 #endif  // !defined(_WIN32)

@@ -1,16 +1,16 @@
 #include "experts.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/models/qwen4exp/prefill/gemm.hpp"
-#include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
-#include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/models/qwen4exp/prefill/gemm.hpp"
+#include "wavefire/models/qwen4exp/prefill/moe_fused.hpp"
+#include "wavefire/prefill/moe_mmq.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
@@ -71,4 +71,4 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     return P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, m.Dm + (size_t) rows_local * N, m.cs, err);
 }
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

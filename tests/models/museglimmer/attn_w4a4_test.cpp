@@ -2,13 +2,13 @@
 // residual (rms_norm_quantize, the layer's attn_norm) times q/gate/k/v and the gated attention (quantize) times o, W4A4
 // with per-token scales. Each product against a double sum of the codes the quantizer wrote and the release's weights;
 // its distance from the A16 product of the same rows (the rounding the activations take); and each row's bits the same
-// whatever the chunk's other rows. Needs a Muse Glimmer NVFP4 pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77
+// whatever the chunk's other rows. Needs a Muse Glimmer NVFP4 pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77
 // without either.
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/model.hpp"
 
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/prefill/fp4_dense.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/prefill/fp4_dense.hpp"
 
 #include <cuda_runtime.h>
 
@@ -22,9 +22,9 @@
 #include <string>
 #include <vector>
 
-using namespace basalt;
-namespace fd = basalt::prefill::fp4_dense;
-namespace np = basalt::kernels::nvfp4p;
+using namespace wavefire;
+namespace fd = wavefire::prefill::fp4_dense;
+namespace np = wavefire::kernels::nvfp4p;
 using models::museglimmer::Mat;
 
 namespace {
@@ -141,11 +141,11 @@ void product_case(const char* name, const Mat& w, const std::vector<float>& x, c
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* env = std::getenv("BASALT_MUSEGLIMMER_PACK");
+    const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;
     if (pack.empty() || cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
-        std::printf("skip: no Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) or no GPU\n");
+        std::printf("skip: no Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) or no GPU\n");
         return 77;
     }
     {   // an STQ pack has no NVFP4 attention planes for these products to read

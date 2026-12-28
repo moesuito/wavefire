@@ -7,8 +7,8 @@
 // access).
 #pragma once
 
-#include "basalt/core/graph.hpp"
-#include "basalt/model/batch_window.hpp"
+#include "wavefire/core/graph.hpp"
+#include "wavefire/model/batch_window.hpp"
 
 #include <cuda_runtime.h>
 
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 class MuseGlimmerModel;
 struct Shared;
@@ -53,4 +53,4 @@ struct SplitShared {
     bool sync() const;
 };
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

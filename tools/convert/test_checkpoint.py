@@ -59,8 +59,8 @@ def modelopt_values(codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
     return mag * np.vectorize(ue4m3)(scales).repeat(16, axis=1)
 
 
-def basalt_values(blocks: np.ndarray, cols: int) -> np.ndarray:
-    """Basalt's NVFP4 block decode (dequantize_nvfp4): sub-block s reads byte 8 s + j, low nibble value j,
+def wavefire_values(blocks: np.ndarray, cols: int) -> np.ndarray:
+    """Wavefire's NVFP4 block decode (dequantize_nvfp4): sub-block s reads byte 8 s + j, low nibble value j,
     high nibble value j + 8."""
     b = blocks.reshape(-1, cols // 64, 36)
     out = np.empty((b.shape[0], cols // 64, 64))
@@ -79,7 +79,7 @@ class Nvfp4RepackTest(unittest.TestCase):
         scales = rng.integers(1, 0x7F, size=(5, 8), dtype=np.uint8)
         got = C.nvfp4_rows(codes, scales)
         self.assertEqual(got.size, 5 * S.nvfp4_row_bytes(128))
-        np.testing.assert_array_equal(basalt_values(got, 128), modelopt_values(codes, scales))
+        np.testing.assert_array_equal(wavefire_values(got, 128), modelopt_values(codes, scales))
 
     def test_expert_blob_and_tail(self):
         rng = np.random.default_rng(1)
@@ -113,6 +113,16 @@ class Nvfp4RepackTest(unittest.TestCase):
 
 
 GDN = 2 * S.GDN_K_HEADS * S.GDN_HEAD + S.GDN_V_HEADS * S.GDN_HEAD      # q, k, then the value channels
+
+
+class RoundingTest(unittest.TestCase):
+    def test_e2m1(self):
+        x = np.array([0.25, 0.26, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 5.1, 100, -0.75, -0.1], np.float32)
+        np.testing.assert_array_equal(C.e2m1_round(x), [0, 1, 2, 2, 4, 4, 6, 6, 7, 7, 10, 0])
+
+    def test_e4m3(self):
+        x = np.array([0.0, -0.0, 1.0625, 1.1875, -1.0625, 448.0, 500.0, -1000.0, 2.0 ** -10, 3 * 2.0 ** -10])
+        np.testing.assert_array_equal(C.E4M3[C.e4m3_round(x)], [0, 0, 1.0, 1.25, -1.0, 448, 448, -448, 0, 2.0 ** -8])
 
 
 class CheckpointMtpFiniteTest(unittest.TestCase):

@@ -3,13 +3,13 @@
 
 #include "models/museglimmer/model.hpp"
 
-#include "basalt/model/pack_json.hpp"
+#include "wavefire/model/pack_json.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
 using core::Json;
-using namespace basalt::model::pack_json;
+using namespace wavefire::model::pack_json;
 
 }  // namespace
 
@@ -191,4 +191,4 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

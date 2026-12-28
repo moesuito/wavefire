@@ -3,7 +3,7 @@
 // layer.  A plain window's rows have the bits of windows of one row, and a tree's rows (DFlash 2: random parents) those of a
 // plain window over the row's own path; the sums are checked against double.  Prints a checksum of every output, so two
 // builds compare by it.  --bench times windows by depth.  Exits 77 without a GPU.
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -20,7 +20,7 @@
 #include <tuple>
 #include <vector>
 
-namespace mg = basalt::models::museglimmer;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 

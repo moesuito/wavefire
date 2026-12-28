@@ -1,12 +1,12 @@
 // The flags Flash-Next takes on top of the common ones.
 #include "models/qwen4exp/adapter.hpp"
 
-#include "basalt/core/diag.hpp"
-#include "basalt/log.hpp"
-#include "basalt/model/flags.hpp"
-#include "basalt/model/rope_flags.hpp"
-#include "basalt/model/route_flags.hpp"
-#include "basalt/models/qwen4exp/options.hpp"
+#include "wavefire/core/diag.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/model/flags.hpp"
+#include "wavefire/model/rope_flags.hpp"
+#include "wavefire/model/route_flags.hpp"
+#include "wavefire/models/qwen4exp/options.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -14,7 +14,7 @@
 #include <sstream>
 #include <string>
 
-namespace basalt::models::qwen4exp {
+namespace wavefire::models::qwen4exp {
 namespace {
 constexpr float kRelaxedDraftingDefault = 0.5f;
 constexpr int kTopK = 10;                // the routed experts per token
@@ -36,7 +36,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
     else if (a == "--no-capture") o.no_capture = true;
     else if (a == "--no-pool") o.no_pool = true;
-    else if (a == "--diag-main-card-bits") basalt::core::diagnostics().main_card_bits = true;
+    else if (a == "--diag-main-card-bits") wavefire::core::diagnostics().main_card_bits = true;
     else if (a == "--diag-fixed-experts") o.diag_fixed_experts = true;
     else if (a == "--stage-timing") o.stage_timing = true;
     else if (a == "--graph-only") { o.graph_only = true; o.generates = false; }
@@ -72,7 +72,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
             const float v = std::strtof(args.peek(), &e);
             if (e != args.peek() && *e == '\0') {
                 args.take();
-                if (!(v > 0.0f && v <= 1.0f)) { basalt::log::error("basalt", "--relaxed-drafting: P must be in (0, 1]"); { code = 2; return true; } }
+                if (!(v > 0.0f && v <= 1.0f)) { wavefire::log::error("wavefire", "--relaxed-drafting: P must be in (0, 1]"); { code = 2; return true; } }
                 o.relaxed_drafting = v;
             }
         }
@@ -82,13 +82,13 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--drafter") {
         o.drafter = args.next("--drafter");
         if (o.drafter != "mtp" && o.drafter != "dflash2" && o.drafter != "dmtp") {
-            basalt::log::error("basalt", "--drafter: mtp, dflash2 or dmtp"); { code = 2; return true; }
+            wavefire::log::error("wavefire", "--drafter: mtp, dflash2 or dmtp"); { code = 2; return true; }
         }
     }
     else if (a == "--dmtp-weights") {
         o.dmtp_weights = args.next("--dmtp-weights");
         if (o.dmtp_weights != "bf16" && o.dmtp_weights != "nvfp4") {
-            basalt::log::error("basalt", "--dmtp-weights: bf16 or nvfp4");
+            wavefire::log::error("wavefire", "--dmtp-weights: bf16 or nvfp4");
             { code = 2; return true; }
         }
     }
@@ -103,7 +103,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
             char* end = nullptr;
             const float sc = colon == std::string::npos ? 0.0f : std::strtof(item.c_str() + colon + 1, &end);
             if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0') {
-                basalt::log::error("basalt", "--control-vector-scaled: expected FILE:SCALE, got '%s'", item.c_str());
+                wavefire::log::error("wavefire", "--control-vector-scaled: expected FILE:SCALE, got '%s'", item.c_str());
                 { code = 2; return true; }
             }
             o.cvec_files.push_back({item.substr(0, colon), sc});
@@ -117,13 +117,13 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
         const std::string m = args.next("--cvec-mode");
         if (m == "project") o.cvec_mode = 0;
         else if (m == "add") o.cvec_mode = 1;
-        else { basalt::log::error("basalt", "--cvec-mode: add or project, got '%s'", m.c_str()); { code = 2; return true; } }
+        else { wavefire::log::error("wavefire", "--cvec-mode: add or project, got '%s'", m.c_str()); { code = 2; return true; } }
     }
     else if (a == "--cvec-dir") {
         const std::string d = args.next("--cvec-dir");
         if (d == "per-layer") o.cvec_single = -1;
         else if (d.rfind("single:", 0) == 0) o.cvec_single = std::atoi(d.c_str() + 7);
-        else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
+        else { wavefire::log::error("wavefire", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
     }
     else if (a == "--adapt-swaps") { o.adapt_swaps = std::atoi(args.next("--adapt-swaps")); o.adapt_swaps_given = true; }
     else if (a == "--peer-exclusive") { o.peer_exclusive = true; o.peer_exclusive_given = true; }
@@ -141,11 +141,11 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
         o.resident_headroom = 0;
     }
     else if (a == "--stats") o.stats = true;
-    else if (a == "--profile") basalt::core::diagnostics().profile = true;
-    else if (a == "--wait-stats") basalt::core::diagnostics().wait_stats = true;
-    else if (a == "--force-zero-doorbell") basalt::core::diagnostics().zero_doorbell = true;
-    else if (a == "--decode-timing") basalt::core::diagnostics().decode_timing = true;
-    else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
+    else if (a == "--profile") wavefire::core::diagnostics().profile = true;
+    else if (a == "--wait-stats") wavefire::core::diagnostics().wait_stats = true;
+    else if (a == "--force-zero-doorbell") wavefire::core::diagnostics().zero_doorbell = true;
+    else if (a == "--decode-timing") wavefire::core::diagnostics().decode_timing = true;
+    else if (a == "--draft-log") wavefire::core::diagnostics().draft_log = args.next("--draft-log");
     else if (a == "--exp") {
         const std::string list = args.next("--exp");   // NAME=VALUE[,NAME=VALUE...]
         for (size_t at = 0; at < list.size();) {
@@ -154,9 +154,9 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
             const std::string kv = list.substr(at, end - at);
             at = end + 1;
             const size_t eq = kv.find('=');
-            if (eq == std::string::npos || eq == 0) { basalt::log::error("basalt generate", "--exp needs NAME=VALUE"); { code = 2; return true; } }
-            if (kv.substr(0, eq) == "dmtp_case") basalt::core::diagnostics().exp_case = kv.substr(eq + 1);   // a path, not a number
-            else basalt::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
+            if (eq == std::string::npos || eq == 0) { wavefire::log::error("wavefire generate", "--exp needs NAME=VALUE"); { code = 2; return true; } }
+            if (kv.substr(0, eq) == "dmtp_case") wavefire::core::diagnostics().exp_case = kv.substr(eq + 1);   // a path, not a number
+            else wavefire::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
         }
     }
     else return false;
@@ -165,7 +165,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
 
 std::optional<int> finish_flags(Options& o) {
     if (o.diag_gpu_check) {
-        basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
+        wavefire::log::error("wavefire generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
         return 2;
     }
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check
@@ -181,7 +181,7 @@ std::optional<int> finish_flags(Options& o) {
         std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
         o.lossy.push_back({"--relaxed-drafting", effect});
     }
-    return model::finish_route_flags(o, kTopK, kRoutePriorBare, "basalt");
+    return model::finish_route_flags(o, kTopK, kRoutePriorBare, "wavefire");
 }
 
-}  // namespace basalt::models::qwen4exp
+}  // namespace wavefire::models::qwen4exp

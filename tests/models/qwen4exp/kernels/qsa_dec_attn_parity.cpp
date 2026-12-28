@@ -1,16 +1,16 @@
 // tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp - qsa_dec_attn against qsa_decode_attn_batch (+ native_qsa_gate_apply), bitwise,
 // on random Q4_0, NVFP4, INT8 and FP16 pools through a permuted page table with masked pages.
 //   qsa_dec_attn_parity [iters]
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
-#include "basalt/kernels/f16_bits.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
 #include "nvfp4_oracle.hpp"
 
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +20,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 int g_fail = 0;

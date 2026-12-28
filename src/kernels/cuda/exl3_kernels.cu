@@ -1,29 +1,25 @@
-// src/kernels/cuda/exl3_kernels.cu - see include/basalt/kernels/exl3_kernels.hpp.
+// src/kernels/cuda/exl3_kernels.cu - see include/wavefire/kernels/exl3_kernels.hpp.
 //
 // The trellis layout, the mul1 codebook and the tile order are ExLlamaV3's (exllamav3_ext/quant, commit
 // bd1f519172406a9560bd5c90e61000691bb69a07; MIT, Copyright (c) 2025 Turboderp, see THIRD_PARTY_LICENSES).  The
 // kernels are Basalt's own.
-#include "basalt/kernels/exl3_kernels.hpp"
-#include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/kernels/exl3_kernels.hpp"
+#include "wavefire/kernels/cpu/exl3_cpu.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <atomic>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { wavefire::log::error("wavefire", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 constexpr int kHad = cpu::kExl3Had;
@@ -288,12 +284,7 @@ struct ActRef {
 };
 
 __device__ __forceinline__ int frag_pos(int i) {   // the stored position of input i of a block
-#if defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX11)
     return i;
-#else
-    const int r = i & 15, t = (r & 7) >> 1, j = (r & 1) + ((r >> 3) << 1);
-    return (i & ~15) + 4 * t + j;
-#endif
 }
 
 // Over a block of 128 threads: thread i's value v of block `blk` of row `row` (n values a row) into the split form.
@@ -497,65 +488,8 @@ struct RowsArgs {
 
 // d += A B on the tensor cores: A 16 x 16 fp16 (four registers of the A fragment), B 16 x 8 fp16, d 16 x 8 fp32.
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-#if defined(__HIPCC__)
-    basalt::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-#else
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
-                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-#endif
+    wavefire::gpu::mma_m16n8k16_f32_f16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
 }
-#if defined(BASALT_HIP_GFX103)
-__device__ __forceinline__ void mma16816_pair_gfx103(float (&dh)[4], float (&dl)[4], const uint32_t (&a)[4],
-                                                     uint32_t bh0, uint32_t bh1, uint32_t bl0, uint32_t bl1) {
-    const int lane = static_cast<int>(__lane_id());
-    const int g = lane >> 2;
-    const int t = lane & 3;
-    const int n0 = (2 * t) * 4;
-    const int n1 = (2 * t + 1) * 4;
-    using v2f16 = _Float16 __attribute__((ext_vector_type(2)));
-    auto dot2 = [](uint32_t ua, uint32_t ub, float acc) -> float {
-        v2f16 va2, vb2;
-        __builtin_memcpy(&va2, &ua, 4);
-        __builtin_memcpy(&vb2, &ub, 4);
-        return __builtin_amdgcn_fdot2(va2, vb2, acc, false);
-    };
-#pragma unroll
-    for (int s = 0; s < 4; ++s) {
-        const uint32_t ua0 = __shfl(a[0], g * 4 + s, 32);
-        const uint32_t ua1 = __shfl(a[1], g * 4 + s, 32);
-        const uint32_t uh0 = __shfl(bh0, n0 + s, 32);
-        const uint32_t uh1 = __shfl(bh0, n1 + s, 32);
-        const uint32_t ul0 = __shfl(bl0, n0 + s, 32);
-        const uint32_t ul1 = __shfl(bl0, n1 + s, 32);
-        dh[0] = dot2(ua0, uh0, dh[0]);
-        dh[1] = dot2(ua0, uh1, dh[1]);
-        dh[2] = dot2(ua1, uh0, dh[2]);
-        dh[3] = dot2(ua1, uh1, dh[3]);
-        dl[0] = dot2(ua0, ul0, dl[0]);
-        dl[1] = dot2(ua0, ul1, dl[1]);
-        dl[2] = dot2(ua1, ul0, dl[2]);
-        dl[3] = dot2(ua1, ul1, dl[3]);
-    }
-#pragma unroll
-    for (int s = 0; s < 4; ++s) {
-        const uint32_t ua2 = __shfl(a[2], g * 4 + s, 32);
-        const uint32_t ua3 = __shfl(a[3], g * 4 + s, 32);
-        const uint32_t uh0 = __shfl(bh1, n0 + s, 32);
-        const uint32_t uh1 = __shfl(bh1, n1 + s, 32);
-        const uint32_t ul0 = __shfl(bl1, n0 + s, 32);
-        const uint32_t ul1 = __shfl(bl1, n1 + s, 32);
-        dh[0] = dot2(ua2, uh0, dh[0]);
-        dh[1] = dot2(ua2, uh1, dh[1]);
-        dh[2] = dot2(ua3, uh0, dh[2]);
-        dh[3] = dot2(ua3, uh1, dh[3]);
-        dl[0] = dot2(ua2, ul0, dl[0]);
-        dl[1] = dot2(ua2, ul1, dl[1]);
-        dl[2] = dot2(ua3, ul0, dl[2]);
-        dl[3] = dot2(ua3, ul1, dl[3]);
-    }
-}
-#endif
 
 
 // One tile's A fragment from lane l's eight states.  mul1: lane l's eight steps are outputs l / 4 (steps 0..3) and
@@ -601,19 +535,18 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
     using LW = LaneWin<K2, N>;
     const LW lw(lane);
     const int nb = n_in / kHad;
-#if defined(__gfx1200__) || defined(__gfx1201__)
     const int l_r = lane & 15, l_h = lane >> 4;
     const int tok = NARROW ? (l_r & 3) : (l_r & 7);
     const bool is_lo = NARROW ? ((l_r & 4) != 0) : (l_r >= 8);
     const size_t xrow = (row0 + min(tok, nc - 1)) * (size_t) n_in;
     const uint4* __restrict__ xp = (const uint4*) ((is_lo ? x.lo : x.hi) + xrow) + l_h;
     const float* __restrict__ inv = x.inv + (row0 + min(tok, nc - 1)) * (size_t) nb;
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    wavefire::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll 1
     for (int b = b0; b < b1; ++b) {
         const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * tile_stride<K2, N>();
         const float s = __ldg(inv + b);
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        wavefire::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
         if constexpr (N > 0) {
 #pragma unroll 1
             for (int half = 0; half < 2; ++half) {
@@ -631,8 +564,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
                     uint32_t st[8], a[4];
                     lw.states(w[i], st);
                     tile_frag<K2, N>(st, a);
-                    basalt::gpu::wmma_v8f16 va = basalt::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 va = wavefire::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                 }
@@ -651,8 +584,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
                 uint32_t st[8], a[4];
                 lw.states(w[i], st);
                 tile_frag<K2, N>(st, a);
-                basalt::gpu::wmma_v8f16 va = basalt::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
-                basalt::gpu::wmma_v8f16 vb;
+                wavefire::gpu::wmma_v8f16 va = wavefire::gpu::wmma_pack_a_m16k16_f16(a[0], a[1], a[2], a[3]);
+                wavefire::gpu::wmma_v8f16 vb;
                 __builtin_memcpy(&vb, &xv[i], 16);
                 acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
             }
@@ -667,179 +600,6 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
         const float v = r_acc[r] + __shfl_xor(r_acc[r], xor_mask, 32);
         if (l_r < nc) part[l_r][row_base + r] = v;
     }
-#elif defined(BASALT_HIP_GFX11)
-    const int l_r = lane & 15, l_h = lane >> 4;
-    const int tok = NARROW ? (l_r & 3) : (l_r & 7);
-    const bool is_lo = NARROW ? ((l_r & 4) != 0) : (l_r >= 8);
-    const size_t xrow = (row0 + min(tok, nc - 1)) * (size_t) n_in;
-    const uint4* __restrict__ xp = (const uint4*) ((is_lo ? x.lo : x.hi) + xrow);
-    const float* __restrict__ inv = x.inv + (row0 + min(tok, nc - 1)) * (size_t) nb;
-    uint32_t (* const sa)[8] = reinterpret_cast<uint32_t (*)[8]>(part);
-    const int w_r = lane >> 2;
-    const int w_c0 = (lane & 3) ^ (w_r & 4);
-    const int w_c1 = w_c0 ^ 4;
-    const int r_c0 = (l_r & 4);
-    const int r_c1 = r_c0 ^ 4;
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-#pragma unroll 1
-    for (int b = b0; b < b1; ++b) {
-        const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * tile_stride<K2, N>();
-        const float s = __ldg(inv + b);
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-        if constexpr (N > 0) {
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* __restrict__ th = tb + (size_t) (4 * half) * tile_stride<K2, N>();
-                uint32_t w[4][LW::NW];
-                uint4 xv0[4], xv1[4];
-#pragma unroll
-                for (int i = 0; i < 4; ++i)
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w[i][j] = __ldg(th + i * tile_stride<K2, N>() + lw.idx[j]);
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    xv0[i] = __ldg(xp + 16 * b + 8 * half + 2 * i);
-                    xv1[i] = __ldg(xp + 16 * b + 8 * half + 2 * i + 1);
-                }
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    uint32_t st[8], a[4];
-                    lw.states(w[i], st);
-                    tile_frag<K2, N>(st, a);
-                    sa[w_r][w_c0] = a[0];
-                    sa[w_r + 8][w_c0] = a[1];
-                    sa[w_r][w_c1] = a[2];
-                    sa[w_r + 8][w_c1] = a[3];
-                    __builtin_amdgcn_wave_barrier();
-                    uint4 va_pair[2] = {
-                        *reinterpret_cast<const uint4*>(&sa[l_r][r_c0]),
-                        *reinterpret_cast<const uint4*>(&sa[l_r][r_c1])
-                    };
-                    basalt::gpu::wmma_v16f16 va;
-                    __builtin_memcpy(&va, va_pair, 32);
-                    uint4 xv_pair[2] = {xv0[i], xv1[i]};
-                    basalt::gpu::wmma_v16f16 vb;
-                    __builtin_memcpy(&vb, xv_pair, 32);
-                    acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(va, vb, acc);
-                }
-            }
-        } else {
-            uint32_t w[8][LW::NW];
-            uint4 xv0[8], xv1[8];
-#pragma unroll
-            for (int i = 0; i < 8; ++i)
-#pragma unroll
-                for (int j = 0; j < LW::NW; ++j) w[i][j] = __ldg(tb + i * tile_stride<K2, N>() + lw.idx[j]);
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                xv0[i] = __ldg(xp + 16 * b + 2 * i);
-                xv1[i] = __ldg(xp + 16 * b + 2 * i + 1);
-            }
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                uint32_t st[8], a[4];
-                lw.states(w[i], st);
-                tile_frag<K2, N>(st, a);
-                sa[w_r][w_c0] = a[0];
-                sa[w_r + 8][w_c0] = a[1];
-                sa[w_r][w_c1] = a[2];
-                sa[w_r + 8][w_c1] = a[3];
-                __builtin_amdgcn_wave_barrier();
-                uint4 va_pair[2] = {
-                    *reinterpret_cast<const uint4*>(&sa[l_r][r_c0]),
-                    *reinterpret_cast<const uint4*>(&sa[l_r][r_c1])
-                };
-                basalt::gpu::wmma_v16f16 va;
-                __builtin_memcpy(&va, va_pair, 32);
-                uint4 xv_pair[2] = {xv0[i], xv1[i]};
-                basalt::gpu::wmma_v16f16 vb;
-                __builtin_memcpy(&vb, xv_pair, 32);
-                acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(va, vb, acc);
-            }
-        }
-#pragma unroll
-        for (int r = 0; r < 8; ++r) r_acc[r] = fmaf(acc[r], s, r_acc[r]);
-    }
-    const int xor_mask = NARROW ? 4 : 8;
-#pragma unroll
-    for (int r = 0; r < 8; ++r) {
-        const float v = r_acc[r] + __shfl_xor(r_acc[r], xor_mask, 32);
-        if (l_r < nc) part[l_r][2 * r + l_h] = v;
-    }
-#else
-    const int gid = lane >> 2, tig = lane & 3;
-    // the entry of B column gid, and of C columns 2 tig, 2 tig + 1
-    const int eb = NARROW ? (gid & 3) : gid, ec0 = NARROW ? (2 * tig) & 3 : 2 * tig, ec1 = ec0 + 1;
-    const size_t xrow = (row0 + min(eb, nc - 1)) * (size_t) n_in;
-    const uint2* __restrict__ xh = (const uint2*) ((NARROW && gid >= 4 ? x.lo : x.hi) + xrow) + tig;
-    const uint2* __restrict__ xl = (const uint2*) (x.lo + xrow) + tig;
-    const float* __restrict__ inv0 = x.inv + (row0 + min(ec0, nc - 1)) * (size_t) nb;
-    const float* __restrict__ inv1 = x.inv + (row0 + min(ec1, nc - 1)) * (size_t) nb;
-    float rh[4] = {0.f, 0.f, 0.f, 0.f}, rl[4] = {0.f, 0.f, 0.f, 0.f};
-#pragma unroll 1
-    for (int b = b0; b < b1; ++b) {
-        const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * tile_stride<K2, N>();
-        const float s0 = __ldg(inv0 + b), s1 = __ldg(inv1 + b);
-        float dh[4] = {0.f, 0.f, 0.f, 0.f}, dl[4] = {0.f, 0.f, 0.f, 0.f};
-        if constexpr (N > 0) {
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* __restrict__ th = tb + (size_t) (4 * half) * tile_stride<K2, N>();
-                uint32_t w[4][LW::NW];
-                uint2 h[4], l[4];
-#pragma unroll
-                for (int i = 0; i < 4; ++i)
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w[i][j] = __ldg(th + i * tile_stride<K2, N>() + lw.idx[j]);
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    h[i] = __ldg(xh + 32 * b + 16 * half + 4 * i);
-                    if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 16 * half + 4 * i);
-                }
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    uint32_t st[8], a[4];
-                    lw.states(w[i], st);
-                    tile_frag<K2, N>(st, a);
-                    mma16816(dh, a, h[i].x, h[i].y);
-                    if constexpr (!NARROW) mma16816(dl, a, l[i].x, l[i].y);
-                }
-            }
-        } else {
-            uint32_t w[8][LW::NW];
-            uint2 h[8], l[8];
-#pragma unroll
-            for (int i = 0; i < 8; ++i)
-#pragma unroll
-                for (int j = 0; j < LW::NW; ++j) w[i][j] = __ldg(tb + i * tile_stride<K2, N>() + lw.idx[j]);
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                h[i] = __ldg(xh + 32 * b + 4 * i);
-                if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 4 * i);
-            }
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                uint32_t st[8], a[4];
-                lw.states(w[i], st);
-                tile_frag<K2, N>(st, a);
-                mma16816(dh, a, h[i].x, h[i].y);
-                if constexpr (!NARROW) mma16816(dl, a, l[i].x, l[i].y);
-            }
-        }
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            rh[j] = fmaf(dh[j], j & 1 ? s1 : s0, rh[j]);
-            if constexpr (!NARROW) rl[j] = fmaf(dl[j], j & 1 ? s1 : s0, rl[j]);
-        }
-    }
-    float run[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j)   // NARROW: columns 4..7 (lanes with tig 2, 3) are the lo parts of columns 0..3
-        run[j] = rh[j] + (NARROW ? __shfl_xor_sync(0xffffffffu, rh[j], 2) : rl[j]);
-    if (NARROW && tig >= 2) return;
-    if (ec0 < nc) { part[ec0][gid] = run[0]; part[ec0][gid + 8] = run[2]; }
-    if (ec1 < nc) { part[ec1][gid] = run[1]; part[ec1][gid + 8] = run[3]; }
-#endif
 }
 
 // Up to 8 entries of one expert on one band: each of the block's NWARP warps takes a run of the band's 128-input
@@ -887,12 +647,7 @@ __device__ __forceinline__ void exl3_rows_stage(const RowsArgs& a, unsigned bx, 
         const size_t moff = a.grp_mat_off ? (size_t) a.grp_mat_off[g0] : a.mat_off;
         const char* t0 = (const char*) (a.grp_ptr[g0] + moff + m * a.mat_stride) +
                          band_words<K2, N>(band, kt_n) * sizeof(uint32_t);
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-        for (int o = 128 * threadIdx.x; o < kt_n * tile_stride<K2, N>() * 4; o += 128 * blockDim.x)
-            asm volatile("prefetch.global.L2 [%0];" :: "l"(t0 + o));
-#else
         (void) t0;
-#endif
     }
     pdl_wait();
     for (int bi = by; bi < ng; bi += gridDim.y) {
@@ -1005,7 +760,6 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
     using LW = PairLaneWin<KIND>;
     const LW lw(lane, n);
     const int nb = n_in / kHad;
-#if defined(__gfx1200__) || defined(__gfx1201__)
     const int W = n >> 1;
     const int w_r = lane >> 2;
     const int w_c = lane & 3;
@@ -1020,11 +774,11 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
     const int w_c0 = w_c ^ (w_r & 4);
     const int w_c1 = w_c0 ^ 4;
     const int r_c = (l_r & 4) ^ (l_h << 2);
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    wavefire::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll 1
     for (int b = b0; b < b1; ++b) {
         const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * (size_t) n;
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        wavefire::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
         if (W <= 32) {
             uint32_t tw0[4], tw1[4];
             if (lane < W) {
@@ -1072,9 +826,9 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
                         sa[nxt][w_r][w_c1] = an[2];
                         sa[nxt][w_r + 8][w_c1] = an[3];
                     }
-                    basalt::gpu::wmma_v8f16 va;
+                    wavefire::gpu::wmma_v8f16 va;
                     __builtin_memcpy(&va, &va_u4, 16);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                     if (i < 3) __builtin_amdgcn_wave_barrier();
@@ -1118,9 +872,9 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
                         sa[nxt][w_r][w_c1] = an[2];
                         sa[nxt][w_r + 8][w_c1] = an[3];
                     }
-                    basalt::gpu::wmma_v8f16 va;
+                    wavefire::gpu::wmma_v8f16 va;
                     __builtin_memcpy(&va, &va_u4, 16);
-                    basalt::gpu::wmma_v8f16 vb;
+                    wavefire::gpu::wmma_v8f16 vb;
                     __builtin_memcpy(&vb, &xv[i], 16);
                     acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(va, vb, acc);
                     if (i < 3) __builtin_amdgcn_wave_barrier();
@@ -1137,245 +891,9 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
         const float v = r_acc[r] + __shfl_xor(r_acc[r], xor_mask, 32);
         if (l_r < nc) part[l_r][row_base + r] = v;
     }
-#elif defined(BASALT_HIP_GFX11)
-    const int W = n >> 1;
-    const int w_r = lane >> 2;
-    const int w_c = lane & 3;
-    const int l_r = lane & 15, l_h = lane >> 4;
-    const int tok = NARROW ? (l_r & 3) : (l_r & 7);
-    const bool is_lo = NARROW ? ((l_r & 4) != 0) : (l_r >= 8);
-    const size_t xrow = (row0 + min(tok, nc - 1)) * (size_t) n_in;
-    const uint4* __restrict__ xp = (const uint4*) ((is_lo ? x.lo : x.hi) + xrow);
-    const float* __restrict__ inv = x.inv + (row0 + min(tok, nc - 1)) * (size_t) nb;
-    // Reuse this warp's 1024-byte part[16][16] slice as double-buffered 2x16x8 uint32 LDS transpose scratch.
-    uint32_t (* const sa)[16][8] = reinterpret_cast<uint32_t (*)[16][8]>(part);
-    const int w_c0 = w_c ^ ((w_r & 4));
-    const int w_c1 = w_c0 ^ 4;
-    const int r_c0 = (l_r & 4);
-    const int r_c1 = r_c0 ^ 4;
-    basalt::gpu::wmma_v8f32 r_acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-#pragma unroll 1
-    for (int b = b0; b < b1; ++b) {
-        const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * (size_t) n;
-        basalt::gpu::wmma_v8f32 acc = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-        if (W <= 32) {
-            uint32_t tw0[4], tw1[4];
-            if (lane < W) {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    tw0[i] = __builtin_nontemporal_load(tb + (size_t) i * (size_t) n + lane);
-                    tw1[i] = __builtin_nontemporal_load(tb + (size_t) (4 + i) * (size_t) n + lane);
-                }
-            } else {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) { tw0[i] = 0u; tw1[i] = 0u; }
-            }
-            const float s = __ldg(inv + b);
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* tw = (half == 0) ? tw0 : tw1;
-                uint4 xv_cur[2] = {
-                    __ldg(xp + 16 * b + 8 * half),
-                    __ldg(xp + 16 * b + 8 * half + 1)
-                };
-                {
-                    uint32_t wi[LW::NW];
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) wi[j] = __shfl(tw[0], lw.idx[j], 32);
-                    uint32_t a0[4];
-                    lw.frag(wi, mult, mask0, mask1, a0);
-                    sa[0][w_r][w_c0] = a0[0];
-                    sa[0][w_r + 8][w_c0] = a0[1];
-                    sa[0][w_r][w_c1] = a0[2];
-                    sa[0][w_r + 8][w_c1] = a0[3];
-                    __builtin_amdgcn_wave_barrier();
-                }
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    const int cur = i & 1;
-                    uint4 va_pair[2] = {
-                        *reinterpret_cast<const uint4*>(&sa[cur][l_r][r_c0]),
-                        *reinterpret_cast<const uint4*>(&sa[cur][l_r][r_c1])
-                    };
-                    if (i < 3) {
-                        const int nxt = cur ^ 1;
-                        uint32_t wi[LW::NW];
-#pragma unroll
-                        for (int j = 0; j < LW::NW; ++j) wi[j] = __shfl(tw[i + 1], lw.idx[j], 32);
-                        uint32_t an[4];
-                        lw.frag(wi, mult, mask0, mask1, an);
-                        sa[nxt][w_r][w_c0] = an[0];
-                        sa[nxt][w_r + 8][w_c0] = an[1];
-                        sa[nxt][w_r][w_c1] = an[2];
-                        sa[nxt][w_r + 8][w_c1] = an[3];
-                    }
-                    uint4 xv_nxt[2];
-                    if (i < 3) {
-                        xv_nxt[0] = __ldg(xp + 16 * b + 8 * half + 2 * (i + 1));
-                        xv_nxt[1] = __ldg(xp + 16 * b + 8 * half + 2 * (i + 1) + 1);
-                    }
-                    basalt::gpu::wmma_v16f16 va;
-                    __builtin_memcpy(&va, va_pair, 32);
-                    basalt::gpu::wmma_v16f16 vb;
-                    __builtin_memcpy(&vb, xv_cur, 32);
-                    acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(va, vb, acc);
-                    if (i < 3) {
-                        xv_cur[0] = xv_nxt[0];
-                        xv_cur[1] = xv_nxt[1];
-                        __builtin_amdgcn_wave_barrier();
-                    }
-                }
-            }
-#pragma unroll
-            for (int r = 0; r < 8; ++r) r_acc[r] = fmaf(acc[r], s, r_acc[r]);
-        } else {
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* __restrict__ th = tb + (size_t) (4 * half) * (size_t) n;
-                uint32_t w[4][LW::NW];
-#pragma unroll
-                for (int i = 0; i < 4; ++i)
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j)
-                        w[i][j] = __builtin_nontemporal_load(th + (size_t) i * (size_t) n + lw.idx[j]);
-                {
-                    uint32_t a0[4];
-                    lw.frag(w[0], mult, mask0, mask1, a0);
-                    sa[0][w_r][w_c0] = a0[0];
-                    sa[0][w_r + 8][w_c0] = a0[1];
-                    sa[0][w_r][w_c1] = a0[2];
-                    sa[0][w_r + 8][w_c1] = a0[3];
-                    __builtin_amdgcn_wave_barrier();
-                }
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    const int cur = i & 1;
-                    uint4 va_pair[2] = {
-                        *reinterpret_cast<const uint4*>(&sa[cur][l_r][r_c0]),
-                        *reinterpret_cast<const uint4*>(&sa[cur][l_r][r_c1])
-                    };
-                    if (i < 3) {
-                        const int nxt = cur ^ 1;
-                        uint32_t an[4];
-                        lw.frag(w[i + 1], mult, mask0, mask1, an);
-                        sa[nxt][w_r][w_c0] = an[0];
-                        sa[nxt][w_r + 8][w_c0] = an[1];
-                        sa[nxt][w_r][w_c1] = an[2];
-                        sa[nxt][w_r + 8][w_c1] = an[3];
-                    }
-                    basalt::gpu::wmma_v16f16 va;
-                    __builtin_memcpy(&va, va_pair, 32);
-                    uint4 xv_pair[2] = {
-                        __ldg(xp + 16 * b + 8 * half + 2 * i),
-                        __ldg(xp + 16 * b + 8 * half + 2 * i + 1)
-                    };
-                    basalt::gpu::wmma_v16f16 vb;
-                    __builtin_memcpy(&vb, xv_pair, 32);
-                    acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(va, vb, acc);
-                    if (i < 3) __builtin_amdgcn_wave_barrier();
-                }
-            }
-            const float s = __ldg(inv + b);
-#pragma unroll
-            for (int r = 0; r < 8; ++r) r_acc[r] = fmaf(acc[r], s, r_acc[r]);
-        }
-    }
-    const int xor_mask = NARROW ? 4 : 8;
-#pragma unroll
-    for (int r = 0; r < 8; ++r) {
-        const float v = r_acc[r] + __shfl_xor(r_acc[r], xor_mask, 32);
-        if (l_r < nc) part[l_r][2 * r + l_h] = v;
-    }
-#else
-    const int gid = lane >> 2, tig = lane & 3;
-    const int eb = NARROW ? (gid & 3) : gid, ec0 = NARROW ? (2 * tig) & 3 : 2 * tig, ec1 = ec0 + 1;
-    const size_t xrow = (row0 + min(eb, nc - 1)) * (size_t) n_in;
-    const uint2* __restrict__ xh = (const uint2*) ((NARROW && gid >= 4 ? x.lo : x.hi) + xrow) + tig;
-    const uint2* __restrict__ xl = (const uint2*) (x.lo + xrow) + tig;
-    const float* __restrict__ inv0 = x.inv + (row0 + min(ec0, nc - 1)) * (size_t) nb;
-    const float* __restrict__ inv1 = x.inv + (row0 + min(ec1, nc - 1)) * (size_t) nb;
-    float rh[4] = {0.f, 0.f, 0.f, 0.f}, rl[4] = {0.f, 0.f, 0.f, 0.f};
-#pragma unroll 1
-    for (int b = b0; b < b1; ++b) {
-        const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * (size_t) n;
-        float dh[4] = {0.f, 0.f, 0.f, 0.f}, dl[4] = {0.f, 0.f, 0.f, 0.f};
-#pragma unroll 1
-        for (int half = 0; half < 2; ++half) {
-            const uint32_t* __restrict__ th = tb + (size_t) (4 * half) * (size_t) n;
-#if defined(BASALT_HIP_GFX103)
-            uint32_t w_cur[LW::NW];
-#pragma unroll
-            for (int j = 0; j < LW::NW; ++j) w_cur[j] = __ldg(th + lw.idx[j]);
-            uint2 hi_cur = __ldg(xh + 32 * b + 16 * half);
-            uint2 lo_cur{};
-            if constexpr (!NARROW) lo_cur = __ldg(xl + 32 * b + 16 * half);
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                uint32_t w_nxt[LW::NW];
-                uint2 hi_nxt{}, lo_nxt{};
-                if (i < 3) {
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w_nxt[j] = __ldg(th + (size_t) (i + 1) * (size_t) n + lw.idx[j]);
-                    hi_nxt = __ldg(xh + 32 * b + 16 * half + 4 * (i + 1));
-                    if constexpr (!NARROW) lo_nxt = __ldg(xl + 32 * b + 16 * half + 4 * (i + 1));
-                }
-                uint32_t a[4];
-                lw.frag(w_cur, mult, mask0, mask1, a);
-                if constexpr (!NARROW) {
-                    mma16816_pair_gfx103(dh, dl, a, hi_cur.x, hi_cur.y, lo_cur.x, lo_cur.y);
-                } else {
-                    mma16816(dh, a, hi_cur.x, hi_cur.y);
-                }
-                if (i < 3) {
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) w_cur[j] = w_nxt[j];
-                    hi_cur = hi_nxt;
-                    if constexpr (!NARROW) lo_cur = lo_nxt;
-                }
-            }
-#else
-            uint32_t w[4][LW::NW];
-            uint2 h[4], l[4];
-#pragma unroll
-            for (int i = 0; i < 4; ++i)
-#pragma unroll
-                for (int j = 0; j < LW::NW; ++j) w[i][j] = __ldg(th + (size_t) i * (size_t) n + lw.idx[j]);
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                h[i] = __ldg(xh + 32 * b + 16 * half + 4 * i);
-                if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 16 * half + 4 * i);
-            }
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                uint32_t a[4];
-                lw.frag(w[i], mult, mask0, mask1, a);
-                mma16816(dh, a, h[i].x, h[i].y);
-                if constexpr (!NARROW) mma16816(dl, a, l[i].x, l[i].y);
-            }
-#endif
-        }
-        const float s0 = __ldg(inv0 + b), s1 = __ldg(inv1 + b);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            rh[j] = fmaf(dh[j], j & 1 ? s1 : s0, rh[j]);
-            if constexpr (!NARROW) rl[j] = fmaf(dl[j], j & 1 ? s1 : s0, rl[j]);
-        }
-    }
-    float run[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j)
-        run[j] = rh[j] + (NARROW ? __shfl_xor_sync(0xffffffffu, rh[j], 2) : rl[j]);
-    if (NARROW && tig >= 2) return;
-    if (ec0 < nc) { part[ec0][gid] = run[0]; part[ec0][gid + 8] = run[2]; }
-    if (ec1 < nc) { part[ec1][gid] = run[1]; part[ec1][gid + 8] = run[3]; }
-#endif
 }
 
-#if defined(BASALT_HIP_GFX11) || defined(__gfx1200__) || defined(__gfx1201__)
 constexpr int kPairPartRows = 16;
-#else
-constexpr int kPairPartRows = 8;
-#endif
 
 template<int KIND, int NWARP>
 __device__ __forceinline__ void band_entries_pair_dyn(const uint32_t* __restrict__ tiles, int n, uint32_t mult,
@@ -1416,12 +934,7 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
         const size_t moff = a.grp_mat_off ? (size_t) a.grp_mat_off[g0] : (size_t) 0;
         const char* t0 = (const char*) (a.grp_ptr[g0] + moff + (size_t) m * bk0.up_off) +
                          ((size_t) (band >> 1) * (size_t) kt_n * (size_t) bk0.n) * sizeof(uint32_t);
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-        for (int o = 128 * threadIdx.x; o < kt_n * bk0.n * 4; o += 128 * blockDim.x)
-            asm volatile("prefetch.global.L2 [%0];" :: "l"(t0 + o));
-#else
         (void) t0;
-#endif
     }
     pdl_wait();
     for (int gi = (int) blockIdx.y; gi < a.total_groups; gi += (int) gridDim.y) {
@@ -1463,171 +976,6 @@ struct PairV8DevArgs {
     int is_down;
 };
 
-#if defined(__HIPCC__)
-static bool exl3_is_gfx11_device() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    static int cached[64] = {};
-    int v = cached[dev];
-    if (v != 0) return v > 0;
-    hipDeviceProp_t prop{};
-    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-              (std::strstr(prop.gcnArchName, "gfx11") != nullptr);
-    cached[dev] = ok ? 1 : -1;
-    return ok;
-}
-
-static bool exl3_is_gfx12_device() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    static int cached[64] = {};
-    int v = cached[dev];
-    if (v != 0) return v > 0;
-    hipDeviceProp_t prop{};
-    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-              (std::strstr(prop.gcnArchName, "gfx12") != nullptr);
-    cached[dev] = ok ? 1 : -1;
-    return ok;
-}
-
-static bool exl3_is_gfx1151_device() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    static int cached[64] = {};
-    int v = cached[dev];
-    if (v != 0) return v > 0;
-    hipDeviceProp_t prop{};
-    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-              (std::strstr(prop.gcnArchName, "gfx1151") != nullptr);
-    cached[dev] = ok ? 1 : -1;
-    return ok;
-}
-
-template<int KIND>
-__device__ __forceinline__ void band_rows_pair_t1_gfx11(const uint32_t* __restrict__ tiles, int n, uint32_t mult,
-                                                        uint32_t mask0, uint32_t mask1, int b0, int b1, const ActRef& x,
-                                                        size_t row0, int n_in, float* part_w, int lane) {
-    using LW = PairLaneWin<KIND>;
-    using v2f16 = _Float16 __attribute__((ext_vector_type(2)));
-    const LW lw(lane, n);
-    const int nb = n_in / kHad;
-    const int W = n >> 1;
-    const int w_r = lane >> 2;
-    const int w_c = lane & 3;
-    const uint32_t* __restrict__ xh32 = reinterpret_cast<const uint32_t*>(x.hi + row0 * (size_t) n_in);
-    const uint32_t* __restrict__ xl32 = reinterpret_cast<const uint32_t*>(x.lo + row0 * (size_t) n_in);
-    const float* __restrict__ inv = x.inv + row0 * (size_t) nb;
-    auto fdot2 = [](uint32_t a_bits, uint32_t b_bits, float c) -> float {
-#if defined(BASALT_HIP_GFX11)
-        v2f16 va, vb;
-        __builtin_memcpy(&va, &a_bits, 4);
-        __builtin_memcpy(&vb, &b_bits, 4);
-        return __builtin_amdgcn_fdot2(va, vb, c, false);
-#else
-        const __half2 ha = *reinterpret_cast<const __half2*>(&a_bits);
-        const __half2 hb = *reinterpret_cast<const __half2*>(&b_bits);
-        return fmaf(__half2float(__low2half(ha)), __half2float(__low2half(hb)),
-                    fmaf(__half2float(__high2half(ha)), __half2float(__high2half(hb)), c));
-#endif
-    };
-    float r0 = 0.f, r1 = 0.f;
-#pragma unroll 1
-    for (int b = b0; b < b1; ++b) {
-        const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * (size_t) n;
-        const float s = __ldg(inv + b);
-        float d0 = 0.f, d1 = 0.f;
-        if (W <= 32) {
-            uint32_t tw0[4], tw1[4];
-            if (lane < W) {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    tw0[i] = __builtin_nontemporal_load(tb + (size_t) i * (size_t) n + lane);
-                    tw1[i] = __builtin_nontemporal_load(tb + (size_t) (4 + i) * (size_t) n + lane);
-                }
-            } else {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) { tw0[i] = 0u; tw1[i] = 0u; }
-            }
-            // Coalesced warp-wide x.hi / x.lo loads (4 VMEM ops per b instead of 32 scalar __ldg ops)
-            const uint32_t xh_h0 = __ldg(xh32 + 64 * b + lane);
-            const uint32_t xl_h0 = __ldg(xl32 + 64 * b + lane);
-            const uint32_t xh_h1 = __ldg(xh32 + 64 * b + 32 + lane);
-            const uint32_t xl_h1 = __ldg(xl32 + 64 * b + 32 + lane);
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* tw = (half == 0) ? tw0 : tw1;
-                const uint32_t xh_l = (half == 0) ? xh_h0 : xh_h1;
-                const uint32_t xl_l = (half == 0) ? xl_h0 : xl_h1;
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    uint32_t wi[LW::NW];
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j) wi[j] = __shfl(tw[i], lw.idx[j], 32);
-                    uint32_t a[4];
-                    lw.frag(wi, mult, mask0, mask1, a);
-                    const int s0 = 8 * i + w_c;
-                    const uint32_t xh0 = __shfl(xh_l, s0, 32);
-                    const uint32_t xh1 = __shfl(xh_l, s0 + 4, 32);
-                    const uint32_t xl0 = __shfl(xl_l, s0, 32);
-                    const uint32_t xl1 = __shfl(xl_l, s0 + 4, 32);
-                    d0 = fdot2(a[0], xh0, d0);
-                    d0 = fdot2(a[2], xh1, d0);
-                    d1 = fdot2(a[1], xh0, d1);
-                    d1 = fdot2(a[3], xh1, d1);
-                    d0 = fdot2(a[0], xl0, d0);
-                    d0 = fdot2(a[2], xl1, d0);
-                    d1 = fdot2(a[1], xl0, d1);
-                    d1 = fdot2(a[3], xl1, d1);
-                }
-            }
-        } else {
-#pragma unroll 1
-            for (int half = 0; half < 2; ++half) {
-                const uint32_t* __restrict__ th = tb + (size_t) (4 * half) * (size_t) n;
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    uint32_t wi[LW::NW];
-#pragma unroll
-                    for (int j = 0; j < LW::NW; ++j)
-                        wi[j] = __builtin_nontemporal_load(th + (size_t) i * (size_t) n + lw.idx[j]);
-                    uint32_t a[4];
-                    lw.frag(wi, mult, mask0, mask1, a);
-                    const int k32 = 64 * b + 32 * half + 8 * i + w_c;
-                    const uint32_t xh0 = __ldg(xh32 + k32);
-                    const uint32_t xh1 = __ldg(xh32 + k32 + 4);
-                    const uint32_t xl0 = __ldg(xl32 + k32);
-                    const uint32_t xl1 = __ldg(xl32 + k32 + 4);
-                    d0 = fdot2(a[0], xh0, d0);
-                    d0 = fdot2(a[2], xh1, d0);
-                    d1 = fdot2(a[1], xh0, d1);
-                    d1 = fdot2(a[3], xh1, d1);
-                    d0 = fdot2(a[0], xl0, d0);
-                    d0 = fdot2(a[2], xl1, d0);
-                    d1 = fdot2(a[1], xl0, d1);
-                    d1 = fdot2(a[3], xl1, d1);
-                }
-            }
-        }
-        r0 = fmaf(d0, s, r0);
-        r1 = fmaf(d1, s, r1);
-    }
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    r0 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r0), 0x161, 0xf, 0xf, true));
-    r0 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r0), 0x162, 0xf, 0xf, true));
-    r1 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r1), 0x161, 0xf, 0xf, true));
-    r1 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r1), 0x162, 0xf, 0xf, true));
-#else
-    r0 += __shfl_xor(r0, 1, 32);
-    r0 += __shfl_xor(r0, 2, 32);
-    r1 += __shfl_xor(r1, 1, 32);
-    r1 += __shfl_xor(r1, 2, 32);
-#endif
-    if (w_c == 0) {
-        part_w[w_r] = r0;
-        part_w[w_r + 8] = r1;
-    }
-}
-
 constexpr int kExl3MidCntCap = 256 * 32;   // up to 256 entries * 32 Hadamard blocks (nf <= 4096)
 constexpr int kExl3OutCntCap = 256 * 64;   // up to 256 entries * 64 Hadamard blocks (ne <= 8192)
 __device__ unsigned g_exl3_mid_cnt[kExl3MidCntCap];
@@ -1640,135 +988,16 @@ struct Exl3FusedEpilogue {
 };
 
 template<int NWARP, int EPILOGUE = 0>
-__global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 16 : 4)
-exl3_pair_rows_v8_dev_t1_kernel(PairV8DevArgs a, Exl3FusedEpilogue ep = {}) {
-    alignas(16) __shared__ union {
-        float part[NWARP][16];
-        float sm[kHad];
-    } sh;
-    __shared__ float smax[4];
-    __shared__ int s_last;
-    const int bands = a.n_out / 16, m = (int) blockIdx.x / bands, band = (int) blockIdx.x % bands, kt_n = a.n_in / 16;
-    const ActRef xm{a.x.hi + (size_t) m * a.cap * a.n_in, a.x.lo + (size_t) m * a.cap * a.n_in,
-                    a.x.inv + (size_t) m * a.cap * (a.n_in / kHad)};
-    float* om = a.out + (size_t) m * a.cap * a.n_out;
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int nb = a.n_in / kHad;
-    const int b0 = warp * nb / NWARP, b1 = (warp + 1) * nb / NWARP;
-    pdl_launch_dependents();
-    pdl_wait();
-    const int ng = *a.n_groups;
-    for (int gi = (int) blockIdx.y; gi < ng; gi += (int) gridDim.y) {
-        const int e0 = a.grp_start[gi], e1 = a.grp_start[gi + 1];
-        if (e0 >= e1) continue;
-        const int ex = a.ent_expert_ids[a.ent_dst[e0]];
-        if (ex < 0) continue;
-        const Exl3ExpertDesc& d = a.descs[ex];
-        const int n = a.is_down ? (int) d.d_n : (int) d.gu_n;
-        const uint32_t mult = a.is_down ? d.d_mult : d.gu_mult;
-        const uint32_t mask0 = a.is_down ? d.d_mask0 : d.gu_mask0;
-        const uint32_t mask1 = a.is_down ? d.d_mask1 : d.gu_mask1;
-        const size_t moff = a.is_down ? (size_t) d.down_off : (size_t) m * (size_t) d.up_off;
-        const size_t bwords = (size_t) (band >> 1) * (size_t) kt_n * (size_t) n + (size_t) (band & 1) * (size_t) (n >> 1);
-        const uint32_t* tiles = (const uint32_t*) (a.grp_ptr[gi] + moff) + bwords;
-        const bool more_groups = gi + (int) gridDim.y < ng;
-        for (int e = e0; e < e1; ++e) {
-            if (n <= 42) band_rows_pair_t1_gfx11<1>(tiles, n, mult, mask0, mask1, b0, b1, xm, (size_t) e, a.n_in, sh.part[warp], lane);
-            else band_rows_pair_t1_gfx11<2>(tiles, n, mult, mask0, mask1, b0, b1, xm, (size_t) e, a.n_in, sh.part[warp], lane);
-            __syncthreads();
-            if (warp == 0 && lane < 16) {
-                float s = 0.f;
-#pragma unroll
-                for (int w = 0; w < NWARP; ++w) s += sh.part[w][lane];
-                om[(size_t) e * a.n_out + (size_t) band * 16 + lane] = s;
-            }
-            if constexpr (EPILOGUE == 1 && NWARP == 4) {
-                const int had_blk = band >> 3;
-                const int n_had = a.n_out / kHad;
-                const int slot = e * n_had + had_blk;
-                if (warp == 0) {
-                    __threadfence();
-                    if (lane == 0) {
-                        const unsigned prev = __hip_atomic_fetch_add(&g_exl3_mid_cnt[slot], 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
-                        s_last = (prev == 15u) ? 1 : 0;
-                        if (prev == 15u) {
-                            __hip_atomic_store(&g_exl3_mid_cnt[slot], 0u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
-                        }
-                    }
-                }
-                __syncthreads();
-                if (s_last) {
-                    const int tx = (int) threadIdx.x;
-                    const int i = had_blk * kHad + tx;
-                    const volatile float* vout = a.out;
-                    const __half* vec = (const __half*) (a.grp_ptr[gi] + (size_t) d.vec_off);
-                    float gv = fwht128(vout[(size_t) e * a.n_out + i], sh.sm, (unsigned) tx) * __half2float(vec[a.n_in + i]);
-                    float uv = fwht128(vout[((size_t) a.cap + e) * a.n_out + i], sh.sm, (unsigned) tx) *
-                               __half2float(vec[2 * a.n_in + a.n_out + i]);
-                    if (ep.swiglu_limit > 0.f) {
-                        gv = fminf(gv, ep.swiglu_limit);
-                        uv = fmaxf(fminf(uv, ep.swiglu_limit), -ep.swiglu_limit);
-                    }
-                    const float h = (gv / (1.f + expf(-gv))) * uv;
-                    split128(fwht128(h * __half2float(vec[2 * (a.n_in + a.n_out) + i]), sh.sm, (unsigned) tx),
-                             smax, ep.ha, (size_t) e, a.n_out, (unsigned) had_blk, (unsigned) tx);
-                }
-            } else if constexpr (EPILOGUE == 2 && NWARP == 4) {
-                const int had_blk = band >> 3;
-                const int n_had = a.n_out / kHad;
-                const int slot = e * n_had + had_blk;
-                if (warp == 0) {
-                    __threadfence();
-                    if (lane == 0) {
-                        const unsigned prev = __hip_atomic_fetch_add(&g_exl3_out_cnt[slot], 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
-                        s_last = (prev == 7u) ? 1 : 0;
-                        if (prev == 7u) {
-                            __hip_atomic_store(&g_exl3_out_cnt[slot], 0u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
-                        }
-                    }
-                }
-                __syncthreads();
-                if (s_last) {
-                    const int tx = (int) threadIdx.x;
-                    const int i = had_blk * kHad + tx;
-                    const volatile float* vout = a.out;
-                    const __half* svh = (const __half*) (a.grp_ptr[gi] + (size_t) d.vec_off) +
-                                        2 * (a.n_out + a.n_in) + a.n_in;
-                    ep.final_out[(size_t) a.ent_dst[e] * a.n_out + i] =
-                        fwht128(vout[(size_t) e * a.n_out + i], sh.sm, (unsigned) tx) * __half2float(svh[i]);
-                }
-            }
-            if (e + 1 < e1 || more_groups) __syncthreads();
-        }
-    }
-}
-#endif
-
-template<int NWARP, int EPILOGUE = 0>
-#if defined(BASALT_HIP_GFX11)
 __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : 4) exl3_pair_rows_v8_dev_kernel(
-#elif defined(__gfx1200__) || defined(__gfx1201__)
-__global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : 4) exl3_pair_rows_v8_dev_kernel(
-#elif defined(BASALT_HIP_GFX103)
-__global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 : 4)) exl3_pair_rows_v8_dev_kernel(
-#elif defined(__HIPCC__)
-__global__ void __launch_bounds__(32 * NWARP, 4) exl3_pair_rows_v8_dev_kernel(
-#else
-__global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 : 4)) exl3_pair_rows_v8_dev_kernel(
-#endif
     PairV8DevArgs a
-#if defined(__HIPCC__)
     , Exl3FusedEpilogue ep = {}
-#endif
     ) {
     alignas(16) __shared__ union {
         float part[NWARP][kPairPartRows][16];
         float sm[kHad];
     } sh;
-#if defined(__HIPCC__)
     __shared__ float smax[4];
     __shared__ int s_last;
-#endif
     const int bands = a.n_out / 16, m = (int) blockIdx.x / bands, band = (int) blockIdx.x % bands, kt_n = a.n_in / 16;
     const ActRef xm{a.x.hi + (size_t) m * a.cap * a.n_in, a.x.lo + (size_t) m * a.cap * a.n_in,
                     a.x.inv + (size_t) m * a.cap * (a.n_in / kHad)};
@@ -1788,12 +1017,7 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
                     const size_t moff0 = a.is_down ? (size_t) d0.down_off : (size_t) m * (size_t) d0.up_off;
                     const char* t0 = (const char*) (a.grp_ptr[blockIdx.y] + moff0) +
                                      ((size_t) (band >> 1) * (size_t) kt_n * (size_t) n0) * sizeof(uint32_t);
-#if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-                    for (int o = 128 * threadIdx.x; o < kt_n * n0 * 4; o += 128 * blockDim.x)
-                        asm volatile("prefetch.global.L2 [%0];" :: "l"(t0 + o));
-#else
                     (void) t0;
-#endif
                 }
             }
         }
@@ -1825,7 +1049,6 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
                                                 a.n_in, om + (size_t) e * a.n_out, a.n_out, band, sh.part,
                                                 e + 8 < e1 || (EPILOGUE == 0 && more_groups));
         }
-#if defined(__HIPCC__)
         if constexpr (EPILOGUE == 1 && NWARP == 4) {
             // band_entries_pair_dyn writes om from threads < 16*nc across warps; fence and sync before releasing.
             __threadfence();
@@ -1894,7 +1117,6 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
             }
             if (more_groups) __syncthreads();
         }
-#endif
     }
 }
 
@@ -1903,11 +1125,7 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
 // banks.  Four passes, each with every thread busy: the 64 trellis tiles decoded with the inputs' stage of 1; the
 // inputs' stages 2 to 16; the inputs' stages 32 and 64 with the outputs' stages 1 to 4; the outputs' stages 8 to 32
 // with 64, whose pairing of rows r and r + 64, the scales and fp16(suh * svh * value / 128) finish in registers.
-#if defined(__HIPCC__)
 constexpr int kDqRow = kHad;          // 128 * 128 * 4 = 65536 B (exact RDNA 64 KiB LDS limit)
-#else
-constexpr int kDqRow = kHad + 1;
-#endif
 constexpr int kDqHalf = kHad / 2;   // outputs a half
 constexpr int kDqT = 512;           // threads a block
 constexpr size_t kDqSmem = (size_t) kHad * kDqRow * sizeof(float);        // 64 KiB: full 128x128 tile
@@ -1949,27 +1167,16 @@ __device__ __forceinline__ void dq_bfly(float* v, int step = 1) {
 }
 
 __device__ __forceinline__ int dq_sm_idx(int r, int c) {
-#if defined(__HIPCC__)
     const int r5 = r & 31;
     const int rot3 = ((r5 << 3) | (r5 >> 2)) & 31;
     return r * kDqRow + (c ^ rot3);
-#else
-    return r * kDqRow + c;
-#endif
 }
 
 static __device__ __forceinline__ void lds_barrier_exl3_gfx11() {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
-    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
-    __builtin_amdgcn_s_barrier();
-#elif defined(__gfx1200__) || defined(__gfx1201__)
     asm volatile("s_wait_dscnt 0" ::: "memory");
     __builtin_amdgcn_s_barrier_signal(-1);
     __builtin_amdgcn_s_barrier_wait(-1);
     asm volatile("" ::: "memory");
-#else
-    __syncthreads();
-#endif
 }
 
 template<int K2, int N, bool FP8 = false>
@@ -1982,12 +1189,7 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
     extern __shared__ float sm[];   // [output of the tile][input], rows kDqRow apart
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
     const int kt_n = n_in / 16;
-#if defined(__HIPCC__)
-#if defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx1151__) || defined(__gfx1100__)
     constexpr bool kDqUse32 = true;
-#else
-    constexpr bool kDqUse32 = false;
-#endif
     if constexpr (kDqUse32) {
         const int r0 = (lane & 3) * 2;
         using LW = LaneWin<K2, N>;
@@ -2005,11 +1207,7 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                 {
                     const uint32_t* tp0 = w + band_words<K2, N>(8 * nb + 4 * half_out + n8_base, kt_n) + k_off;
 #pragma unroll
-#if defined(__gfx1151__) || defined(__gfx1100__) || defined(__gfx1200__) || defined(__gfx1201__)
                     for (int q = 0; q < LW::NW; ++q) cur_w[q] = __builtin_nontemporal_load(tp0 + lw.idx[q]);
-#else
-                    for (int q = 0; q < LW::NW; ++q) cur_w[q] = __ldg(tp0 + lw.idx[q]);
-#endif
                 }
 #pragma unroll
                 for (int iter = 0; iter < 2; ++iter) {
@@ -2017,11 +1215,7 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                     if (iter == 0) {
                         const uint32_t* tp_nxt = w + band_words<K2, N>(8 * nb + 4 * half_out + n8_base + 2, kt_n) + k_off;
 #pragma unroll
-#if defined(__gfx1151__) || defined(__gfx1100__) || defined(__gfx1200__) || defined(__gfx1201__)
                         for (int q = 0; q < LW::NW; ++q) nxt_w[q] = __builtin_nontemporal_load(tp_nxt + lw.idx[q]);
-#else
-                        for (int q = 0; q < LW::NW; ++q) nxt_w[q] = __ldg(tp_nxt + lw.idx[q]);
-#endif
                     }
                     uint32_t st[8];
                     lw.states(cur_w, st);
@@ -2087,7 +1281,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
             }
         }
         if constexpr (FP8) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
             const int k = t & 127, j = t >> 7;
             const int c = kb * kHad + k;
             const float sc = 0.0078125f * __half2float(suh[c]);
@@ -2135,7 +1328,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                     if (lane == 0) sc_out[(size_t) out_row * nkb + kb] = amax * (1.0f / 448.0f);
                 }
             }
-#endif
             return;
         }
         lds_barrier_exl3_gfx11();
@@ -2166,10 +1358,8 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
         }
         return;
     }
-#endif
     {   // the tile's 64 tiles over the warps; a lane's inputs r0, r0 + 1 and r0 + 8, r0 + 9 are stage 1's pairs
         const int r0 = (lane & 3) * 2;
-#if defined(__HIPCC__)
         using LW = LaneWin<K2, N>;
         const LW lw(lane);
         const int kt = warp & 7;
@@ -2216,34 +1406,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                 for (int q = 0; q < LW::NW; ++q) cur_w[q] = nxt_w[q];
             }
         }
-#else
-#pragma unroll 1
-        for (int j = warp; j < 64; j += kDqT / 32) {
-            const int kt = j & 7, n8 = j >> 3;
-            const uint32_t* tp = w + band_words<K2, N>(8 * nb + n8, kt_n) + (size_t) (8 * kb + kt) * tile_stride<K2, N>();
-            uint32_t st[8];
-            states8<K2, N>(tp, lane, st);
-            const int row0 = 16 * n8 + (lane >> 2);
-            const int col0 = 16 * kt + r0;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                float a, c;
-                if constexpr (N) {
-                    constexpr PairRow p = pair_row(N);
-                    const uint32_t bits = pair_bits(st[2 * i + 1], p.mult, p.rot, p.mask0, p.mask1);
-                    a = __half2float(__ushort_as_half((unsigned short) (bits & 0xffffu)));
-                    c = __half2float(__ushort_as_half((unsigned short) (bits >> 16)));
-                } else {
-                    a = mul1(st[2 * i]);
-                    c = mul1(st[2 * i + 1]);
-                }
-                const int rr = row0 + (i >> 1) * 8;
-                const int cc = col0 + (i & 1) * 8;
-                sm[dq_sm_idx(rr, cc)] = a + c;
-                sm[dq_sm_idx(rr, cc + 1)] = a - c;
-            }
-        }
-#endif
     }
     lds_barrier_exl3_gfx11();
     {   // the inputs' stages 2 to 16: a row's 8 groups of 16 values 2 apart, the tile's 1024 groups two a thread
@@ -2277,7 +1439,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
     }
     lds_barrier_exl3_gfx11();
     if constexpr (FP8) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
         // Write final dequantized floats back into sm[] in place (zero extra VGPRs), then 1 warp/row coalesced FP8 store.
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
@@ -2316,7 +1477,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
             const float v2 = sm[dq_sm_idx(r_loc, lane * 4 + 2)];
             const float v3 = sm[dq_sm_idx(r_loc, lane * 4 + 3)];
             float amax = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
-#if defined(__gfx1200__) || defined(__gfx1201__)
             {
                 uint32_t u = __float_as_uint(amax);
                 amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false)));
@@ -2325,13 +1485,6 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                 amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x162, 0xf, 0xf, true)));
                 amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x161, 0xf, 0xf, true)));
             }
-#else
-            amax = fmaxf(amax, __shfl_xor(amax, 16, 32));
-            amax = fmaxf(amax, __shfl_xor(amax, 8, 32));
-            amax = fmaxf(amax, __shfl_xor(amax, 4, 32));
-            amax = fmaxf(amax, __shfl_xor(amax, 2, 32));
-            amax = fmaxf(amax, __shfl_xor(amax, 1, 32));
-#endif
             const float inv = (amax > 0.0f) ? (448.0f / amax) : 0.0f;
             const float q0 = fmaxf(-448.0f, fminf(448.0f, v0 * inv));
             const float q1 = fmaxf(-448.0f, fminf(448.0f, v1 * inv));
@@ -2343,58 +1496,7 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
             *reinterpret_cast<uint32_t*>(dst_u8 + (size_t) out_row * n_in + c_off) = packed;
             if (lane == 0) sc_out[(size_t) out_row * nkb + kb] = amax * (1.0f / 448.0f);
         }
-#endif
     } else {
-#if defined(__HIPCC__) && !(defined(__gfx1200__) || defined(__gfx1201__))
-    uint16_t h0[2][8];
-    uint16_t h1[2][8];
-#pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int idx = t + kDqT * i;
-        const int k = idx & 127, j = idx >> 7;
-        float v[16];
-#pragma unroll
-        for (int m = 0; m < 8; ++m) {
-            v[m] = sm[dq_sm_idx(8 * m + j, k)];
-            v[8 + m] = sm[dq_sm_idx(kDqHalf + 8 * m + j, k)];
-        }
-        dq_bfly<8>(v);
-        dq_bfly<8>(v + 8);
-        const int c = kb * kHad + k;
-        const float sc = 0.0078125f * __half2float(suh[c]);
-#pragma unroll
-        for (int m = 0; m < 8; ++m) {
-            const int r = nb * kHad + 8 * m + j;
-            const float a = v[m], b = v[8 + m];
-            const float v0 = (a + b) * sc * __half2float(svh[r]);
-            const float v1 = (a - b) * sc * __half2float(svh[r + kDqHalf]);
-            h0[i][m] = __half_as_ushort(__float2half(v0));
-            h1[i][m] = __half_as_ushort(__float2half(v1));
-        }
-    }
-    lds_barrier_exl3_gfx11();
-    uint16_t* const sm_u16 = reinterpret_cast<uint16_t*>(sm);
-#pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int idx = t + kDqT * i;
-        const int k = idx & 127, j = idx >> 7;
-#pragma unroll
-        for (int m = 0; m < 8; ++m) {
-            const int r_loc = 8 * m + j;
-            sm_u16[r_loc * 132 + k] = h0[i][m];
-            sm_u16[(r_loc + kDqHalf) * 132 + k] = h1[i][m];
-        }
-    }
-    lds_barrier_exl3_gfx11();
-    constexpr int nwarps = kDqT >> 5;
-    const int c_off = kb * kHad + lane * 4;
-#pragma unroll
-    for (int r_loc = warp; r_loc < kHad; r_loc += nwarps) {
-        const uint2 packed = *reinterpret_cast<const uint2*>(sm_u16 + r_loc * 132 + lane * 4);
-        const int out_row = row_mul * (nb * kHad + r_loc) + row_add;
-        *reinterpret_cast<uint2*>(dst + (size_t) out_row * n_in + c_off) = packed;
-    }
-#else
 #pragma unroll
     for (int i = 0; i < 2; ++i) {   // an input's 16 outputs 8 apart: stages 8 to 32, then 64, the scales, the rounding
         const int idx = t + kDqT * i;
@@ -2421,16 +1523,11 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
             dst_col[(size_t) (r + kDqHalf) * rstride] = __half_as_ushort(__float2half(v1));
         }
     }
-#endif
     }
 }
 
 template<int K2, int N, bool FP8 = false>
-#if defined(__HIPCC__)
 __global__ void __launch_bounds__(kDqT, 2) exl3_dequant_kernel(DqArgs a) {
-#else
-__global__ void __launch_bounds__(kDqT) exl3_dequant_kernel(DqArgs a) {
-#endif
     int i = 0;   // the matrix this tile belongs to (the launch's tiles are one flat list)
     while (i + 1 < a.nm && blockIdx.x >= a.m[i].base + a.m[i].blocks) ++i;
     const DqMat& M = a.m[i];
@@ -2441,16 +1538,6 @@ __global__ void __launch_bounds__(kDqT) exl3_dequant_kernel(DqArgs a) {
 // the tile's rows are more than the 48 KiB a block may take statically: ask for them as dynamic shared memory (per device)
 template<int K2, int N, bool FP8 = false>
 void set_smem() {
-#if !defined(__HIPCC__)
-    int dev = 0;
-    (void) cudaGetDevice(&dev);
-    static std::atomic<uint64_t> done_mask{0};
-    if (dev >= 0 && dev < 64 && (done_mask.load(std::memory_order_acquire) & (1ull << dev))) return;
-    (void) cudaFuncSetAttribute((const void*) exl3_dequant_kernel<K2, N, FP8>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                (int) kDqSmem);
-    check("exl3 dequantizer shared memory");
-    if (dev >= 0 && dev < 64) done_mask.fetch_or(1ull << dev, std::memory_order_release);
-#endif
 }
 
 #define EXL3_RATES(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(12) X(14) X(16)
@@ -2464,7 +1551,7 @@ void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
 #define X(K2) case K2: launch_pdl(exl3_rows_kernel<K2, 0, NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
         EXL3_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
     }
 }
 
@@ -2474,7 +1561,7 @@ void launch_pair_rows_w(int n, dim3 grid, cudaStream_t s, const RowsArgs& a) {
 #define X(N) case N: launch_pdl(exl3_rows_kernel<0, N, NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
         STQ_PAIR_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3_expert_grouped: PAIR1 rate %d", n); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3_expert_grouped: PAIR1 rate %d", n); std::exit(1);
     }
 }
 
@@ -2548,11 +1635,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
     }
     a.nm = nm;
     if (base <= 0) return;
-#if defined(__HIPCC__)
-    const size_t dq_smem = (exl3_is_gfx12_device() || exl3_is_gfx1151_device()) ? kDqSmem32 : kDqSmem;
-#else
-    constexpr size_t dq_smem = kDqSmem;
-#endif
+    const size_t dq_smem = kDqSmem32;
     if (cpu::stq_pair_supported(type)) {   // PAIR1: the same launch, the pair codebook and the pair-major tile order
         switch (cpu::stq_pair_n(type)) {
 #define X(N)                                                                                        \
@@ -2562,7 +1645,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
         break;
             STQ_PAIR_RATES(X)
 #undef X
-            default: basalt::log::error("basalt", "exl3 dequantizer: PAIR1 type %d", type); std::exit(1);
+            default: wavefire::log::error("wavefire", "exl3 dequantizer: PAIR1 type %d", type); std::exit(1);
         }
         check("exl3 dequantizer");
         return;
@@ -2575,7 +1658,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
         break;
         EXL3_RATES(X)
 #undef X
-        default: basalt::log::error("basalt", "exl3 dequantizer: type %d", type); std::exit(1);
+        default: wavefire::log::error("wavefire", "exl3 dequantizer: type %d", type); std::exit(1);
     }
     check("exl3 dequantizer");
 }
@@ -2632,12 +1715,12 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
                          int64_t grid_groups, float swiglu_limit) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (!exl3_expert_supported(L.gu_type, L.d_type, L.n_embd, L.n_ff)) {
-        basalt::log::error("basalt", "exl3_expert_grouped: types %d / %d at %lld x %lld", L.gu_type, L.d_type,
+        wavefire::log::error("wavefire", "exl3_expert_grouped: types %d / %d at %lld x %lld", L.gu_type, L.d_type,
                            (long long) L.n_embd, (long long) L.n_ff);
         std::exit(1);
     }
     if (cap_entries > 65535 || cap_groups > 65535) {   // grid y
-        basalt::log::error("basalt", "exl3_expert_grouped: %lld entries, %lld groups", (long long) cap_entries,
+        wavefire::log::error("wavefire", "exl3_expert_grouped: %lld entries, %lld groups", (long long) cap_entries,
                            (long long) cap_groups);
         std::exit(1);
     }
@@ -2689,7 +1772,7 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
                             float swiglu_limit) {
     if (cap_entries <= 0 || n_gu_buckets <= 0 || n_d_buckets <= 0) return;
     if (n_embd <= 0 || n_ff <= 0 || n_embd % kHad != 0 || n_ff % kHad != 0 || cap_entries > 65535) {
-        basalt::log::error("basalt", "exl3_expert_grouped_v8: bad geometry %lld x %lld, entries %lld",
+        wavefire::log::error("wavefire", "exl3_expert_grouped_v8: bad geometry %lld x %lld, entries %lld",
                            (long long) n_embd, (long long) n_ff, (long long) cap_entries);
         std::exit(1);
     }
@@ -2751,7 +1834,7 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
 Exl3ExpertDesc exl3_expert_desc_pair1(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) {
     if (!cpu::stq_pair_supported(gu_type) || !cpu::stq_pair_supported(d_type) ||
         !exl3_expert_supported(gu_type, d_type, n_embd, n_ff)) {
-        basalt::log::error("basalt", "exl3_expert_desc_pair1: unsupported types %d / %d at %lld x %lld",
+        wavefire::log::error("wavefire", "exl3_expert_desc_pair1: unsupported types %d / %d at %lld x %lld",
                            gu_type, d_type, (long long) n_embd, (long long) n_ff);
         std::exit(1);
     }
@@ -2783,7 +1866,7 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (n_embd <= 0 || n_ff <= 0 || n_embd % kHad != 0 || n_ff % kHad != 0 || cap_entries > 65535 ||
         !expert_descs || !ent_expert_ids) {
-        basalt::log::error("basalt", "exl3_expert_grouped_v8_dev: bad geometry %lld x %lld, entries %lld",
+        wavefire::log::error("wavefire", "exl3_expert_grouped_v8_dev: bad geometry %lld x %lld, entries %lld",
                            (long long) n_embd, (long long) n_ff, (long long) cap_entries);
         std::exit(1);
     }
@@ -2815,40 +1898,16 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
                         (long long) cap_entries, 2, ne, nf, 0};
         const dim3 grid((unsigned) (2 * nf / 16), gg);
         const int nb = ne / kHad;
-#if defined(__HIPCC__)
-        const bool use_t1 = (cap_entries <= 16) && exl3_is_gfx11_device();
-        if (use_t1) {
-            if (nb % 4 == 0 && (int) cap_entries * (nf / kHad) <= kExl3MidCntCap) {
-                Exl3FusedEpilogue ep{ha, nullptr, swiglu_limit};
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<4, 1>, grid, dim3(32 * 4), 0, s, a, ep);
-                fused_mid = true;
-            } else if (nb % 4 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<4, 0>, grid, dim3(32 * 4), 0, s, a, Exl3FusedEpilogue{});
-            } else if (nb % 5 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<5, 0>, grid, dim3(32 * 5), 0, s, a, Exl3FusedEpilogue{});
-            } else {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<8, 0>, grid, dim3(32 * 8), 0, s, a, Exl3FusedEpilogue{});
-            }
-        } else
-#endif
-        {
-#if defined(__HIPCC__)
-            if (((exl3_is_gfx11_device() && !exl3_is_gfx1151_device()) || exl3_is_gfx12_device()) && nb % 4 == 0 && (int) cap_entries * (nf / kHad) <= kExl3MidCntCap) {
-                Exl3FusedEpilogue ep{ha, nullptr, swiglu_limit};
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 1>, grid, dim3(32 * 4), 0, s, a, ep);
-                fused_mid = true;
-            } else if (nb % 4 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 0>, grid, dim3(32 * 4), 0, s, a, Exl3FusedEpilogue{});
-            } else if (nb % 5 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<5, 0>, grid, dim3(32 * 5), 0, s, a, Exl3FusedEpilogue{});
-            } else {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<8, 0>, grid, dim3(32 * 8), 0, s, a, Exl3FusedEpilogue{});
-            }
-#else
-            if (nb % 4 == 0) launch_pdl(exl3_pair_rows_v8_dev_kernel<4>, grid, dim3(32 * 4), 0, s, a);
-            else if (nb % 5 == 0) launch_pdl(exl3_pair_rows_v8_dev_kernel<5>, grid, dim3(32 * 5), 0, s, a);
-            else launch_pdl(exl3_pair_rows_v8_dev_kernel<8>, grid, dim3(32 * 8), 0, s, a);
-#endif
+        if (nb % 4 == 0 && (int) cap_entries * (nf / kHad) <= kExl3MidCntCap) {
+            Exl3FusedEpilogue ep{ha, nullptr, swiglu_limit};
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 1>, grid, dim3(32 * 4), 0, s, a, ep);
+            fused_mid = true;
+        } else if (nb % 4 == 0) {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 0>, grid, dim3(32 * 4), 0, s, a, Exl3FusedEpilogue{});
+        } else if (nb % 5 == 0) {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<5, 0>, grid, dim3(32 * 5), 0, s, a, Exl3FusedEpilogue{});
+        } else {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<8, 0>, grid, dim3(32 * 8), 0, s, a, Exl3FusedEpilogue{});
         }
     }
     if (!fused_mid) {
@@ -2862,40 +1921,16 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
                         (long long) cap_entries, 1, nf, ne, 1};
         const dim3 grid((unsigned) (ne / 16), gg);
         const int nb = nf / kHad;
-#if defined(__HIPCC__)
-        const bool use_t1 = (cap_entries <= 16) && exl3_is_gfx11_device();
-        if (use_t1) {
-            if (nb % 4 == 0 && (int) cap_entries * (ne / kHad) <= kExl3OutCntCap) {
-                Exl3FusedEpilogue ep{{}, out, 0.f};
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<4, 2>, grid, dim3(32 * 4), 0, s, d, ep);
-                fused_out = true;
-            } else if (nb % 4 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<4, 0>, grid, dim3(32 * 4), 0, s, d, Exl3FusedEpilogue{});
-            } else if (nb % 5 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<5, 0>, grid, dim3(32 * 5), 0, s, d, Exl3FusedEpilogue{});
-            } else {
-                launch_pdl(exl3_pair_rows_v8_dev_t1_kernel<8, 0>, grid, dim3(32 * 8), 0, s, d, Exl3FusedEpilogue{});
-            }
-        } else
-#endif
-        {
-#if defined(__HIPCC__)
-            if (((exl3_is_gfx11_device() && !exl3_is_gfx1151_device()) || exl3_is_gfx12_device()) && nb % 4 == 0 && (int) cap_entries * (ne / kHad) <= kExl3OutCntCap) {
-                Exl3FusedEpilogue ep{{}, out, 0.f};
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 2>, grid, dim3(32 * 4), 0, s, d, ep);
-                fused_out = true;
-            } else if (nb % 4 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 0>, grid, dim3(32 * 4), 0, s, d, Exl3FusedEpilogue{});
-            } else if (nb % 5 == 0) {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<5, 0>, grid, dim3(32 * 5), 0, s, d, Exl3FusedEpilogue{});
-            } else {
-                launch_pdl(exl3_pair_rows_v8_dev_kernel<8, 0>, grid, dim3(32 * 8), 0, s, d, Exl3FusedEpilogue{});
-            }
-#else
-            if (nb % 4 == 0) launch_pdl(exl3_pair_rows_v8_dev_kernel<4>, grid, dim3(32 * 4), 0, s, d);
-            else if (nb % 5 == 0) launch_pdl(exl3_pair_rows_v8_dev_kernel<5>, grid, dim3(32 * 5), 0, s, d);
-            else launch_pdl(exl3_pair_rows_v8_dev_kernel<8>, grid, dim3(32 * 8), 0, s, d);
-#endif
+        if (nb % 4 == 0 && (int) cap_entries * (ne / kHad) <= kExl3OutCntCap) {
+            Exl3FusedEpilogue ep{{}, out, 0.f};
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 2>, grid, dim3(32 * 4), 0, s, d, ep);
+            fused_out = true;
+        } else if (nb % 4 == 0) {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<4, 0>, grid, dim3(32 * 4), 0, s, d, Exl3FusedEpilogue{});
+        } else if (nb % 5 == 0) {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<5, 0>, grid, dim3(32 * 5), 0, s, d, Exl3FusedEpilogue{});
+        } else {
+            launch_pdl(exl3_pair_rows_v8_dev_kernel<8, 0>, grid, dim3(32 * 8), 0, s, d, Exl3FusedEpilogue{});
         }
     }
     if (!fused_out) {
@@ -2994,4 +2029,4 @@ void exl3_dequant_down_fp8_multi(const NativeExpertLayout& L, const void* const*
     dequant_matrices<true>(L.d_type, a, n, (cudaStream_t) stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

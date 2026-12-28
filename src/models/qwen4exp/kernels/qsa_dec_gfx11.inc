@@ -210,11 +210,11 @@ __global__ void __launch_bounds__(HD) qsa_g11_merge_kernel(const float* __restri
         const float gv = out * (1.0f / (1.0f + expf(-raw)));
         attn_gated[gh * HD + d] = gv;
         if (xq != nullptr)
-            basalt::kernels::q8_1_store_fm(gv, static_cast<basalt::kernels::Q81Fm*>(xq), (gh * HD + (size_t) d) / 32, d & 31);
+            wavefire::kernels::q8_1_store_fm(gv, static_cast<wavefire::kernels::Q81Fm*>(xq), (gh * HD + (size_t) d) / 32, d & 31);
     }
 }
 
-// BASALT_QSA_DEC_G11: bit 0 the chunks, bit 1 the merge (3)
+// WAVEFIRE_QSA_DEC_G11: bit 0 the chunks, bit 1 the merge (3)
 inline int qsa_g11_on() {
     static const int is_g11 = [] {
         int dev = 0;
@@ -223,6 +223,6 @@ inline int qsa_g11_on() {
         return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
     }();
     if (!is_g11) return 0;
-    const char* e = std::getenv("BASALT_QSA_DEC_G11");
+    const char* e = std::getenv("WAVEFIRE_QSA_DEC_G11");
     return e != nullptr ? std::atoi(e) : 3;
 }

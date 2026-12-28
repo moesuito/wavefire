@@ -84,7 +84,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/rocm \
-            -DBASALT_BACKEND=HIP "-DBASALT_MODELS=museglimmer;qwen4exp" "-DBASALT_HIP_ARCHES=gfx1200;gfx1201" \
+            -DWAVEFIRE_BACKEND=HIP "-DWAVEFIRE_MODELS=museglimmer;qwen4exp" "-DWAVEFIRE_HIP_ARCHES=gfx1200;gfx1201" \
             -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
             -DBUILD_TESTING=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache

@@ -6,8 +6,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MODELS = ("qwen4exp", "deepseek41", "qwen35", "hy4flash", "inkling2", "ernie55", "glm5next")
-NAMES = re.compile(r"qwen4exp|deepseek41|hy4flash|inkling2|ernie55|glm5next|Inkling|Hy4-flash|Flash-Next|DeepSeek|Qwen3\.8|ERNIE-5\.5|\b(248044|248045|248046|248056|248058|248059|248320)\b")
+MODELS = ("qwen4exp", "museglimmer")
+NAMES = re.compile(r"qwen4exp|museglimmer|Muse Glimmer|Flash-Next|Qwen3\.8|\b(248044|248045|248046|248056|248058|248059|248320)\b")
 status = 0
 
 
@@ -60,7 +60,7 @@ for name, sources in targets.items():
 
 for name, words in statements(text, "target_link_libraries"):
     who = owner(name)
-    if name not in targets or is_test(name, targets[name]) or name == "models" or name.startswith("basalt"):
+    if name not in targets or is_test(name, targets[name]) or name == "models" or name.startswith("wavefire"):
         continue
     bad = [w for w in words if owner(w) and owner(w) != who]
     fail("target " + name + " links another model's library", bad)
@@ -68,7 +68,7 @@ for name, words in statements(text, "target_link_libraries"):
 tracked = subprocess.check_output(["git", "ls-files", "src", "include"], cwd=ROOT, text=True).split()
 hits = []
 for f in tracked:
-    if f.startswith(("src/models/", "include/basalt/models/")) or not f.endswith((".cpp", ".hpp", ".cu", ".cuh", ".h", ".inc")):
+    if f.startswith(("src/models/", "include/wavefire/models/")) or not f.endswith((".cpp", ".hpp", ".cu", ".cuh", ".h", ".inc")):
         continue
     for n, line in enumerate((ROOT / f).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         if NAMES.search(line):
@@ -78,22 +78,20 @@ fail("shared code names a model or its token ids", hits)
 # A model's widths in shared code: what a name check cannot see. Each allowed file says why.
 WIDTHS = re.compile(r"\b(2560|10240|1382400|1,382,400)\b|\bFF = 640\b|\b48 ?[x*] ?512\b")
 WIDTH_OK = {
-    "include/basalt/program/options.hpp": "2560 MiB, a RAM floor",
+    "include/wavefire/program/options.hpp": "2560 MiB, a RAM floor",
     "src/program/cli/help.cpp": "2560 MiB, a RAM floor",
     "src/kernels/cuda/gu2.cuh": "a shared kernel's instance for this width; other widths take the other path",
-    "include/basalt/kernels/q80p.cuh": "the Q8_0 head screen's instance for this row width; other widths are refused",
+    "include/wavefire/kernels/q80p.cuh": "the Q8_0 head screen's instance for this row width; other widths are refused",
     "src/kernels/cuda/gdn_window.cu": "the block widths the GDN window kernel is instantiated for; others are refused",
     "src/prefill/moe_fp4.cu": "the row widths the FP4 quantizer is instantiated for; others are refused",
     "src/prefill/moe_mmq.cu": "the Q2_0 blob layout of that format's instance",
-    "include/basalt/prefill/moe_mmq.hpp": "the Q2_0 blob layout of that format's instance",
-    "include/basalt/kernels/cpu/expert.hpp": "the capacity of the Q8_1 activation block, not a model width",
+    "include/wavefire/prefill/moe_mmq.hpp": "the Q2_0 blob layout of that format's instance",
+    "include/wavefire/kernels/cpu/expert.hpp": "the capacity of the Q8_1 activation block, not a model width",
     "src/kernels/cpu/kq_avx2.cpp": "a loop bound in a comment",
-    "include/basalt/diffusion/zimage.hpp": "diffusion model ffn_dim (10240) and cap_feat_dim (2560), not a language model width",
-    "include/basalt/model/flag_defaults.hpp": "2560 MiB, a RAM floor",
 }
 hits = []
 for f in tracked:
-    if f.startswith(("src/models/", "include/basalt/models/", "include/basalt/ggml/", "src/kernels/cpu/ggml/")) or f in WIDTH_OK:
+    if f.startswith(("src/models/", "include/wavefire/models/", "include/wavefire/ggml/", "src/kernels/cpu/ggml/")) or f in WIDTH_OK:
         continue
     if not f.endswith((".cpp", ".hpp", ".cu", ".cuh", ".h", ".inc")):
         continue
@@ -108,7 +106,7 @@ for f in py:
     if not f.endswith(".py") or f.startswith(("serve/models/", "serve/tests/")):
         continue
     for n, line in enumerate((ROOT / f).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if re.search(r"qwen4exp|deepseek41|glm5next|\b24804[456]\b", line):
+        if re.search(r"qwen4exp|museglimmer|\b24804[456]\b", line):
             hits.append(f"{f}:{n}: {line.strip()[:100]}")
 fail("the server names a model outside serve/models", hits)
 sys.exit(status)

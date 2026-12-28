@@ -1,9 +1,9 @@
 // A promoted expert keeps its slot reusable when the requested replacement cannot take it.
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/ggml/ggml.h"
-#include "basalt/kernels/cpu/expert_layout.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace {
-using namespace basalt::core;
+using namespace wavefire::core;
 constexpr int dim = 256, layers = 2, experts = 5;
 
 void check(bool ok, const std::string& error) {
@@ -24,7 +24,7 @@ void check(bool ok, const std::string& error) {
 
 struct FixtureFile {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("basalt-peer-reassign-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        ("wavefire-peer-reassign-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     ~FixtureFile() { std::error_code e; std::filesystem::remove(path, e); }
 };
 
@@ -124,7 +124,7 @@ int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n < 2) return 77;
     try {
-        using namespace basalt::kernels::cpu;
+        using namespace wavefire::kernels::cpu;
         NativeFmt fmt;
         std::string err;
         check(native_fmt(GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, dim, dim, fmt, err), err);

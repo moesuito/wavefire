@@ -13,28 +13,25 @@
 // partials are reduced through shuffle; the CPU walks every chunk in order with its own accumulator shape.
 // The two agree to float rounding and not to the bit, which is the same contract `s_gemv_parity` carries for
 // the same reason.  `moe_hit_parity` is the check.
-#include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include "basalt/kernels/dp4a.hpp"
-#include "basalt/kernels/packed_byte.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "wavefire/kernels/dp4a.hpp"
+#include "wavefire/kernels/packed_byte.hpp"
 
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include "basalt/gpu/runtime.hpp"
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda_fp16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 // the code once for each (hidden, expert) width: Flash-Next's copy is the code it always had; Qwen4-MoE's and Qwen4-35B-A3B's
 // widths (2048, 512) share the other
 #define S2_NS s2_flash
@@ -64,10 +61,6 @@ void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, con
                         int64_t blob_bytes, const uint8_t* x_q8_0, void* scratch, float* out, void* stream, const float* x_scales) {
     S2_CALL(moe_hit_grouped_s2, blob_base, slot_index, dst_index, n_hits, blob_bytes, x_q8_0, scratch, out, stream, x_scales);
 }
-void moe_hit_select(const int32_t* ids, const int32_t* res_row, int k, int n_expert, int32_t* slot, int32_t* dst,
-                    int32_t* count, void* stream) {
-    S2_CALL(moe_hit_select, ids, res_row, k, n_expert, slot, dst, count, stream);
-}
 void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                             const int32_t* d_count, int64_t cap, int64_t blob_bytes, const uint8_t* x_q8_0,
                             void* scratch, float* out, void* stream, const float* x_scales) {
@@ -94,4 +87,4 @@ void moe_grouped_select_old(int old) {
 int moe_grouped_last_path() { return S2_CALL(moe_grouped_last_path); }
 #undef S2_CALL
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

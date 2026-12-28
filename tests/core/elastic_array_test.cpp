@@ -1,12 +1,12 @@
 // core::ElasticArray: growing by steps keeps every byte already backed at its address, zeroes the new bytes, and `growth`
 // names exactly what a grow maps; a trim followed by a grow zeroes again. core::PooledKv: a back that fails part of the
 // way maps nothing. Needs a CUDA device; skips (77) without one.
-#include "basalt/core/device.hpp"
-#include "basalt/core/elastic_array.hpp"
-#include "basalt/core/pooled_kv.hpp"
-#include "basalt/core/vmm.hpp"
+#include "wavefire/core/device.hpp"
+#include "wavefire/core/elastic_array.hpp"
+#include "wavefire/core/pooled_kv.hpp"
+#include "wavefire/core/vmm.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -23,7 +23,7 @@ void check(bool ok, const char* what) {
 }
 
 // the bytes [from, to) of the array, read back
-std::vector<uint8_t> read(const basalt::core::ElasticArray& a, uint64_t from, uint64_t to) {
+std::vector<uint8_t> read(const wavefire::core::ElasticArray& a, uint64_t from, uint64_t to) {
     std::vector<uint8_t> h(to - from);
     if (cudaMemcpy(h.data(), a.data() + from, h.size(), cudaMemcpyDeviceToHost) != cudaSuccess) h.clear();
     return h;
@@ -34,13 +34,13 @@ uint8_t pattern(uint64_t i) { return (uint8_t) (i * 131u + 7u); }
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || !basalt::core::vmm::supported()) {
+    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || !wavefire::core::vmm::supported()) {
         cudaGetLastError();
         std::puts("no CUDA device with virtual memory management: skipped");
         return 77;
     }
-    using basalt::core::ElasticArray;
-    const uint64_t gran = basalt::core::vmm::granularity();
+    using wavefire::core::ElasticArray;
+    const uint64_t gran = wavefire::core::vmm::granularity();
     const uint64_t step = gran * 4;
     ElasticArray a;
     std::string err;
@@ -82,13 +82,13 @@ int main() {
     check(zero, "bytes backed again after a trim are zero");
     check(!a.ensure(a.capacity() + 1, 0, err), "an ensure past the range is refused");
     {   // two caches, room for the first one's growth only: neither keeps memory and the pool has it all back
-        basalt::core::PooledKv kv;
-        basalt::core::SharedKvPool shared;
+        wavefire::core::PooledKv kv;
+        wavefire::core::SharedKvPool shared;
         shared.pool.set_budget(step * 64);
         check(kv.add(gran, 16, err) && kv.add(gran * 2, 16, err), "two caches of a pool");
         uint64_t free_b = 0, total_b = 0;
         std::string why;
-        check(basalt::core::device_memory(-1, free_b, total_b, why) && free_b > step * 8, "the free device memory");
+        check(wavefire::core::device_memory(-1, free_b, total_b, why) && free_b > step * 8, "the free device memory");
         bool refused = false;
         check(!kv.back(16, shared, nullptr, refused, err, free_b - step * 6) && !refused, "the second cache's map fails");
         check(kv.backing() == 0 && kv.backed() == 0 && shared.pool.taken() == 0, "a failed back keeps nothing");

@@ -1,10 +1,10 @@
 // tests/models/qwen4exp/kernels/shared_expert_i8_parity.cpp - the decode window's shared expert (shared_expert_multi) with int8
 // rows at Qwen4-35B-A3B's shape, windows of 1 to 16 tokens: gate, up and the gated output against a double reference that
 // quantizes the middle itself, and every token against the same token of the 16-token window.  --bench times the widths.
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-using namespace basalt::kernels;
+using namespace wavefire::kernels;
 
 namespace {
 

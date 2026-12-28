@@ -2,13 +2,13 @@
 // rows, their commit to the session's rings, and a block's drafts.
 #include "models/museglimmer/drafter.hpp"
 
-#include "basalt/core/on_device.hpp"
-#include "basalt/spec/dflash2_block.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/spec/dflash2_block.hpp"
 #include "models/museglimmer/session_internal.hpp"
 
 #include <cmath>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
 // A tap's rows (bf16 in `act`) through its block of the feature projection, added into `dacc` (tap 0 writes it).
@@ -148,4 +148,4 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
     return {};
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

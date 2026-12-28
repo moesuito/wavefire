@@ -6,19 +6,19 @@
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/prompt.hpp"
 
-#include "basalt/models/vram_reserve.hpp"
-#include "basalt/program/flag_rules.hpp"
-#include "basalt/core/alloc_granule.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/vmm.hpp"
-#include "basalt/core/device_copy.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/core/mapped_table.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/core/start_refusal.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/log.hpp"
-#include "basalt/platform/file.hpp"
+#include "wavefire/models/vram_reserve.hpp"
+#include "wavefire/program/flag_rules.hpp"
+#include "wavefire/core/alloc_granule.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/vmm.hpp"
+#include "wavefire/core/device_copy.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/core/mapped_table.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/core/start_refusal.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/platform/file.hpp"
 
 #include <cuda_runtime.h>
 
@@ -27,7 +27,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
 constexpr uint64_t kGiB = 1ull << 30;
@@ -109,7 +109,7 @@ core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, 
 }
 
 void window_workspace(const Geometry& g, size_t& partial, size_t& tickets) {
-    namespace wg = basalt::kernels::wgemm;
+    namespace wg = wavefire::kernels::wgemm;
     partial = tickets = 0;
     const int64_t E = g.n_embd, qd = (int64_t) g.n_head * g.hd, kd = (int64_t) g.n_kv * g.hd;
     wg::Call c[4];
@@ -223,7 +223,7 @@ float* MuseGlimmerModel::small_f32(const std::string& name, core::LoadPlan& read
 }
 
 bool MuseGlimmerModel::mat(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mat& m, std::string& err) {
-    namespace nvfp4p = basalt::kernels::nvfp4p;
+    namespace nvfp4p = wavefire::kernels::nvfp4p;
     const TensorRef* t = pack_.find(name + ".weight");
     if (!t || t->type != kTypeNvfp4Planes || t->bytes != (uint64_t) nvfp4p::bytes(rows, K) || t->shape.size() != 2 ||
         (int64_t) t->shape[0] != K || (int64_t) t->shape[1] != rows || !nvfp4p::fits(rows, K)) {
@@ -252,7 +252,7 @@ bool MuseGlimmerModel::mat(const std::string& name, int64_t rows, int64_t K, cor
 
 bool MuseGlimmerModel::mapped_mat(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mat& m,
                                   std::string& err) {
-    namespace nvfp4p = basalt::kernels::nvfp4p;
+    namespace nvfp4p = wavefire::kernels::nvfp4p;
     const TensorRef* t = pack_.find(name + ".weight");
     if (!t || t->type != kTypeNvfp4Planes || t->bytes != (uint64_t) nvfp4p::bytes(rows, K) || t->shape.size() != 2 ||
         (int64_t) t->shape[0] != K || (int64_t) t->shape[1] != rows || !nvfp4p::fits(rows, K)) {
@@ -264,7 +264,7 @@ bool MuseGlimmerModel::mapped_mat(const std::string& name, int64_t rows, int64_t
     it.off = t->offset;
     it.bytes = t->bytes;
     core::MappedTable tbl;
-    if (!core::alloc_mapped_or_vram(t->bytes, it, "basalt museglimmer", "the token embedding",
+    if (!core::alloc_mapped_or_vram(t->bytes, it, "wavefire museglimmer", "the token embedding",
                                     [&](uint64_t b) { return device_buf(b); }, tbl, err))
         return false;
     reads.add(it);
@@ -275,7 +275,7 @@ bool MuseGlimmerModel::mapped_mat(const std::string& name, int64_t rows, int64_t
     if (tbl.in_vram()) {
         weight_bytes_ += t->bytes;
     } else {
-        basalt::log::info("basalt museglimmer", "token embedding: %.0f MiB in mapped host RAM (freed from VRAM)",
+        wavefire::log::info("wavefire museglimmer", "token embedding: %.0f MiB in mapped host RAM (freed from VRAM)",
                           (double) t->bytes / (double) kMiB);
     }
     m.scale = small_f32(name + ".scale", reads, file, err);
@@ -438,7 +438,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         };
         if (!vis_.stage(vg, fd_, find, err)) return fail("vision: " + err);
         vision_extra = vision_room(pack_, true, has_drafter());
-        basalt::log::info("basalt museglimmer", "image encoder: %.2f GiB staged in page-locked RAM, a request's pictures take %.2f GiB "
+        wavefire::log::info("wavefire museglimmer", "image encoder: %.2f GiB staged in page-locked RAM, a request's pictures take %.2f GiB "
                           "of the card while they are read, %.2f GiB of it lent by the prompt path's buffers",
                           (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB,
                           (double) PromptPath::bytes(g, has_drafter(), pack_.has_stq) / (double) kGiB);
@@ -451,10 +451,10 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     for (int c = 0; c < cut_.cards(); ++c) pools_.push_back(std::make_unique<core::SharedKvPool>());
     if (cut_.split()) return split_fit(want, vision_extra);
     size_t free_b = 0, total_b = 0;
-    basalt::core::gpu_mem_info(&free_b, &total_b);
+    wavefire::core::gpu_mem_info(&free_b, &total_b);
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMuseglimmerReserve.mib, 0);
-    program::log_vram_reserve("basalt museglimmer", reserve);
+    program::log_vram_reserve("wavefire museglimmer", reserve);
     const uint64_t spare = (uint64_t) reserve.mib * kMiB;
     const uint64_t n_sess = (uint64_t) std::max(req.sessions, 1);
     card_spare_ = spare;
@@ -466,7 +466,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         const uint64_t all = shared_bytes(w, want, kv_, (int) n_sess, has_drafter(), pack_.has_stq) + spare + vision_extra +
                              n_sess * (kSessionOwn + kSessionGraphs + conv_bytes(w, want, kv_, has_drafter()));
         if (all <= free_b) pack_.geo.chunk = kWideChunk;
-        basalt::log::info("basalt museglimmer", "prompt chunks of %d tokens (%d need %llu MiB with the reserve, %llu MiB free)", g.chunk, kWideChunk,
+        wavefire::log::info("wavefire museglimmer", "prompt chunks of %d tokens (%d need %llu MiB with the reserve, %llu MiB free)", g.chunk, kWideChunk,
                           (unsigned long long) (all >> 20), (unsigned long long) (free_b >> 20));
     }
     const uint64_t one_conv =
@@ -485,7 +485,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         return {model::Status::Error, e};
     floor_extras_ = {laid[0].extra};
     ctx_ = want;
-    basalt::log::info("basalt museglimmer", "weights: %.2f GiB of %s on the card (projections, embedding and head); context %lld x %llu sessions, %s KV",
+    wavefire::log::info("wavefire museglimmer", "weights: %.2f GiB of %s on the card (projections, embedding and head); context %lld x %llu sessions, %s KV",
                       (double) weight_bytes_ / (double) kGiB, pack_.has_stq ? "STQ_PAIR1 + NVFP4" : "NVFP4 as the release stores them",
                       (long long) ctx_, (unsigned long long) n_sess, kv_name(kv_));
     return {};
@@ -512,7 +512,7 @@ model::Result MuseGlimmerModel::attach(const model::LoadRequest& req, std::vecto
             short_of |= pool_room(c) < one_conv(c) + (c == 0 ? kSessionOwn : 0) + floor_extras_[(size_t) c];
         }
         if (short_of) {
-            basalt::log::info("basalt museglimmer", "%d slots of %d: the next would leave the KV pool short of one conversation of the "
+            wavefire::log::info("wavefire museglimmer", "%d slots of %d: the next would leave the KV pool short of one conversation of the "
                               "whole context", i, req.sessions);
             break;
         }
@@ -533,7 +533,7 @@ model::Result MuseGlimmerModel::attach(const model::LoadRequest& req, std::vecto
     int64_t positions = INT64_MAX;   // the card that fills first
     for (int c = 0; c < cards; ++c)
         if (const uint64_t pb = position_bytes(c)) positions = std::min(positions, (int64_t) (kv_pool(c).pool.budget() / pb));
-    basalt::log::info("basalt museglimmer", "KV pool: %.2f GiB%s for the running slots' logits (%.0f MiB each at least), rings and cells, "
+    wavefire::log::info("wavefire museglimmer", "KV pool: %.2f GiB%s for the running slots' logits (%.0f MiB each at least), rings and cells, "
                       "%lld positions in all (%.1f KiB each)", (double) all / (double) kGiB, cards > 1 ? " over the cards" : "",
                       (double) least_ / (double) kMiB, (long long) (positions == INT64_MAX ? 0 : positions), (double) position_bytes() / 1024.0);
     return {};
@@ -550,7 +550,7 @@ uint64_t MuseGlimmerModel::position_bytes(int card) const {
 uint64_t MuseGlimmerModel::pool_room(int card) const {
     size_t free_b = 0, total_b = 0;
     const core::OnDevice on(device_of(card));
-    basalt::core::gpu_mem_info(&free_b, &total_b);
+    wavefire::core::gpu_mem_info(&free_b, &total_b);
     const uint64_t spare = pool_spares_[(size_t) card];
     return free_b > spare ? free_b - spare : 0;
 }
@@ -661,4 +661,4 @@ uint64_t drafter_card_bytes(const Pack& pack) {
     return n;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

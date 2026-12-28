@@ -2,7 +2,7 @@
 Optimizer's layout, as in nvidia/Qwen3.8-Flash-Next-NVFP4, or its FP4-Local layout, as in
 nvidia/Qwen3.8-Flash-Next-FP4-Local), for tools/convert/convert.py.
 
-  experts / experts.layout  each routed expert's NVFP4 gate | up | down rows moved into Basalt's blocks (codes and
+  experts / experts.layout  each routed expert's NVFP4 gate | up | down rows moved into Wavefire's blocks (codes and
                             UE4M3 scales unchanged; scales stored as a CSF stream pair are decoded first) with the
                             FP32 tail {s_gate, s_up, s_down, 0} from `weight_scale_2`; a BF16 checkpoint's experts
                             (per-expert matrices or transformers' fused tensors) are quantized to NVFP4 first
@@ -26,6 +26,7 @@ import json
 import pathlib
 import re
 import struct
+import sys
 import zipfile
 
 import numpy as np
@@ -33,6 +34,9 @@ import numpy as np
 import model_sections as S
 import qwen4moe_spec as Q
 import tiktoken_tokenizer as TT
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from gguf_writer import GGUFWriter  # noqa: E402
 
 NVFP4 = S.NVFP4
 UNUSED, NORMAL, CONTROL, USER_DEFINED = 5, 1, 3, 4
@@ -114,8 +118,8 @@ class Checkpoint:
 
 # ------------------------------------------------------------------ routed experts
 def nvfp4_rows(codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
-    """Model Optimizer's NVFP4 rows -> Basalt's blocks. `codes` [rows, cols/2]: value 2i in the low nibble of byte i,
-    2i+1 in the high one; `scales` [rows, cols/16] UE4M3. A Basalt block of 64 values is 4 scale bytes then 32 code
+    """Model Optimizer's NVFP4 rows -> Wavefire's blocks. `codes` [rows, cols/2]: value 2i in the low nibble of byte i,
+    2i+1 in the high one; `scales` [rows, cols/16] UE4M3. A Wavefire block of 64 values is 4 scale bytes then 32 code
     bytes where sub-block s keeps value j in the low nibble of byte 8 s + j and value j + 8 in its high nibble."""
     rows, cols = codes.shape[0], codes.shape[1] * 2
     nb = cols // 64
@@ -131,25 +135,117 @@ def nvfp4_rows(codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
     return out.reshape(-1)
 
 
+UE4M3 = E4M3[:127].astype(np.float32)     # the finite non-negative codes, ascending
+
+
+def e4m3_round(x: np.ndarray) -> np.ndarray:
+    """float64 values -> E4M3 codes, to nearest with ties to the even code, saturating at 448 (no -0)."""
+    c = ue4m3_round(np.abs(x))
+    return c | np.where((x < 0) & (c > 0), 0x80, 0).astype(np.uint8)
+
+
+def fp4q_global(amax: float) -> np.float32:
+    """The tensor scale of a matrix rounded to NVFP4: its largest |value| maps to E2M1 6 at the largest UE4M3 scale."""
+    return np.float32(amax) / np.float32(6.0 * 448.0) if amax > 0 else np.float32(1)
+
+
+def ue4m3_round(x: np.ndarray) -> np.ndarray:
+    """Non-negative float32 values -> UE4M3 codes, to nearest with ties to the even code, saturating at 448."""
+    x = np.minimum(x, np.float32(448))
+    i = np.clip(np.searchsorted(UE4M3, x), 1, 126)
+    lo, hi = UE4M3[i - 1], UE4M3[i]
+    up = (x - lo > hi - x) | ((x - lo == hi - x) & (i % 2 == 0))
+    return np.where(up, i, i - 1).astype(np.uint8)
+
+
+def e2m1_round(x: np.ndarray) -> np.ndarray:
+    """float32 values -> E2M1 codes, to nearest with ties to the even code, saturating (as nvfp4_planes.cu rounds)."""
+    a = np.abs(x)
+    c = ((a > 0.25).astype(np.uint8) + (a >= 0.75) + (a > 1.25) + (a >= 1.75) + (a > 2.5) + (a >= 3.5) + (a > 5.0)).astype(np.uint8)
+    return c | np.where((x < 0) & (c > 0), 8, 0).astype(np.uint8)
+
+
+FP4Q_STEPS = range(-8, 17)    # UE4M3 codes tried around amax / 6 per group: half to four times that scale
+
+
+def fp4q_rows(x: np.ndarray, gs: np.float32, col_weight: np.ndarray | None = None):
+    """Rows [rows, K] (float32) -> (E2M1 codes [rows, K / 2], UE4M3 scales [rows, K / 16]): each 16-value group takes the
+    scale of least squared error among the UE4M3 codes near amax / (6 gs) (the first such when tied, amax / 6 first).
+    `col_weight` [K] (float32), when given, weighs each column's squared error (the mean square of its input)."""
+    rows, K = x.shape
+    g = x.reshape(rows, K // 16, 16)
+    cw = None if col_weight is None else np.asarray(col_weight, np.float32).reshape(1, K // 16, 16)
+    c0 = ue4m3_round(np.abs(g).max(-1) / (np.float32(6) * gs)).astype(np.int32)
+    best_err = best_code = None
+    for d in sorted(FP4Q_STEPS, key=abs):
+        c = np.clip(c0 + d, 0, 126)
+        sd = UE4M3[c] * gs
+        inv = np.where(sd > 0, np.float32(1) / np.where(sd > 0, sd, 1), 0).astype(np.float32)
+        q = e2m1_round(g * inv[..., None])
+        e2 = (E2M1[q].astype(np.float32) * sd[..., None] - g) ** 2
+        err = (e2 if cw is None else e2 * cw).sum(-1)
+        if best_err is None:
+            best_err, best_code = err, c
+        else:
+            better = err < best_err
+            best_err, best_code = np.where(better, err, best_err), np.where(better, c, best_code)
+    sd = UE4M3[best_code] * gs
+    inv = np.where(sd > 0, np.float32(1) / np.where(sd > 0, sd, 1), 0).astype(np.float32)
+    q = e2m1_round(g * inv[..., None]).reshape(rows, K)
+    return (q[:, 0::2] | (q[:, 1::2] << 4)).astype(np.uint8), best_code.astype(np.uint8)
+
+
+def fp4q_gptq(x: np.ndarray, gs: np.float32, hessian: np.ndarray, damp: float = 0.01, block: int = 128):
+    """fp4q_rows with error feedback (GPTQ): columns are rounded in order and each one's error, through the inverse
+    Cholesky factor of `hessian` [K, K] (the second moment of the inputs, damped by `damp` x its mean diagonal), moves
+    the columns not yet rounded. A 16-value group's scale is fp4q_rows' (its error weighed by the diagonal) on the
+    group's values as they stand when the group is reached."""
+    rows, K = x.shape
+    w = np.array(x, np.float32)
+    h = np.array(hessian, np.float64)
+    dead = np.diag(h) <= 0
+    h[dead, dead] = 1
+    h += damp * np.mean(np.diag(h)) * np.eye(K)
+    hinv = np.linalg.cholesky(np.linalg.inv(h)).T.astype(np.float32)        # upper triangular
+    dg = np.diag(h).astype(np.float32)
+    codes, scales = np.empty((rows, K), np.uint8), np.empty((rows, K // 16), np.uint8)
+    for i1 in range(0, K, block):
+        i2 = min(i1 + block, K)
+        w1, e1, hi = w[:, i1:i2].copy(), np.zeros((rows, i2 - i1), np.float32), hinv[i1:i2, i1:i2]
+        for i in range(i2 - i1):
+            c = i1 + i
+            if c % 16 == 0:
+                sc = fp4q_rows(w1[:, i:i + 16], gs, dg[c:c + 16])[1][:, 0]
+                scales[:, c // 16] = sc
+                sd = UE4M3[sc] * gs
+                inv = np.where(sd > 0, np.float32(1) / np.where(sd > 0, sd, 1), 0).astype(np.float32)
+            q = e2m1_round(w1[:, i] * inv)
+            codes[:, c] = q
+            err = (w1[:, i] - E2M1[q].astype(np.float32) * sd) / hi[i, i]
+            w1[:, i:] -= np.outer(err, hi[i, i:])
+            e1[:, i] = err
+        w[:, i2:] -= e1 @ hinv[i1:i2, i2:]
+    return (codes[:, 0::2] | (codes[:, 1::2] << 4)).astype(np.uint8), scales
+
+
 def nvfp4_quantize(w: np.ndarray, col_weight: np.ndarray | None = None,
                    hessian: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.float32]:
     """A float matrix [rows, cols] (cols a multiple of 16) -> Model Optimizer's NVFP4 tensors: (codes U8 [rows, cols/2],
     UE4M3 scales U8 [rows, cols/16], the FP32 matrix scale).  The matrix scale is amax / (6 * 448); each block of 16
     values takes the UE4M3 scale of least squared error among half to four times amax(block) / 6, each column's error
-    weighed by `col_weight` [cols] when given, and a value the nearest E2M1 magnitude (checkpoint_qwen35.fp4q_rows).
+    weighed by `col_weight` [cols] when given, and a value the nearest E2M1 magnitude (fp4q_rows).
     With `hessian` [cols, cols] (the inputs' second moment) the values are rounded column by column with error feedback
-    instead (checkpoint_qwen35.fp4q_gptq), the scales weighed by its diagonal."""
-    import checkpoint_qwen35 as Q35      # it imports this module
+    instead (fp4q_gptq), the scales weighed by its diagonal."""
     w = np.asarray(w, dtype=np.float32)
     if w.shape[1] % 16:
         raise S.ConvertError(f"an NVFP4 matrix has a multiple of 16 columns, not {w.shape[1]}")
-    s2 = Q35.fp4q_global(float(np.abs(w).max()))
-    codes, sc = Q35.fp4q_rows(w, s2, col_weight) if hessian is None else Q35.fp4q_gptq(w, s2, hessian)
+    s2 = fp4q_global(float(np.abs(w).max()))
+    codes, sc = fp4q_rows(w, s2, col_weight) if hessian is None else fp4q_gptq(w, s2, hessian)
     return codes, sc, s2
 
 
 def mxfp8_rows(codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
-    """MXFP8 rows -> Basalt's blocks (type 46). `codes` [rows, cols] E4M3; `scales` [rows, cols/32] UE8M0. A block of
+    """MXFP8 rows -> Wavefire's blocks (type 46). `codes` [rows, cols] E4M3; `scales` [rows, cols/32] UE8M0. A block of
     128 values is the 4 scale bytes of its 32-value sub-blocks, then the 128 code bytes."""
     rows, cols = codes.shape
     return np.concatenate([scales.reshape(rows, cols // 128, 4), codes.reshape(rows, cols // 128, 128)], axis=2).reshape(-1)
@@ -159,7 +255,6 @@ def mxfp8_matrix(x: np.ndarray) -> bytes:
     """[rows][K] values (K a multiple of 128) as MXFP8 (type 46): per 32 values the UE8M0 scale, the smallest power of
     two that brings the largest magnitude within E4M3's 448, then the codes to nearest (ties to even). E4M3's error is
     relative, so another power of two rounds a block no better short of its subnormal codes."""
-    import checkpoint_qwen35 as Q35      # it imports this module
     rows, K = x.shape
     b = x.reshape(rows, K // 32, 32).astype(np.float64)
     amax = np.abs(b).max(axis=2)
@@ -167,7 +262,7 @@ def mxfp8_matrix(x: np.ndarray) -> bytes:
     e = np.where(amax <= np.ldexp(448.0, e - 1), e - 1, e)
     e = np.where(amax > np.ldexp(448.0, e), e + 1, e)
     e = np.clip(np.where(amax > 0, e, -127), -127, 127)
-    codes = Q35.e4m3_round(np.ldexp(b, -e[:, :, None])).reshape(rows, K)
+    codes = e4m3_round(np.ldexp(b, -e[:, :, None])).reshape(rows, K)
     return mxfp8_rows(codes, (e + 127).astype(np.uint8)).tobytes()
 
 
@@ -1793,3 +1888,101 @@ def _ck_mtp_expert_job(args):
     g = S.q2_0(g).reshape(2 * ff, h // 64, 18)
     d = S.q2_0(d).reshape(h, ff // 64, 18)
     return S.mtp_blob(g, d)
+
+
+def parse_layers(text: str | None) -> list[int]:
+    """`--experts-mxfp8 0,5,10-12` -> [0, 5, 10, 11, 12]."""
+    out = []
+    for part in (text or "").split(","):
+        if part.strip():
+            lo, _, hi = part.partition("-")
+            out += range(int(lo), int(hi or lo) + 1)
+    return out
+
+
+# ------------------------------------------------------------------ vision
+VISION_BLOCK = {
+    "attn.qkv.weight": ("attn_qkv.weight", "BF16"), "attn.qkv.bias": ("attn_qkv.bias", "F32"),
+    "attn.proj.weight": ("attn_out.weight", "BF16"), "attn.proj.bias": ("attn_out.bias", "F32"),
+    "mlp.linear_fc1.weight": ("ffn_up.weight", "BF16"), "mlp.linear_fc1.bias": ("ffn_up.bias", "F32"),
+    "mlp.linear_fc2.weight": ("ffn_down.weight", "BF16"), "mlp.linear_fc2.bias": ("ffn_down.bias", "F32"),
+    "norm1.weight": ("ln1.weight", "F32"), "norm1.bias": ("ln1.bias", "F32"),
+    "norm2.weight": ("ln2.weight", "F32"), "norm2.bias": ("ln2.bias", "F32"),
+}
+VISION_GLOBAL = {
+    "model.visual.merger.norm.weight": ("v.post_ln.weight", "F32"), "model.visual.merger.norm.bias": ("v.post_ln.bias", "F32"),
+    "model.visual.merger.linear_fc1.weight": ("mm.0.weight", "BF16"), "model.visual.merger.linear_fc1.bias": ("mm.0.bias", "F32"),
+    "model.visual.merger.linear_fc2.weight": ("mm.2.weight", "BF16"), "model.visual.merger.linear_fc2.bias": ("mm.2.bias", "F32"),
+    "model.visual.patch_embed.proj.bias": ("v.patch_embd.bias", "F32"),
+    "model.visual.pos_embed.weight": ("v.position_embd.weight", "F32"),
+}
+
+
+# the vision configs whose tower is the Qwen3-VL ViT without deepstack layers (Qwen3.5's, and Qwen4's, which llama.cpp converts
+# with its Qwen3-VL vision model unchanged)
+VISION_TYPES = ("qwen3_5_vision", "qwen3_5_moe_vision", "qwen3_5_moe", "qwen3_5", "qwen4_vision", "qwen4_moe_vision",
+                "qwen4_exp_vision")
+
+
+def mmproj(ck: Checkpoint, out: pathlib.Path, name: str) -> None:
+    """The vision tower as the clip GGUF the engine's encoder reads (llama.cpp's qwen3vl_merger layout)."""
+    vc = ck.config["vision_config"]
+    if vc.get("model_type") not in VISION_TYPES or vc.get("deepstack_visual_indexes"):
+        raise S.ConvertError("config.json: the vision tower is not the Qwen3-VL one without deepstack layers")
+    pp = json.loads((ck.dir / "preprocessor_config.json").read_text(encoding="utf-8"))
+    w = GGUFWriter()
+    for k, v, t in (("general.architecture", "clip", "string"), ("general.type", "mmproj", "string"),
+                    ("general.name", name + " (mmproj)", "string"), ("clip.has_vision_encoder", True, "bool"),
+                    ("clip.projector_type", "qwen3vl_merger", "string"), ("clip.use_gelu", True, "bool"),
+                    ("clip.vision.projection_dim", int(vc["out_hidden_size"]), "u32"),
+                    ("clip.vision.image_size", 768, "u32"), ("clip.vision.patch_size", int(vc["patch_size"]), "u32"),
+                    ("clip.vision.embedding_length", int(vc["hidden_size"]), "u32"),
+                    ("clip.vision.feed_forward_length", int(vc["intermediate_size"]), "u32"),
+                    ("clip.vision.block_count", int(vc["depth"]), "u32"),
+                    ("clip.vision.attention.head_count", int(vc["num_heads"]), "u32"),
+                    ("clip.vision.attention.layer_norm_epsilon", 1e-6, "f32"),
+                    ("clip.vision.spatial_merge_size", int(vc["spatial_merge_size"]), "u32")):
+        w.add(k, v, t)
+    w.add("clip.vision.image_mean", [float(x) for x in pp["image_mean"]], "array:f32")
+    w.add("clip.vision.image_std", [float(x) for x in pp["image_std"]], "array:f32")
+    if vc.get("hidden_act") != "gelu_pytorch_tanh" or int(vc["temporal_patch_size"]) != 2:
+        raise S.ConvertError("config.json: the vision tower's activation or temporal patch differs from Qwen3-VL's")
+
+    def put(gname, src, ty):
+        x = ck.values(src)
+        if ty == "BF16":
+            u = x.astype(np.float32).view(np.uint32) >> 16
+            w.add_raw(gname, list(reversed(x.shape)), "BF16", u.astype("<u2").tobytes())
+        else:
+            a = np.ascontiguousarray(x, dtype="<f4")
+            w.add_raw(gname, list(reversed(a.shape)), "F32", a.tobytes())
+
+    for l in range(int(vc["depth"])):
+        for k, (g, ty) in VISION_BLOCK.items():
+            put(f"v.blk.{l}.{g}", f"model.visual.blocks.{l}.{k}", ty)
+    for k, (g, ty) in VISION_GLOBAL.items():
+        put(g, k, ty)
+    pw = ck.values("model.visual.patch_embed.proj.weight")     # [out, 3, t=2, 16, 16]
+    if pw.ndim != 5 or pw.shape[2] != 2:
+        raise S.ConvertError(f"model.visual.patch_embed.proj.weight has shape {list(pw.shape)}")
+    for t, g in ((0, "v.patch_embd.weight"), (1, "v.patch_embd.weight.1")):
+        a = np.ascontiguousarray(pw[:, :, t], dtype="<f4")      # [out, 3, 16, 16] -> ne [16, 16, 3, out]
+        w.add_raw(g, list(reversed(a.shape)), "F32", a.tobytes())
+    w.write(out)
+
+
+def text_vocab(kv: dict, out: pathlib.Path) -> None:
+    """The text model's metadata alone (no tensors), as vision/text_vocab."""
+    w = GGUFWriter()
+    for k, v in kv.items():
+        if isinstance(v, bool):
+            w.add(k, v, "bool")
+        elif isinstance(v, int):
+            w.add(k, v, "u32" if v >= 0 else "i32")
+        elif isinstance(v, float):
+            w.add(k, v, "f32")
+        elif isinstance(v, str):
+            w.add(k, v, "string")
+        elif isinstance(v, list) and v:
+            w.add(k, v, {bool: "array:bool", int: "array:i32", float: "array:f32", str: "array:string"}[type(v[0])])
+    w.write(out)

@@ -1,10 +1,10 @@
 // src/spec/fields.cpp - look up a repeating row's changing fields in the prompt.
-#include "basalt/spec/suffix_drafter.hpp"
+#include "wavefire/spec/suffix_drafter.hpp"
 
 #include <algorithm>
 #include <string>
 
-namespace basalt::spec {
+namespace wavefire::spec {
 namespace {
 using View = std::string_view;
 
@@ -152,4 +152,4 @@ int SuffixDrafter::propose_fields(size_t generated, int cap, int32_t* out,
     return k;
 }
 
-}  // namespace basalt::spec
+}  // namespace wavefire::spec

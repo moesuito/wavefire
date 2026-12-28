@@ -1,21 +1,20 @@
 // src/models/qwen4exp/decode/expert_dispatch.cpp - the pool's side of a layer: which routed experts go where.
-#include "basalt/core/expert_source.hpp"
-#include "basalt/core/expert_tier.hpp"
-#include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/core/pinned.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/direct_file.hpp"
-#include "basalt/platform/memory.hpp"
-#include "basalt/platform/system.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/kernels/quantize_act.hpp"
-#include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/core/expert_source.hpp"
+#include "wavefire/models/qwen4exp/decode/expert_dispatch.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/cpu/expert_layout.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/core/pinned.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/direct_file.hpp"
+#include "wavefire/platform/memory.hpp"
+#include "wavefire/platform/system.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/kernels/quantize_act.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/gpu/runtime.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -33,11 +32,39 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
-namespace basalt::core {
+namespace wavefire::core {
 
 // ================================ THE ADAPTER ================================
+
+// Which of a wide window's missed experts go over the bus (a row-aware split, model-independent). Missed expert i has
+// `rows[i]` window rows; `copyable[i]` says its blob can be copied (pinned). The pool takes about as long for a missed
+// expert whatever its rows (it streams the weights: `cpu_us`), the bus takes the blob's bytes over the link (`bus_us`),
+// so both finish together when the bus has the share cpu_us / (cpu_us + bus_us) of the misses, counted in groups (all of
+// them with `all_bus`). The experts with the MOST rows go first: their weights cross once and the card computes all their rows.
+// An expert of more rows than `group_rows` is several groups of one blob; `groups_cap` bounds the groups the bus
+// takes (the staging blobs). Sets `to_bus[i]`; returns the groups used.
+static int bus_by_rows(const int* rows, const uint8_t* copyable, int n, double cpu_us, double bus_us, bool all_bus,
+                       int group_rows, int groups_cap, uint8_t* to_bus) {
+    std::vector<int> cand;
+    for (int i = 0; i < n; ++i) {
+        to_bus[i] = 0;
+        if (copyable[i]) cand.push_back(i);
+    }
+    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return rows[a] > rows[b]; });
+    const double share = all_bus ? 1.0 : cpu_us / (cpu_us + bus_us);
+    const int want = (int) ((double) n * share + 0.5);
+    int used = 0;
+    for (const int i : cand) {
+        if (used >= want) break;
+        const int parts = (rows[i] + group_rows - 1) / group_rows;
+        if (used + parts > groups_cap) continue;
+        to_bus[i] = 1;
+        used += parts;
+    }
+    return used;
+}
 
 // Read-ahead for what the CPU tier may read from the file: every routed id that no GPU holds.
 static void advise_routed(ExpertDispatch& d, const int32_t* ids, int64_t n) {
@@ -59,7 +86,7 @@ void expert_pool_dispatch(void* user, const float*, const int32_t*, const float*
     ExpertDispatch& d = *(ExpertDispatch*) user;
     if (d.failed) return;   // a previous layer already failed; do not make it worse
 
-    using namespace basalt::kernels::cpu;
+    using namespace wavefire::kernels::cpu;
     // Clause 3: the blob's internal offsets are compile-time constants, so a mismatched geometry does not
     // produce a wrong answer - it produces a walk off the end of the blob into the next expert's bytes, which
     // is finite and plausible.  Refuse, name the number, and let the driver report it.
@@ -80,7 +107,7 @@ namespace {
 // are fixed arrays of this many entries: every row of the widest window the verifier holds (kVerifyMaxT) with the model's
 // 10 routed experts must fit, since a window planned for the zero-doorbell graph runs on this dispatch whenever an
 // expert leaves VRAM before it runs.  A larger k is refused at run time rather than written past them.
-constexpr int64_t kMaxWindowRows = basalt::kernels::kVerifyMaxT;
+constexpr int64_t kMaxWindowRows = wavefire::kernels::kVerifyMaxT;
 constexpr int64_t kMaxWindowEntries = kMaxWindowRows * 10;
 // entries of one group the grouped GPU kernels take (s2_expert_grouped.cu's GMAX)
 constexpr int kGroupMaxEntries = 8;
@@ -88,7 +115,7 @@ constexpr int kGroupMaxEntries = 8;
 
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out) {
-    using namespace basalt::kernels::cpu;
+    using namespace wavefire::kernels::cpu;
     if (d.failed) return;
     if (n_tok < 1 || n_tok > kMaxWindowRows) {
         d.failed = true;
@@ -161,7 +188,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         GpuPlanSink& P = *d.plan;
         struct Fetch { int64_t i0; int part; };
         Fetch pcie_q[64];
-        // ---- the bus's share (core::ExpertTier::bus_by_rows): the experts with the most rows go over the bus, the pool keeps the thin ones
+        // ---- the bus's share (bus_by_rows): the experts with the most rows go over the bus, the pool keeps the thin ones
         uint8_t to_bus[kMaxWindowEntries] = {};
         if (pcie_ok) {
             int mq[kMaxWindowEntries], mrows[kMaxWindowEntries], nm = 0;
@@ -181,8 +208,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
             const double bus_us = (double) expert_layout().blob_bytes(d.layers) / ((d.bus_gbps > 0 ? d.bus_gbps : 25.0) * 1e3);
             uint8_t sel[kMaxWindowEntries];
-            ExpertTier::bus_by_rows(mrows, mcopy, nm, d.cpu_us_expert, bus_us, d.pcie_num >= 256, kGroupMaxEntries,
-                                    (int) std::min<int64_t>(P.staging_cap, 64), sel);
+            bus_by_rows(mrows, mcopy, nm, d.cpu_us_expert, bus_us, d.pcie_num >= 256, kGroupMaxEntries,
+                        (int) std::min<int64_t>(P.staging_cap, 64), sel);
             for (int j = 0; j < nm; ++j) to_bus[mq[j]] = sel[j];
         }
         for (int q = 0; q < nd; ++q) {
@@ -260,14 +287,14 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
         }
     }
-    const bool peer_ok = d.peer != nullptr && n <= basalt::core::PeerExperts::capacity();
+    const bool peer_ok = d.peer != nullptr && n <= wavefire::core::PeerExperts::capacity();
     if (d.peer != nullptr && !ext && !peer_ok)   // a wide window: the peer's entries run on the CPU, from the host's blob
         for (int64_t i = 0; i < n; ++i)
             if (kind[i] == 2) kind[i] = -1;
     if (peer_ok && !ext) {         // multi-GPU: start the second GPU's share before the CPU's own work
         std::string perr;
         if (!d.peer->launch(d.layers, x_f, ids, n_tok, k, kind, perr, out)) {
-            basalt::log::error("basalt", "%s (layer %lld)", perr.c_str(), (long long) d.layers);
+            wavefire::log::error("wavefire", "%s (layer %lld)", perr.c_str(), (long long) d.layers);
             d.failed = true;
             d.fail = "the peer GPU's experts could not be launched";
             d.fail_layer = d.layers;
@@ -286,7 +313,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             bool cpu = false;   // an id of -1 (dropped by the route tail skip) needs no activation
             for (int64_t j = t * k; j < (t + 1) * k; ++j) cpu |= kind[j] < 0 && ids[j] >= 0;
             if (!cpu) continue;
-            if (native && basalt::kernels::cpu::q2_native_kernels(lay.fmt[(size_t) d.layers].gu_type))   // a native Q2_0 pack: the Q2_0 kernels' activations
+            if (native && wavefire::kernels::cpu::q2_native_kernels(lay.fmt[(size_t) d.layers].gu_type))   // a native Q2_0 pack: the Q2_0 kernels' activations
                 act_quant_any(x_f + (size_t) t * H, H, d.act_multi[(size_t) t]);
             else if (native)
                 native_quant_act(lay.fmt[(size_t) d.layers], x_f + (size_t) t * H, d.nact_multi.data() + (size_t) t * act_stride);
@@ -378,7 +405,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (peer_ok && !ext) {         // multi-GPU: the second GPU's rows, into the same mapped rows
         std::string perr;
         if (!d.peer->finish(out, perr)) {
-            basalt::log::error("basalt", "%s (layer %lld)", perr.c_str(), (long long) d.layers);
+            wavefire::log::error("wavefire", "%s (layer %lld)", perr.c_str(), (long long) d.layers);
             d.failed = true;
             d.fail = "the peer GPU's experts failed";
             d.fail_layer = d.layers;
@@ -429,7 +456,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 // count of distinct experts moved rather than of looks.
                 const uint8_t* b = d.src->blob(d.layers, e);
                 std::string ferr;
-                if (b == nullptr || !d.cache->fill_slot(cand, b, cs, ferr, (int64_t) basalt::kernels::cpu::expert_layout().blob_size(d.layers, e))) {
+                if (b == nullptr || !d.cache->fill_slot(cand, b, cs, ferr, (int64_t) wavefire::kernels::cpu::expert_layout().blob_size(d.layers, e))) {
                     d.failed = true;
                     d.fail = "the expert cache could not fill a slot";
                     d.fail_layer = d.layers;
@@ -475,9 +502,9 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             return;
         }
         // the layer's width: its activation row, the q8_0 blocks and the scales are sized by it (token_path.cpp)
-        basalt::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale,
-                                              (int64_t) basalt::kernels::cpu::expert_layout().fmt[(size_t) d.layers].n_embd, cs);
-        basalt::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
+        wavefire::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale,
+                                              (int64_t) wavefire::kernels::cpu::expert_layout().fmt[(size_t) d.layers].n_embd, cs);
+        wavefire::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
@@ -499,9 +526,9 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
         if (cudaEventQuery((cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
         else ++d.hit_late;
     }
-    basalt::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);
+    wavefire::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);
 }
 
 // ================================ THE RESIDENT ARENA ================================
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

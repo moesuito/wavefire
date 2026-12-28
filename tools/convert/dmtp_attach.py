@@ -13,7 +13,7 @@ import json
 import math
 from pathlib import Path
 
-from dfly_attach import read_header
+from dflash2_attach import read_header
 
 SECTION = "dmtp"
 ROTARY_FACTOR = 0.25

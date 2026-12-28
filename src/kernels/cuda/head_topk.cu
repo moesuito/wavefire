@@ -1,35 +1,25 @@
-// src/kernels/cuda/head_topk.cu - see include/basalt/kernels/head_topk.hpp.
+// src/kernels/cuda/head_topk.cu - see include/wavefire/kernels/head_topk.hpp.
 //
 // Adapted from NInfer (Neroued and contributors), Apache-2.0: src/ops/linear/topk/fp8/kernel/mma.cuh
 // (fp8_mma_linear_topk_kernel and its schedules), src/ops/linear/topk/merge.cu, src/ops/linear/topk/workspace.h and the
 // score/id order keys of src/ops/common/cuda/reduce.cuh. The head here is the pack's int8 rows with FP32 row scales in
 // place of FP8 rows with BF16 scales: a code widens to BF16 exactly.
-#include "basalt/kernels/head_topk.hpp"
-#include "basalt/kernels/i8p.cuh"
-#include "basalt/kernels/i8p_screen.cuh"
-#include "basalt/kernels/pdl.hpp"
+#include "wavefire/kernels/head_topk.hpp"
+#include "wavefire/kernels/i8p.cuh"
+#include "wavefire/kernels/pdl.hpp"
 
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include <hipcub/block/block_merge_sort.hpp>
 #include <hipcub/warp/warp_merge_sort.hpp>
 namespace cub = hipcub;
-#else
-#include <cub/block/block_merge_sort.cuh>
-#include <cub/warp/warp_merge_sort.cuh>
-#endif
-#include "basalt/gpu/runtime.hpp"
-#if defined(__HIPCC__)
-#include "basalt/gpu/hip_mma.cuh"
-#elif !defined(BASALT_BACKEND_HIP)
-#include <cuda_bf16.h>
-#endif
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/gpu/hip_mma.cuh"
 
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
-namespace basalt::kernels::head_topk {
+namespace wavefire::kernels::head_topk {
 namespace {
 
 constexpr int kRowsPerProducer = 64;
@@ -38,51 +28,24 @@ constexpr int kMaxChunk = 128;
 constexpr int kMergeThreads = 256, kMergeItems = 2;
 
 __device__ __forceinline__ int swizzle_xor_64(int row, int col) { return col ^ ((row & 7) << 3); }
-#if defined(__HIPCC__)
 __device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int bytes) {
-    basalt::gpu::cp_sync_masked_16(dst, src, bytes);
+    wavefire::gpu::cp_sync_masked_16(dst, src, bytes);
 }
 __device__ __forceinline__ void cp_async_cg(void* dst, const void* src) {
-    basalt::gpu::cp_sync_16(dst, src);
+    wavefire::gpu::cp_sync_16(dst, src);
 }
 __device__ __forceinline__ void cp_commit() {}
 __device__ __forceinline__ void cp_wait_all() {}
 __device__ __forceinline__ void ldmatrix_x4(unsigned& a, unsigned& b, unsigned& c, unsigned& d, const void* p) {
-    basalt::gpu::ldmatrix_x4(a, b, c, d, p);
+    wavefire::gpu::ldmatrix_x4(a, b, c, d, p);
 }
 __device__ __forceinline__ void ldmatrix_x2(unsigned& a, unsigned& b, const void* p) {
-    basalt::gpu::ldmatrix_x2(a, b, p);
+    wavefire::gpu::ldmatrix_x2(a, b, p);
 }
 __device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    basalt::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
+    wavefire::gpu::mma_m16n8k16_f32_bf16(c[0], c[1], c[2], c[3], a0, a1, a2, a3, b0, b1);
 }
-#else
-__device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
-__device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int bytes) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
-}
-__device__ __forceinline__ void cp_async_cg(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-__device__ __forceinline__ void cp_wait_all() { asm volatile("cp.async.wait_group 0;\n" ::); }
-__device__ __forceinline__ void ldmatrix_x4(unsigned& a, unsigned& b, unsigned& c, unsigned& d, const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(a), "=r"(b), "=r"(c), "=r"(d)
-                 : "r"(smem_addr(p)));
-}
-__device__ __forceinline__ void ldmatrix_x2(unsigned& a, unsigned& b, const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(a), "=r"(b) : "r"(smem_addr(p)));
-}
-__device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
-                                         unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
-                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-}
-#endif
 
 // larger scores win, ties prefer lower ids; key 0 is below every score/id pair
 struct Greater {
@@ -386,12 +349,8 @@ constexpr int kSlicedBlockK = kSlicedWarps * kSlicedTileK;
 using PairSort = cub::WarpMergeSort<uint64_t, 1, 32>;
 
 template <int Capacity>
-#if defined(__HIPCC__)
 // RDNA3/4 has 64 KiB LDS/CU; topk_sliced_kernel uses 36-46 KiB LDS (1 block/CU max), so minBlocks=3 only forced 342 VGPR spills.
 __global__ __launch_bounds__(kSlicedWarps * 32, 1) void topk_sliced_kernel(const __nv_bfloat16* __restrict__ hidden, Map map,
-#else
-__global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const __nv_bfloat16* __restrict__ hidden, Map map,
-#endif
                                                                          const uint8_t* __restrict__ weight_codes,
                                                                          const float* __restrict__ row_scales,
                                                                          const int32_t* __restrict__ row_ids, int valid_rows,
@@ -480,17 +439,9 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const
         __syncthreads();
         decode_codes();
         __syncthreads();
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
         for (int group_index = 0; group_index < kGroups; ++group_index) {
-#if defined(__HIPCC__)
 #pragma unroll 1
-#else
-#pragma unroll
-#endif
             for (int k_step = 0; k_step < kTileK / 16; ++k_step) {
                 const int code_col = k_step * 16 + lid * 2;
                 const auto load_pair = [&](int local_row, int col) {
@@ -608,7 +559,6 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const
     }
 }
 
-#if defined(BASALT_BACKEND_HIP)
 // The same producer for RDNA 4 and up to 16 columns: its codes go from memory to registers, a warp's 256 of K against 32 rows
 // at a time, and the window's activations stay in registers across the rows.
 template <int Capacity>
@@ -618,7 +568,6 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel
                                                                                 const int32_t* __restrict__ row_ids, int valid_rows,
                                                                                 uint64_t* __restrict__ partial_keys,
                                                                                 int producer_groups, int columns) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
     using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
     using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32 = float __attribute__((ext_vector_type(8)));
@@ -734,249 +683,19 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel
         const int column = p / kTop, rank = p - column * kTop;
         partial_keys[((int64_t) column * producer_groups + blockIdx.x) * kTop + rank] = sm.top[column][rank];
     }
-#else
-    (void) hidden; (void) map; (void) weight_codes; (void) row_scales; (void) row_ids; (void) valid_rows; (void) partial_keys;
-    (void) producer_groups; (void) columns;
-#endif
 }
-
-bool is_gfx12() {
-    static int cached[64] = {};   // 0: not asked yet, 1: no, 2: yes
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    if (cached[dev] == 0) {
-        cudaDeviceProp prop{};
-        cached[dev] = cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12 ? 2 : 1;
-    }
-    return cached[dev] == 2;
-}
-#endif
 
 template <int Capacity>
 void launch_sliced(const uint16_t* x, Map map, int columns, const uint8_t* codes, const float* scales, const int32_t* ids,
                    int rows, uint64_t* partial, int producers, cudaStream_t s) {
-#if defined(BASALT_BACKEND_HIP)
     if constexpr (Capacity <= 16) {
-        if (is_gfx12()) {
-            launch_pdl(topk_stream_gfx12_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s, x, map, codes,
-                       scales, ids, rows, partial, producers, columns);
-            return;
-        }
+        launch_pdl(topk_stream_gfx12_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s, x, map, codes,
+                   scales, ids, rows, partial, producers, columns);
+        return;
     }
-#endif
     launch_pdl(topk_sliced_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s,
                reinterpret_cast<const __nv_bfloat16*>(x), map, codes, scales, ids, rows,
                partial, producers, columns);
-}
-
-// ---- gfx11 (up to 8 columns): upper-nibble screen bounds the rows' scores (i8p_screen.cuh), then exact BF16 scoring.
-constexpr int kDraftCols = 8, kDraftSlice = 256, kDraftList = 4096;
-constexpr float kDraftSpread = 3.0f * 4.61f;
-constexpr float kDraftRound = 620.0f * 620.0f / (4.61f * 4.61f);
-struct DraftScratch {
-    i8p_screen::VScratch vs;
-    int keep;
-    unsigned count[kDraftCols];
-    float scale[kDraftCols];
-    int8_t codes[kDraftCols][kHidden];
-    uint64_t keys[kDraftCols][kDraftList];
-};
-
-__global__ void __launch_bounds__(256) draft_round_kernel(const uint16_t* __restrict__ x, Map map, DraftScratch* __restrict__ d) {
-    __shared__ float top[8];
-    const int col = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const uint4 raw = *reinterpret_cast<const uint4*>(x + (size_t) map.row(col) * kHidden + 8 * tid);
-    const uint32_t r[4] = {raw.x, raw.y, raw.z, raw.w};
-    float v[8], m = 0.0f;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        v[i] = __uint_as_float(i & 1 ? r[i / 2] & 0xffff0000u : r[i / 2] << 16);
-        const float a = fabsf(v[i]);
-        m = a > m || a != a ? a : m;
-    }
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        const float a = __shfl_xor_sync(0xffffffffu, m, o);
-        m = a > m || a != a ? a : m;
-    }
-    if (lane == 0) top[warp] = m;
-    __syncthreads();
-#pragma unroll
-    for (int i = 0; i < 8; ++i) m = top[i] > m || top[i] != top[i] ? top[i] : m;
-    const float inv = m > 0.0f && m < 1e30f ? 127.0f / m : 0.0f;
-    uint32_t q[2] = {0u, 0u};
-#pragma unroll
-    for (int i = 0; i < 8; ++i) q[i / 4] |= ((uint32_t) (int) rintf(v[i] * inv) & 0xffu) << (8 * (i & 3));
-    *reinterpret_cast<uint2*>(&d->codes[col][8 * tid]) = make_uint2(q[0], q[1]);
-#pragma unroll
-    for (int i = 0; i < i8p_screen::VHIST / 256; ++i) d->vs.hist[col][tid + 256 * i] = 0u;
-    if (tid == 0) {
-        d->scale[col] = m < 1e30f ? m / 127.0f : __int_as_float(0x7f800000);
-        d->count[col] = 0u;
-        if (col == 0) { d->vs.done = 0u; d->keep = kTop; }
-    }
-}
-
-__global__ void __launch_bounds__(256) draft_score_kernel(const uint16_t* __restrict__ x, Map map, int columns,
-                                                          const uint8_t* __restrict__ w, const float* __restrict__ sw,
-                                                          const int32_t* __restrict__ ids, int rows, float* __restrict__ y,
-                                                          DraftScratch* __restrict__ d) {
-    __shared__ __align__(16) uint32_t sx[kDraftCols][32][32];
-    __shared__ uint32_t list[kDraftSlice];
-    __shared__ int cnt;
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int r0 = blockIdx.x * kDraftSlice, i = r0 + tid;
-    float thr[kDraftCols];
-    if (tid == 0) cnt = 0;
-    __syncthreads();
-    uint32_t m = 0u;
-#pragma unroll
-    for (int j = 0; j < kDraftCols; ++j) {
-        thr[j] = j < columns ? d->vs.thr[j] : 0.0f;
-        if (j < columns && i < rows && !(y[(size_t) j * rows + i] < thr[j])) m |= 1u << j;
-    }
-    if (m != 0u && head_row(ids, i) >= 0) list[atomicAdd(&cnt, 1)] = (uint32_t) i | m << 24;
-    __syncthreads();
-    const int n = cnt;
-    if (n == 0) return;
-    for (int j = 0; j < columns; ++j) {
-        const uint4 v = *reinterpret_cast<const uint4*>(x + (size_t) map.row(j) * kHidden + 8 * tid);
-        const int blk = tid >> 2, at = ((blk >> 5) << 4) + ((tid & 3) << 2);
-        sx[j][at][blk & 31] = v.x;
-        sx[j][at + 1][blk & 31] = v.y;
-        sx[j][at + 2][blk & 31] = v.z;
-        sx[j][at + 3][blk & 31] = v.w;
-    }
-    __syncthreads();
-    for (int e = warp; e < n; e += 8) {
-        const int pos = (int) (list[e] & 0xffffffu), row = head_row(ids, pos);
-        const uint32_t cols = list[e] >> 24;
-        i8p::Block b[2];
-        i8p_screen::load_row<true, false>(w, row, lane, b);
-        float q[64];
-#pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            uint32_t u[8];
-            i8p::codes(b[k], u);
-#pragma unroll
-            for (int v = 0; v < 32; ++v) q[32 * k + v] = (float) (int8_t) (u[v / 4] >> (8 * (v & 3)));
-        }
-        const float s = sw[row];
-        for (int j = 0; j < columns; ++j) {
-            if (((cols >> j) & 1u) == 0u) continue;
-            float acc = 0.0f;
-#pragma unroll
-            for (int k = 0; k < 32; ++k) {
-                const uint32_t p = sx[j][k][lane];
-                acc = fmaf(q[2 * k], __uint_as_float(p << 16), acc);
-                acc = fmaf(q[2 * k + 1], __uint_as_float(p & 0xffff0000u), acc);
-            }
-#pragma unroll
-            for (int o = 16; o > 0; o >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, o);
-            acc *= s;
-            if (lane == 0) {
-                y[(size_t) j * rows + pos] = acc;
-                if (!(acc < thr[j])) {
-                    const unsigned at = atomicAdd(&d->count[j], 1u);
-                    if (at < (unsigned) kDraftList) d->keys[j][at] = order_key(acc, row);
-                }
-            }
-        }
-    }
-}
-
-__global__ void __launch_bounds__(256) draft_best_kernel(const int32_t* __restrict__ ids, int rows, const float* __restrict__ y,
-                                                         const DraftScratch* __restrict__ d, Map map, float* __restrict__ out,
-                                                         int stride) {
-    __shared__ typename PairSort::TempStorage sort[8];
-    __shared__ uint64_t lists[8][kTop];
-    const int col = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, half = lane & 15;
-    const unsigned count = d->count[col];
-    const bool all = count > (unsigned) kDraftList;
-    const int n = all ? rows : (int) count;
-    const float thr = d->vs.thr[col];
-    uint64_t key[1] = {0};
-    const auto take = [&](uint64_t next) {
-        if (lane >= kTop) key[0] = next;
-        PairSort(sort[warp]).Sort(key, Greater{});
-        __syncwarp();
-    };
-    for (int at = warp * 16; at < n; at += 128) {
-        const int i = at + half;
-        uint64_t next = 0;
-        if (lane >= kTop && i < n) {
-            if (!all) next = d->keys[col][i];
-            else if (const int row = head_row(ids, i); row >= 0) {
-                const float v = y[(size_t) col * rows + i];
-                if (!(v < thr)) next = order_key(v, row);
-            }
-        }
-        if (all && __ballot_sync(0xffffffffu, next != 0) == 0) continue;
-        take(next);
-    }
-    if (lane < kTop) lists[warp][lane] = key[0];
-    __syncthreads();
-    if (warp != 0) return;
-#pragma unroll 1
-    for (int o = 1; o < 8; ++o) take(lists[o][half]);
-    if (lane >= kTop) return;
-    float* row = out + (size_t) map.row(col) * stride;
-    if (lane == 0) row[0] = row[1] = 0.0f;
-    row[2 + 2 * lane] = __int_as_float(id_of(key[0]));
-    row[3 + 2 * lane] = score_of(key[0]);
-}
-
-bool draft_screen(int64_t rows, int columns) {
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-    static const bool on = [] {
-        const char* e = std::getenv("BASALT_HEAD_TOPK_DRAFT");
-        int dev = 0;
-        hipDeviceProp_t prop{};
-        return (e == nullptr || std::atoi(e) != 0) && hipGetDevice(&dev) == hipSuccess &&
-               hipGetDeviceProperties(&prop, dev) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
-    }();
-    return on && columns <= kDraftCols && rows >= 16384 && rows < (1 << 24);
-#else
-    return false;
-#endif
-}
-size_t draft_scratch(int64_t rows) { return ((sizeof(DraftScratch) + 255) & ~(size_t) 255) + (size_t) rows * kDraftCols * sizeof(float); }
-
-template <int NC>
-void launch_draft_screen(const uint8_t* w, const float* sw, DraftScratch* d, float* y, const int32_t* ids, int rows, cudaStream_t s) {
-    static const int grid = [] {
-        int sms = 0, a = 0, dev = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, i8p_screen::i8p_screen_kernel<NC>, i8p_screen::NT, 0);
-        return (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
-    }();
-    static const float spread = [] {
-        const char* e = std::getenv("BASALT_HEAD_TOPK_DSPREAD");
-        return e != nullptr && std::atof(e) > 0.0 ? (float) std::atof(e) * 4.61f : kDraftSpread;
-    }();
-    launch_pdl(i8p_screen::i8p_screen_kernel<NC>, dim3((unsigned) grid), dim3(i8p_screen::NT), 0, s, w, sw,
-               (const int8_t*) d->codes, (const float*) d->scale, y, rows, (const int*) &d->keep, &d->vs, ids, spread, kDraftRound);
-}
-void run_draft(const uint16_t* x, Map map, int columns, const uint8_t* w, const float* sw, const int32_t* ids, int rows,
-               float* out, int stride, void* scratch, cudaStream_t s) {
-    DraftScratch* d = static_cast<DraftScratch*>(scratch);
-    float* y = reinterpret_cast<float*>(static_cast<uint8_t*>(scratch) + ((sizeof(DraftScratch) + 255) & ~(size_t) 255));
-    launch_pdl(draft_round_kernel, dim3((unsigned) columns), dim3(256), 0, s, x, map, d);
-    switch (columns) {
-        case 1: launch_draft_screen<1>(w, sw, d, y, ids, rows, s); break;
-        case 2: launch_draft_screen<2>(w, sw, d, y, ids, rows, s); break;
-        case 3: launch_draft_screen<3>(w, sw, d, y, ids, rows, s); break;
-        case 4: launch_draft_screen<4>(w, sw, d, y, ids, rows, s); break;
-        case 5: launch_draft_screen<5>(w, sw, d, y, ids, rows, s); break;
-        case 6: launch_draft_screen<6>(w, sw, d, y, ids, rows, s); break;
-        case 7: launch_draft_screen<7>(w, sw, d, y, ids, rows, s); break;
-        default: launch_draft_screen<8>(w, sw, d, y, ids, rows, s); break;
-    }
-    launch_pdl(draft_score_kernel, dim3((unsigned) ((rows + kDraftSlice - 1) / kDraftSlice)), dim3(256), 0, s, x, map, columns, w, sw,
-               ids, rows, y, d);
-    launch_pdl(draft_best_kernel, dim3((unsigned) columns), dim3(256), 0, s, ids, rows, (const float*) y, (const DraftScratch*) d, map,
-               out, stride);
 }
 
 struct Groups {
@@ -1015,8 +734,7 @@ size_t scratch_bytes(int64_t rows, int max_columns) {
     const Groups g = groups_for(rows, kSlicedMaxColumns + 1);   // the most producers (the 64-row tiles)
     const int c = max_columns < kMaxChunk ? max_columns : kMaxChunk;
     const size_t merge = ((size_t) g.producer + g.merge + g.secondary) * c * kTop * sizeof(uint64_t);
-    const size_t draft = draft_screen(rows, 1) ? draft_scratch(rows) : 0;
-    return merge > draft ? merge : draft;
+    return merge;
 }
 
 void run(const uint16_t* x, int columns, int block, int per, const uint8_t* planes, const float* row_scales,
@@ -1029,10 +747,6 @@ void run(const uint16_t* x, int columns, int block, int per, const uint8_t* plan
         uint64_t* merged = partial + (size_t) g.producer * n * kTop;
         uint64_t* secondary = merged + (size_t) g.merge * n * kTop;
         const Map map{first, block, per};
-        if (draft_screen(rows, n)) {
-            run_draft(x, map, n, planes, row_scales, row_ids, (int) rows, out, stride, scratch, s);
-            continue;
-        }
         if (sliced(rows, n)) {
             if (n <= 8) launch_sliced<8>(x, map, n, planes, row_scales, row_ids, (int) rows, partial, g.producer, s);
             else if (n <= 16) launch_sliced<16>(x, map, n, planes, row_scales, row_ids, (int) rows, partial, g.producer, s);
@@ -1060,4 +774,4 @@ void run(const uint16_t* x, int columns, int block, int per, const uint8_t* plan
     }
 }
 
-}  // namespace basalt::kernels::head_topk
+}  // namespace wavefire::kernels::head_topk

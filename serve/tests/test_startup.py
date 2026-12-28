@@ -205,9 +205,7 @@ class BackgroundChecks(unittest.TestCase):
         for arch, files, protocol, reported in (("qwen4exp", {}, None, True),
                                                 ("qwen4exp", {"chat_template.jinja": b"custom"}, None, False),
                                                 ("qwen4exp", {}, QWEN4_PROTOCOL, False),
-                                                ("glm5next", {}, None, True),
-                                                ("deepseek41", {}, None, False),
-                                                ("ernie55", {}, None, False)):
+                                                ("museglimmer", {}, None, True)):
             cfg = {"tokenizer": files, "arch": arch, "chat_protocol": protocol, "model_name": "My model"}
             with self.subTest(arch=arch, files=files, protocol=protocol), mock.patch.object(server, "tokenizer_of", return_value=ByteTokenizer()), mock.patch("builtins.print") as out:
                 svc = server.build_model(a, cfg, None, False, set())
@@ -222,7 +220,7 @@ class BackgroundChecks(unittest.TestCase):
             out.assert_not_called()
 
     def a(self, **kw):
-        base = dict(gpu=None, gpu_mode=None, gpu_share=None, mock_engine=False, model="/m/x.basalt", engine_bin="/e/basalt",
+        base = dict(gpu=None, gpu_mode=None, gpu_share=None, mock_engine=False, model="/m/x.basalt", engine_bin="/e/wavefire",
                     config="c.json", vision="off", alias="X", skipped=[], grammar=True, debug=False)
         return mock.Mock(**{**base, **kw})
 
@@ -230,7 +228,7 @@ class BackgroundChecks(unittest.TestCase):
         with mock.patch.object(server, "model_plan", side_effect=ValueError("no card")):
             plan = server.plan_of(self.a(), [], [])
         self.assertIsInstance(plan, ValueError)
-        with mock.patch("serve.engine.modelfile.model_config", return_value={"args": [], "engine_bin": "/e/basalt"}):
+        with mock.patch("serve.engine.modelfile.model_config", return_value={"args": [], "engine_bin": "/e/wavefire"}):
             with self.assertRaisesRegex(server.ModelError, "no card"):
                 server.check_model(self.a(), [], [], [], set(), plan)
 
@@ -324,19 +322,19 @@ class ListFlags(unittest.TestCase):
 
     def test_the_flags_are_what_the_engine_prints(self):
         with self.run_engine("--kv\n--max-context\n") as run:
-            self.assertEqual(config.engine_flags_of("/e/basalt"), {"--kv", "--max-context"})
-        self.assertEqual(run.call_args.args[0], ["/e/basalt", "--list-flags"])
+            self.assertEqual(config.engine_flags_of("/e/wavefire"), {"--kv", "--max-context"})
+        self.assertEqual(run.call_args.args[0], ["/e/wavefire", "--list-flags"])
 
     def test_an_engine_that_cannot_list_its_flags_is_an_error_and_a_missing_one_is_unchecked(self):
         for out, code in (("", 2), ("--kv\n", 2), ("", 0)):
             with self.run_engine(out, code), self.assertRaisesRegex(ValueError, "does not list its flags"):
-                config.engine_flags_of("/e/basalt")
+                config.engine_flags_of("/e/wavefire")
         self.assertIsNone(config.engine_flags_of("/no/such/engine"))
 
     def test_the_built_engine_lists_the_flags_its_parser_takes(self):
-        binary = Path(__file__).resolve().parents[2] / "bin/basalt"
+        binary = Path(__file__).resolve().parents[2] / "bin/wavefire"
         if not binary.exists():
-            self.skipTest("no built bin/basalt")
+            self.skipTest("no built bin/wavefire")
         known = config.engine_flags_of(str(binary))
         self.assertIn("--list-flags", known)
         self.assertIn("--gpu-plan", known)

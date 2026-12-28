@@ -1,16 +1,16 @@
 // src/models/museglimmer/split_blas.cpp - see split_blas.hpp.
 #include "models/museglimmer/split_blas.hpp"
 
-#include "basalt/core/on_device.hpp"
+#include "wavefire/core/on_device.hpp"
 
-#define BASALT_GPU_INCLUDE_BLAS
-#include "basalt/gpu/runtime.hpp"
+#define WAVEFIRE_GPU_INCLUDE_BLAS
+#include "wavefire/gpu/runtime.hpp"
 
 #include <map>
 #include <mutex>
 #include <tuple>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 namespace {
 
 // One product shape: its descriptions, the main card's algorithm and, per card, whether that algorithm runs there.
@@ -94,4 +94,4 @@ bool MainCardBlas::gemm(int64_t N, int64_t T, int64_t K, const float* alpha, con
            CUBLAS_STATUS_SUCCESS;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

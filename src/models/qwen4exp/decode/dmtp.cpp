@@ -1,24 +1,24 @@
 // src/models/qwen4exp/decode/dmtp.cpp - see the header.
-#include "basalt/models/qwen4exp/decode/dmtp.hpp"
+#include "wavefire/models/qwen4exp/decode/dmtp.hpp"
 
-#include "basalt/core/loader.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
-#include "basalt/kernels/head_topk.hpp"
-#include "basalt/kernels/logprobs.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/q80_screen.hpp"
-#include "basalt/kernels/window_segs.hpp"
-#include "basalt/log.hpp"
-#include "basalt/models/qwen4exp/decode/dmtp_checks.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
-#include "basalt/models/qwen4exp/kernels/dmtp_ops.hpp"
-#include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "wavefire/core/loader.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/kernels/dense_ops.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/kernels/gqa_attn.hpp"
+#include "wavefire/kernels/head_topk.hpp"
+#include "wavefire/kernels/logprobs.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/kernels/q80_screen.hpp"
+#include "wavefire/kernels/window_segs.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/models/qwen4exp/decode/dmtp_checks.hpp"
+#include "wavefire/models/qwen4exp/decode/native_head.hpp"
+#include "wavefire/models/qwen4exp/kernels/dmtp_ops.hpp"
+#include "wavefire/models/qwen4exp/kernels/q80_vhead.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -27,9 +27,9 @@
 #include <fstream>
 #include <vector>
 
-namespace basalt::core {
-namespace wg = basalt::kernels::wgemm;
-namespace dk = basalt::kernels;
+namespace wavefire::core {
+namespace wg = wavefire::kernels::wgemm;
+namespace dk = wavefire::kernels;
 
 namespace {
 
@@ -321,7 +321,7 @@ void DmtpDrafter::set_case_dump(std::string path) {
               cudaHostAlloc((void**) &case_tok_, (size_t) c_.block * 4, cudaHostAllocDefault) == cudaSuccess;
     if (ok) std::memset(case_hist_, 0, (size_t) kCaseRows * ld * 4);
     if (!ok) {
-        basalt::log::warn("basalt dmtp", "--exp dmtp_case: the staging buffers failed, no case is written");
+        wavefire::log::warn("wavefire dmtp", "--exp dmtp_case: the staging buffers failed, no case is written");
         case_path_.clear();
     }
 }
@@ -355,10 +355,10 @@ void DmtpDrafter::case_write(int64_t pos) {
     const bool ok = (bool) f;
     f.close();
     if (ok)
-        basalt::log::info("basalt dmtp", "case: %d context rows, block at %lld -> %s", t_ctx, (long long) pos,
+        wavefire::log::info("wavefire dmtp", "case: %d context rows, block at %lld -> %s", t_ctx, (long long) pos,
                           case_path_.c_str());
     else
-        basalt::log::error("basalt dmtp", "case: writing %s failed", case_path_.c_str());
+        wavefire::log::error("wavefire dmtp", "case: writing %s failed", case_path_.c_str());
     case_path_.clear();   // one case per run: the commits stop being shadowed
     case_pos_.clear();
     case_n_ = 0;
@@ -639,7 +639,7 @@ bool DmtpDrafter::load(const FileRange& section, const FileRange& vocab, const J
     kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture
     if (cudaGetLastError() != cudaSuccess) { err = "dmtp: load failed on the device"; return false; }
     if (wf == DmtpWeights::Nvfp4)
-        basalt::log::info("basalt dmtp", "dmtp: projections rounded at load to NVFP4 (fc, convolutions, mixers and conditioner Q8)");
+        wavefire::log::info("wavefire dmtp", "dmtp: projections rounded at load to NVFP4 (fc, convolutions, mixers and conditioner Q8)");
     loaded_ = true;
     return true;
 }
@@ -1122,13 +1122,13 @@ bool DmtpDrafter::prewarm(std::string& err) {
         return false;
     }
     size_t fb0 = 0, fb1 = 0, tb = 0;
-    basalt::core::gpu_mem_info(&fb0, &tb);
+    wavefire::core::gpu_mem_info(&fb0, &tb);
     for (int sess = 0; (size_t) sess < rings_.size(); ++sess)
         if (!capture(sess, true, nullptr, h_mtp_src_, err)) return false;
-    basalt::core::gpu_mem_info(&fb1, &tb);
-    basalt::log::info("basalt dmtp", "draft graphs: %d sessions, %d KiB", (int) rings_.size(),
+    wavefire::core::gpu_mem_info(&fb1, &tb);
+    wavefire::log::info("wavefire dmtp", "draft graphs: %d sessions, %d KiB", (int) rings_.size(),
                       (int) ((fb0 - fb1) >> 10));
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

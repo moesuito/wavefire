@@ -1,22 +1,13 @@
 // src/models/qwen4exp/kernels/gdn_dec_hip.cu - single-CTA-per-value-head fused GDN decode recurrence for HIP.
-#include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
 
-#if defined(BASALT_BACKEND_HIP)
-#include "basalt/gpu/runtime.hpp"
-#include "basalt/kernels/q8_1_fm.cuh"
+#include "wavefire/gpu/runtime.hpp"
+#include "wavefire/kernels/q8_1_fm.cuh"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#endif
 
-namespace basalt::kernels {
-
-#if !defined(BASALT_BACKEND_HIP)
-
-bool dec_gdn_rec_hip_supported(const DecRecArgs&, int) { return false; }
-void dec_gdn_rec_hip(const DecRecArgs&, int, void*) {}
-
-#else
+namespace wavefire::kernels {
 
 namespace {
 
@@ -27,11 +18,7 @@ static constexpr int kStateDim = 128;
 __device__ unsigned g_gdn_key_done[64];
 
 __device__ __forceinline__ float sigmoid_of(float x) {
-#if defined(BASALT_HIP_GFX11)
-    return __builtin_amdgcn_rcpf(1.0f + __expf(-x));
-#else
     return 1.0f / (1.0f + __expf(-x));
-#endif
 }
 
 template <int MAXT>
@@ -85,7 +72,7 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     float s[32];
 #pragma unroll
     for (int r = 0; r < 32; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
         s[r] = __builtin_nontemporal_load(&base[r * row_stride]);
 #else
         s[r] = base[r * row_stride];
@@ -293,7 +280,7 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     if (in_place) {
 #pragma unroll
         for (int r = 0; r < 32; ++r) {
-#if defined(__gfx1100__) || defined(__gfx1151__) || defined(__gfx1201__)
+#if defined(__gfx1201__)
             __builtin_nontemporal_store(s[r], &base[r * row_stride]);
 #else
             base[r * row_stride] = s[r];
@@ -302,278 +289,11 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     }
 }
 
-#if defined(BASALT_HIP_GFX11)
-__device__ __forceinline__ float gdn_readlane(float v, int lane) {
-    return __uint_as_float(__builtin_amdgcn_readlane(__float_as_uint(v), lane));
-}
-
-template <int MAXT>
-struct GdnSmG11 {
-    float qn[MAXT][kStateDim];
-    float kn[MAXT][kStateDim];
-    float v[MAXT][kStateDim];
-    float g[MAXT];
-    float b[MAXT];
-    float part[2][MAXT][4];
-    float red_kv[MAXT][4][kStateDim];
-    float red_o[MAXT][4][kStateDim];
-    float wsum[MAXT][4];
-    int is_last;
-};
-
-template <int MAXT, int NJ>
-__global__ __launch_bounds__(512, 1) void rec_fused_gfx11_kernel(DecRecArgs a, int T) {
-    __shared__ GdnSmG11<MAXT> sm;
-
-    const int head = (int) blockIdx.x;
-    const int tid = (int) threadIdx.x;
-    const int rank = tid >> 7;
-    const int rg = (tid >> 5) & 3;
-    const int lane = tid & 31;
-    const int col = (rank << 5) + lane;
-    const int qh = head % a.h_k;
-    const int vr = a.h_v / a.h_k;
-    const int qk = kStateDim * a.h_k;
-    const int C = a.C;
-    const int value_dim = kStateDim * a.h_v;
-    const bool own_qk = head < a.h_k;
-    const bool in_place = MAXT == 1 && a.single_in_place;
-
-    float* const state_rw = const_cast<float*>(a.state);
-    float* const hist = state_rw + (size_t) kStateDim * a.h_v * kStateDim;
-
-    const size_t row_stride = (size_t) a.h_v * kStateDim;
-    float* const base = state_rw + ((size_t) (rg * 32) * a.h_v + head) * kStateDim + col;
-    float s[32];
-#pragma unroll
-    for (int r = 0; r < 32; ++r) s[r] = base[r * row_stride];
-
-    const int warp_id = tid >> 5;
-    if (warp_id < T) {
-        const int t = warp_id;
-        const float4* xt = reinterpret_cast<const float4*>(a.x + (size_t) t * a.n_embd);
-        const uint4* wa = reinterpret_cast<const uint4*>(a.w_alpha + (size_t) head * a.n_embd);
-        const uint4* wb = reinterpret_cast<const uint4*>(a.w_beta + (size_t) head * a.n_embd);
-        float u = 0.0f, v = 0.0f;
-#pragma unroll
-        for (int q = 0; q < NJ; ++q) {
-            const int j = lane + 32 * q;
-            const float4 xa = xt[2 * j], xb = xt[2 * j + 1];
-            const uint4 w = wa[j], z = wb[j];
-            u = fmaf(__uint_as_float(w.x << 16), xa.x, u);
-            u = fmaf(__uint_as_float(w.x & 0xffff0000u), xa.y, u);
-            u = fmaf(__uint_as_float(w.y << 16), xa.z, u);
-            u = fmaf(__uint_as_float(w.y & 0xffff0000u), xa.w, u);
-            u = fmaf(__uint_as_float(w.z << 16), xb.x, u);
-            u = fmaf(__uint_as_float(w.z & 0xffff0000u), xb.y, u);
-            u = fmaf(__uint_as_float(w.w << 16), xb.z, u);
-            u = fmaf(__uint_as_float(w.w & 0xffff0000u), xb.w, u);
-            v = fmaf(__uint_as_float(z.x << 16), xa.x, v);
-            v = fmaf(__uint_as_float(z.x & 0xffff0000u), xa.y, v);
-            v = fmaf(__uint_as_float(z.y << 16), xa.z, v);
-            v = fmaf(__uint_as_float(z.y & 0xffff0000u), xa.w, v);
-            v = fmaf(__uint_as_float(z.z << 16), xb.x, v);
-            v = fmaf(__uint_as_float(z.z & 0xffff0000u), xb.y, v);
-            v = fmaf(__uint_as_float(z.w << 16), xb.z, v);
-            v = fmaf(__uint_as_float(z.w & 0xffff0000u), xb.w, v);
-        }
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) {
-            u += __shfl_xor_sync(0xffffffffu, u, off);
-            v += __shfl_xor_sync(0xffffffffu, v, off);
-        }
-        if (lane == 0) {
-            const float be = sigmoid_of(v);
-            const float g = u + a.dt[head];
-            const float sp = g > 20.0f ? g : log1pf(__expf(g));
-            const float al = sp * a.ssm_a[head];
-            sm.g[t] = al;
-            sm.b[t] = be;
-            if (!in_place) {
-                if (a.gate != nullptr) a.gate[(size_t) t * a.h_v + head] = al;
-                if (a.beta != nullptr) a.beta[(size_t) t * a.h_v + head] = be;
-            }
-        }
-    }
-
-    float hq[3], hk[3], xq[MAXT], xk[MAXT];
-    int cq = 0, ck = 0;
-    if (rank == 0) {
-        const int d = tid;
-        cq = qh * kStateDim + d;
-        ck = qk + qh * kStateDim + d;
-        float wq[4], wk[4];
-        const float4 wq4 = *reinterpret_cast<const float4*>(a.conv_w + cq * 4);
-        const float4 wk4 = *reinterpret_cast<const float4*>(a.conv_w + ck * 4);
-        wq[0] = wq4.x; wq[1] = wq4.y; wq[2] = wq4.z; wq[3] = wq4.w;
-        wk[0] = wk4.x; wk[1] = wk4.y; wk[2] = wk4.z; wk[3] = wk4.w;
-#pragma unroll
-        for (int j = 0; j < 3; ++j) {
-            hq[j] = hist[cq * 3 + j];
-            hk[j] = hist[ck * 3 + j];
-        }
-#pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            xq[t] = t < T ? a.qkv[(size_t) t * C + cq] : 0.0f;
-            xk[t] = t < T ? a.qkv[(size_t) t * C + ck] : 0.0f;
-        }
-#pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            if (t >= T) break;
-            const float yqt = conv_silu_seq<MAXT>(hq, wq, xq, t);
-            const float ykt = conv_silu_seq<MAXT>(hk, wk, xk, t);
-            sm.qn[t][d] = yqt;
-            sm.kn[t][d] = ykt;
-            float sq = yqt * yqt, sk = ykt * ykt;
-#pragma unroll
-            for (int off = 16; off > 0; off >>= 1) {
-                sq += __shfl_xor_sync(0xffffffffu, sq, off);
-                sk += __shfl_xor_sync(0xffffffffu, sk, off);
-            }
-            if (lane == 0) {
-                sm.part[0][t][rg] = sq;
-                sm.part[1][t][rg] = sk;
-            }
-        }
-    } else if (rank == 1) {
-        const int d = tid - kStateDim;
-        const int cv = 2 * qk + head * kStateDim + d;
-        float wv[4], hv[3], xv[MAXT];
-        const float4 wv4 = *reinterpret_cast<const float4*>(a.conv_w + cv * 4);
-        wv[0] = wv4.x; wv[1] = wv4.y; wv[2] = wv4.z; wv[3] = wv4.w;
-#pragma unroll
-        for (int j = 0; j < 3; ++j) hv[j] = hist[cv * 3 + j];
-#pragma unroll
-        for (int t = 0; t < MAXT; ++t) xv[t] = t < T ? a.qkv[(size_t) t * C + cv] : 0.0f;
-#pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            if (t >= T) break;
-            const float yvt = conv_silu_seq<MAXT>(hv, wv, xv, t);
-            sm.v[t][d] = yvt;
-            if (!in_place && a.h != nullptr) a.h[(size_t) t * C + cv] = yvt;
-        }
-        if (in_place) {
-            hist[cv * 3 + 0] = hv[1];
-            hist[cv * 3 + 1] = hv[2];
-            hist[cv * 3 + 2] = xv[0];
-        }
-    }
-
-    __syncthreads();
-
-    if (in_place && tid == 0) {
-        int last = 1;
-        if (vr > 1) {
-            last = (atomicAdd(&g_gdn_key_done[qh], 1u) == (unsigned) (vr - 1)) ? 1 : 0;
-            if (last) g_gdn_key_done[qh] = 0u;
-        }
-        sm.is_last = last;
-    }
-    if (rank == 0) {
-        const int d = tid;
-#pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            if (t >= T) break;
-            const float ssq = sm.part[0][t][0] + sm.part[0][t][1] + sm.part[0][t][2] + sm.part[0][t][3];
-            const float ssk = sm.part[1][t][0] + sm.part[1][t][1] + sm.part[1][t][2] + sm.part[1][t][3];
-            const float yqn = sm.qn[t][d] * rsqrtf(ssq + a.eps);
-            const float ykn = sm.kn[t][d] * rsqrtf(ssk + a.eps);
-            sm.qn[t][d] = yqn;
-            sm.kn[t][d] = ykn;
-            if (!in_place && own_qk && a.h != nullptr) {
-                a.h[(size_t) t * C + cq] = yqn;
-                a.h[(size_t) t * C + ck] = ykn;
-            }
-        }
-    }
-
-    __syncthreads();
-
-    if (in_place && sm.is_last && rank == 0) {
-        hist[cq * 3 + 0] = hq[1];
-        hist[cq * 3 + 1] = hq[2];
-        hist[cq * 3 + 2] = xq[0];
-        hist[ck * 3 + 0] = hk[1];
-        hist[ck * 3 + 1] = hk[2];
-        hist[ck * 3 + 2] = xk[0];
-    }
-
-    const float inv_sqrt_d = rsqrtf((float) kStateDim);
-#pragma unroll 1
-    for (int t = 0; t < T; ++t) {
-        const float g = __expf(sm.g[t]);
-        const float be = sm.b[t];
-        const float kl = sm.kn[t][rg * 32 + lane], ql = sm.qn[t][rg * 32 + lane];
-        float kv = 0.0f;
-#pragma unroll
-        for (int r = 0; r < 32; ++r) kv = fmaf(s[r], gdn_readlane(kl, r), kv);
-        sm.red_kv[t][rg][col] = kv;
-        __syncthreads();
-        const float kv_all = sm.red_kv[t][0][col] + sm.red_kv[t][1][col] + sm.red_kv[t][2][col] + sm.red_kv[t][3][col];
-        const float delta = (sm.v[t][col] - g * kv_all) * be;
-        float o = 0.0f;
-#pragma unroll
-        for (int r = 0; r < 32; ++r) {
-            s[r] = fmaf(g, s[r], gdn_readlane(kl, r) * delta);
-            o = fmaf(s[r], gdn_readlane(ql, r), o);
-        }
-        sm.red_o[t][rg][col] = o;
-    }
-    __syncthreads();
-    float oc[2] = {0.0f, 0.0f};
-#pragma unroll
-    for (int i = 0; i < (MAXT + 3) / 4; ++i) {
-        const int t = rg + 4 * i;
-        if (t >= T) break;
-        oc[i] = (sm.red_o[t][0][col] + sm.red_o[t][1][col] + sm.red_o[t][2][col] + sm.red_o[t][3][col]) * inv_sqrt_d;
-        float sq = oc[i] * oc[i];
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, off);
-        if (lane == 0) sm.wsum[t][rank] = sq;
-    }
-    __syncthreads();
-#pragma unroll
-    for (int i = 0; i < (MAXT + 3) / 4; ++i) {
-        const int t = rg + 4 * i;
-        if (t >= T) break;
-        const float ss = sm.wsum[t][0] + sm.wsum[t][1] + sm.wsum[t][2] + sm.wsum[t][3];
-        const float scale = rsqrtf(ss / (float) kStateDim + a.eps);
-        const float zv = a.z[(size_t) t * value_dim + head * kStateDim + col];
-        const float act = (a.gate_act == GdnGate::Silu ? zv : 1.0f) * sigmoid_of(zv);
-        const float yv = oc[i] * scale * a.gamma[col] * act;
-        q8_1_store_fm(yv, reinterpret_cast<Q81Fm*>(a.yq), (size_t) t * (value_dim / 32) + head * 4 + rank, lane);
-    }
-
-    if (in_place) {
-#pragma unroll
-        for (int r = 0; r < 32; ++r) base[r * row_stride] = s[r];
-    }
-}
-
-bool gdn_g11_on() {
-    static const int is_g11 = [] {
-        int dev = 0;
-        (void) hipGetDevice(&dev);
-        hipDeviceProp_t prop{};
-        return (hipGetDeviceProperties(&prop, dev) == hipSuccess && prop.major == 11) ? 1 : 0;
-    }();
-    if (!is_g11) return false;
-    const char* e = std::getenv("BASALT_GDN_DEC_G11");
-    return e == nullptr || std::atoi(e) != 0;
-}
-#endif
 
 template <int MAXT>
 void launch_nj(const DecRecArgs& a, int T, hipStream_t st) {
     const dim3 grid((unsigned) a.h_v);
     const dim3 block(512);
-#if defined(BASALT_HIP_GFX11)
-    if (gdn_g11_on() && (a.n_embd == 2048 || a.n_embd == 2560)) {
-        if (a.n_embd == 2048) rec_fused_gfx11_kernel<MAXT, 8><<<grid, block, 0, st>>>(a, T);
-        else rec_fused_gfx11_kernel<MAXT, 10><<<grid, block, 0, st>>>(a, T);
-        return;
-    }
-#endif
     switch (a.n_embd) {
         case 2048: rec_fused_hip_kernel<MAXT, 8><<<grid, block, 0, st>>>(a, T); break;
         case 2560: rec_fused_hip_kernel<MAXT, 10><<<grid, block, 0, st>>>(a, T); break;
@@ -603,6 +323,5 @@ void dec_gdn_rec_hip(const DecRecArgs& a, int n_tok, void* stream) {
     else launch_nj<16>(a, n_tok, st);
 }
 
-#endif
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

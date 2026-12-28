@@ -7,8 +7,8 @@
 // window and a chunk, so the chunk's keys go straight to their cells.
 #pragma once
 
-#include "basalt/models/museglimmer/kernels.hpp"
-#include "basalt/models/museglimmer/stq_dense.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 #include "models/museglimmer/split_blas.hpp"
 
 #include <cuda_runtime.h>
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 class MuseGlimmerModel;
 struct Geometry;
@@ -77,11 +77,6 @@ private:
     /// cores.
     void product(const Mat& w, float* y, int64_t ld, const void* act, int rows, cudaStream_t st);
 
-    /// gfx11: the products take FP16 activations (kernels/prompt_g11.cu), in buffers that are dead at the time.
-    bool mx_ = false;
-    std::vector<float> f_attn_, f_ffn_, f_down_;                // each layer's factor of its FP16 inputs (powers of two)
-    bool factors(std::string& err);
-
     const MuseGlimmerModel* m_ = nullptr;
     void* base_ = nullptr;
     int32_t* io_h_ = nullptr;          // pinned: tokens [chunk], positions [chunk]
@@ -103,7 +98,6 @@ private:
     cudaStream_t main_st_ = nullptr;
     cudaEvent_t tap_sent_ = nullptr, tap_used_ = nullptr;       // a tap's rows on the main card, and taken there
     void* blas_ws_ = nullptr;
-    size_t idle_ = 0;   // bytes from tmp_ on that a layer's attention may use (tmp_, mlp_, wb_)
     float* zero_ = nullptr;                                     // the products' beta
     float* dacc_ = nullptr;                                     // with a drafter: the chunk's tap sum [C][E]
     void* dact_ = nullptr;                                      // and its bf16 rows [C][E] (a tap's, then the context's)
@@ -113,4 +107,4 @@ private:
     cudaStream_t beside_ = nullptr;
 };
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

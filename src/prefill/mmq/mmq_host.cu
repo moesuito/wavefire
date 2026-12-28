@@ -1,21 +1,18 @@
 // The host side of the MMQ kernels: error reporting, the properties of each device and the cache of scratch buffers
 // that the stream-k fixup of a launch takes from, and the explicit load of a kernel.
 #include "mmq_common.cuh"
-#include "basalt/core/device.hpp"
-#include "basalt/core/on_device.hpp"
+#include "wavefire/core/device.hpp"
+#include "wavefire/core/on_device.hpp"
 
-#if !defined(BASALT_BACKEND_HIP)
-#include <cuda.h>
-#endif
 
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
-#include "basalt/log.hpp"
+#include "wavefire/log.hpp"
 
 [[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
-    basalt::log::error("basalt", "mmq: %s: %s\n  in %s at %s:%d", msg, stmt, func, file, line);
+    wavefire::log::error("wavefire", "mmq: %s: %s\n  in %s at %s:%d", msg, stmt, func, file, line);
     std::abort();
 }
 
@@ -26,25 +23,7 @@ int ggml_cuda_get_device() {
 }
 
 void ggml_cuda_func_load(const void * symbol) {
-#if defined(BASALT_BACKEND_HIP)
     (void) symbol;
-#else
-    using Load = CUresult (CUDAAPI *)(CUfunction);
-    static const Load load = [] {
-        void * p = nullptr;
-        cudaDriverEntryPointQueryResult q{};
-        if (cudaGetDriverEntryPointByVersion("cuFuncLoad", &p, 12040, cudaEnableDefault, &q) != cudaSuccess ||
-            q != cudaDriverEntryPointSuccess) {
-            (void) cudaGetLastError();
-            p = nullptr;
-        }
-        return (Load) p;
-    }();
-    cudaFunction_t f = nullptr;
-    CUDA_CHECK(cudaGetFuncBySymbol(&f, symbol));
-    if (load == nullptr || load((CUfunction) f) != CUDA_SUCCESS)
-        GGML_ABORT("cannot load a kernel (cuFuncLoad)");
-#endif
 }
 
 const ggml_cuda_device_info & ggml_cuda_info() {
@@ -62,12 +41,8 @@ const ggml_cuda_device_info & ggml_cuda_info() {
                 return v;
             };
             auto & d = in.devices[id];
-#if defined(BASALT_BACKEND_HIP)
             d.smpbo = (size_t) attr(hipDeviceAttributeMaxSharedMemoryPerBlock);
-#else
-            d.smpbo = (size_t) attr(cudaDevAttrMaxSharedMemoryPerBlockOptin);
-#endif
-            d.nsm = basalt::core::plan_sms(id);   // the stream-k split: the planning card's, so a stage computes its bits
+            d.nsm = wavefire::core::plan_sms(id);   // the stream-k split: the planning card's, so a stage computes its bits
             d.warp_size = attr(cudaDevAttrWarpSize);
         }
         return in;
@@ -87,7 +62,7 @@ struct CachingPool : ggml_cuda_pool {
         std::lock_guard<std::mutex> lk(mu);
         for (auto & b : bufs)
             if (!b.used && b.size >= size) { b.used = true; *actual_size = b.size; return b.p; }
-        const basalt::core::OnDevice od(device);
+        const wavefire::core::OnDevice od(device);
         void * p = nullptr;
         CUDA_CHECK(cudaMalloc(&p, size));
         bufs.push_back({p, size, true});
@@ -100,7 +75,7 @@ struct CachingPool : ggml_cuda_pool {
             if (b.p == ptr) { b.used = false; return; }
     }
     ~CachingPool() override {
-        const basalt::core::OnDevice od(device);
+        const wavefire::core::OnDevice od(device);
         for (auto & b : bufs) cudaFree(b.p);
     }
 };

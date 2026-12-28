@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ALL_RDNA_ARCHS="gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
+RDNA4_ARCHS="gfx1200;gfx1201"
 MIN_CMAKE_VERSION="3.30.0"
 
 ARCH=""
-ALL_RDNA=0
 MODELS="all"
 BUILD_DIR="build-hip"
 PRESET=""
@@ -16,13 +15,11 @@ usage() {
 Usage: ./scripts/install.sh [options]
 
 Options:
-  --arch <targets>     Explicit HIP GPU target(s), semicolon-separated (e.g. gfx1201)
-  --all-rdna           Build fat binary for all supported RDNA 2 / 3 / 3.5 / 4 GPUs:
-                       gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
-  --models <list>      Value for -DBASALT_MODELS (default: all)
+  --arch <targets>     HIP GPU target(s), semicolon-separated: gfx1200, gfx1201 (default: the cards found here)
+  --models <list>      Value for -DWAVEFIRE_MODELS (default: all)
   --build-dir <dir>    Build directory when configuring directly (default: build-hip)
   --preset <name>      Use a specific CMake configure/build preset (e.g. hip-release)
-  --skip-doctor        Skip running 'bin/caldera doctor' after build
+  --skip-doctor        Skip running 'bin/wavefire-device' after build
   -h, --help           Show this help message
 EOF
 }
@@ -33,7 +30,7 @@ die() {
 }
 
 info() {
-  echo "[caldera] $*"
+  echo "[wavefire] $*"
 }
 
 version_ge() {
@@ -57,10 +54,6 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || die "--arch requires a value"
       ARCH="$2"
       shift 2
-      ;;
-    --all-rdna)
-      ALL_RDNA=1
-      shift
       ;;
     --models)
       [[ $# -ge 2 ]] || die "--models requires a value"
@@ -169,7 +162,7 @@ detect_gpu_archs() {
     [[ -n "${line}" ]] || continue
     [[ "${line}" == "gfx000" ]] && continue
     case "${line}" in
-      gfx1030|gfx1031|gfx1032|gfx1100|gfx1101|gfx1102|gfx1103|gfx1150|gfx1151|gfx1200|gfx1201)
+      gfx1200|gfx1201)
         local dup=0 existing
         for existing in "${found[@]:-}"; do
           if [[ "${existing}" == "${line}" ]]; then
@@ -192,17 +185,14 @@ detect_gpu_archs() {
   echo "${found[*]}"
 }
 
-if [[ "${ALL_RDNA}" -eq 1 ]]; then
-  TARGET_ARCHS="${ALL_RDNA_ARCHS}"
-  info "target architectures (--all-rdna): ${TARGET_ARCHS}"
-elif [[ -n "${ARCH}" ]]; then
+if [[ -n "${ARCH}" ]]; then
   TARGET_ARCHS="${ARCH}"
   info "target architectures (--arch): ${TARGET_ARCHS}"
 else
   if TARGET_ARCHS="$(detect_gpu_archs)"; then
     info "auto-detected GPU target(s): ${TARGET_ARCHS}"
   else
-    die "no supported RDNA 2 / 3 / 3.5 / 4 GPU detected via rocm_agent_enumerator. Pass --arch <gfx...> or --all-rdna."
+    die "no RDNA 4 GPU detected via rocm_agent_enumerator. Pass --arch \"${RDNA4_ARCHS}\" to build without the card."
   fi
 fi
 
@@ -212,9 +202,9 @@ if [[ -n "${CMAKE_PREFIX_PATH:-}" ]]; then
   PREFIX_ARG="${ROCM_PATH};${CMAKE_PREFIX_PATH//:/;}"
 fi
 CMAKE_COMMON_ARGS=(
-  "-DBASALT_BACKEND=HIP"
-  "-DBASALT_MODELS=${MODELS}"
-  "-DBASALT_HIP_ARCHES=${TARGET_ARCHS}"
+  "-DWAVEFIRE_BACKEND=HIP"
+  "-DWAVEFIRE_MODELS=${MODELS}"
+  "-DWAVEFIRE_HIP_ARCHES=${TARGET_ARCHS}"
   "-DCMAKE_HIP_ARCHITECTURES=${TARGET_ARCHS}"
   "-DGPU_TARGETS=${TARGET_ARCHS}"
   "-DCMAKE_HIP_COMPILER=${HIP_CLANG}"
@@ -235,19 +225,8 @@ else
   cmake --build "${BUILD_DIR}"
 fi
 
-# 4. Create caldera convenience symlinks alongside basalt binaries.
-mkdir -p "${REPO_ROOT}/bin"
-if [[ -x "${REPO_ROOT}/bin/basalt" ]]; then
-  ln -sfn basalt "${REPO_ROOT}/bin/caldera"
-  info "linked bin/caldera -> basalt"
-else
-  die "expected executable bin/basalt not found after build"
-fi
-
-if [[ -x "${REPO_ROOT}/bin/basalt-bench" ]]; then
-  ln -sfn basalt-bench "${REPO_ROOT}/bin/caldera-bench"
-  info "linked bin/caldera-bench -> basalt-bench"
-fi
+# 4. Check that the build put the engine in bin.
+[[ -x "${REPO_ROOT}/bin/wavefire" ]] || die "expected executable bin/wavefire not found after build"
 
 # 5. Ensure Python server environment exists when uv is available.
 if [[ ! -d "${REPO_ROOT}/.venv" ]] && command -v uv >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/pyproject.toml" ]]; then
@@ -256,11 +235,11 @@ if [[ ! -d "${REPO_ROOT}/.venv" ]] && command -v uv >/dev/null 2>&1 && [[ -f "${
 fi
 
 # 6. Verify machine setup.
-if [[ "${SKIP_DOCTOR}" -eq 0 && -x "${REPO_ROOT}/bin/basalt-device" ]]; then
-  info "running bin/basalt-device"
-  "${REPO_ROOT}/bin/basalt-device"
+if [[ "${SKIP_DOCTOR}" -eq 0 && -x "${REPO_ROOT}/bin/wavefire-device" ]]; then
+  info "running bin/wavefire-device"
+  "${REPO_ROOT}/bin/wavefire-device"
 else
   info "skipping device check (--skip-doctor)"
 fi
 
-info "install complete. Start the server with: bin/caldera serve --config examples/config-16gb.json"
+info "install complete. Start the server with: bin/wavefire serve --config examples/config-16gb.json"

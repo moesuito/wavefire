@@ -3,9 +3,9 @@
 // window reaches; the widest windows' time per launch is printed.  Qwen4-35B-A3B's router with the shared expert's gate as
 // its last row (256 + 1 rows of 2048) is also checked against double at 1 to 64 tokens; --router times just that.
 //   mmvf_multi_parity [iters | --router]
-#include "basalt/kernels/bf16_gemv.hpp"
+#include "wavefire/kernels/bf16_gemv.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -16,7 +16,7 @@
 #include <random>
 #include <vector>
 
-namespace k = basalt::kernels;
+namespace k = wavefire::kernels;
 
 namespace {
 void ck(cudaError_t e, const char* w) {

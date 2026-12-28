@@ -2,7 +2,7 @@
 // global layers' cells, the KV pool's growth and trim.
 #include "models/museglimmer/session_internal.hpp"
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 size_t Session::running_bytes() const {
     size_t n = 0;
@@ -189,4 +189,4 @@ std::string Session::kv_pool_line() const {
 }
 
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

@@ -1,7 +1,7 @@
 /* Web UI language support.
 
    Each locale is a dictionary file (web/i18n-<code>.js) in the
-   BASALT_LOCALES shape. Every dictionary is loaded with a classic
+   WAVEFIRE_LOCALES shape. Every dictionary is loaded with a classic
    <script> tag before this file; all of them run before the deferred
    app/monitor scripts, so BTI18N is ready when they start. This file
    selects the locale and builds BTI18N from its dictionary.
@@ -26,7 +26,7 @@
    can reorder words freely. */
 'use strict';
 (function () {
-  var locales = window.BASALT_LOCALES || {};
+  var locales = window.WAVEFIRE_LOCALES || {};
   var tags = { en: 'en-US', es: 'es-ES', it: 'it-IT', ru: 'ru-RU', zh: 'zh-CN' };
   var stored = localStorage.getItem('basalt-lang');
   var browser = (navigator.language || '').toLowerCase().split('-')[0];

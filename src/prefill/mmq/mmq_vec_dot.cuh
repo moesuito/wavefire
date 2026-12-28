@@ -11,12 +11,6 @@ using namespace ggml_cuda_mma;
 
 #include "mmq.cuh"
 
-#if defined(__HIPCC__) && (defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12))
-#define BASALT_MMQ_HIP_WMMA 1
-#if defined(BASALT_HIP_GFX12)
-#define BASALT_MMQ_HIP_GFX12 1
-#endif
-
 typedef int mmq_v2i32 __attribute__((ext_vector_type(2)));
 typedef int mmq_v4i32 __attribute__((ext_vector_type(4)));
 typedef int mmq_v8i32 __attribute__((ext_vector_type(8)));
@@ -47,11 +41,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_wmma(
     for (int n = 0; n < ntx; ++n) {
 #pragma unroll
         for (int r = 0; r < 8; ++r) {
-#if defined(BASALT_MMQ_HIP_GFX12)
             const int i = i0 + n * 16 + lh * 8 + r;
-#else
-            const int i = i0 + n * 16 + lh + 2 * r;
-#endif
 #pragma unroll
             for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_0) {
                 dA[n][r][k01 / QI8_0] = x_df[i * sram_stride + (k00 + k01) / QI8_0];
@@ -69,28 +59,16 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_wmma(
             const float dB = (ds_layout == MMQ_Q8_1_DS_LAYOUT_D4)
                 ?             y_df[(j0 + l16) * MMQ_TILE_Y_K + k01 / QI8_1]
                 : __low2float(y_ds[(j0 + l16) * MMQ_TILE_Y_K + k01 / QI8_1]);
-#if defined(BASALT_MMQ_HIP_GFX12)
             const mmq_v2i32 vb0 = {yp[lh * 2 + 0], yp[lh * 2 + 1]};
             const mmq_v2i32 vb1 = {yp[4 + lh * 2 + 0], yp[4 + lh * 2 + 1]};
-#else
-            const mmq_v4i32 vb0 = {yp[0], yp[1], yp[2], yp[3]};
-            const mmq_v4i32 vb1 = {yp[4], yp[5], yp[6], yp[7]};
-#endif
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
                 const int * xp = x_qs + (i0 + n * 16 + l16) * sram_stride + k0;
                 mmq_v8i32 ci = {0, 0, 0, 0, 0, 0, 0, 0};
-#if defined(BASALT_MMQ_HIP_GFX12)
                 const mmq_v2i32 va0 = {xp[lh * 2 + 0], xp[lh * 2 + 1]};
                 const mmq_v2i32 va1 = {xp[4 + lh * 2 + 0], xp[4 + lh * 2 + 1]};
                 ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va0, true, vb0, ci, false);
                 ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va1, true, vb1, ci, false);
-#else
-                const mmq_v4i32 va0 = {xp[0], xp[1], xp[2], xp[3]};
-                const mmq_v4i32 va1 = {xp[4], xp[5], xp[6], xp[7]};
-                ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va0, true, vb0, ci, false);
-                ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va1, true, vb1, ci, false);
-#endif
                 float * sp = sum + ((j0 / 16) + n) * 8;
 #pragma unroll
                 for (int r = 0; r < 8; ++r) {
@@ -126,28 +104,15 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_1_q8_1_wmma(
         const int k0 = k00 + k01;
         const int kb = k01 / QI8_1;
         half2 dmA[ntx][8];
-#if defined(BASALT_MMQ_HIP_GFX12)
         mmq_v2i32 va0[ntx], va1[ntx];
-#else
-        mmq_v4i32 va0[ntx], va1[ntx];
-#endif
 #pragma unroll
         for (int n = 0; n < ntx; ++n) {
             const int * xp = x_qs + (i0 + n * 16 + l16) * sram_stride + k0;
-#if defined(BASALT_MMQ_HIP_GFX12)
             va0[n] = {xp[lh * 2 + 0], xp[lh * 2 + 1]};
             va1[n] = {xp[4 + lh * 2 + 0], xp[4 + lh * 2 + 1]};
-#else
-            va0[n] = {xp[0], xp[1], xp[2], xp[3]};
-            va1[n] = {xp[4], xp[5], xp[6], xp[7]};
-#endif
 #pragma unroll
             for (int r = 0; r < 8; ++r) {
-#if defined(BASALT_MMQ_HIP_GFX12)
                 const int i = i0 + n * 16 + lh * 8 + r;
-#else
-                const int i = i0 + n * 16 + lh + 2 * r;
-#endif
                 dmA[n][r] = x_dm[i * sram_stride + k0 / QI8_1];
             }
         }
@@ -156,23 +121,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_1_q8_1_wmma(
         for (int j0 = 0; j0 < J; j0 += ntx * 16) {
             const int * yp = y_qs + (j0 + l16) * MMQ_TILE_Y_K + k01;
             const float2 dsB = __half22float2(y_dm[(j0 + l16) * MMQ_TILE_Y_K + kb]);
-#if defined(BASALT_MMQ_HIP_GFX12)
             const mmq_v2i32 vb0 = {yp[lh * 2 + 0], yp[lh * 2 + 1]};
             const mmq_v2i32 vb1 = {yp[4 + lh * 2 + 0], yp[4 + lh * 2 + 1]};
-#else
-            const mmq_v4i32 vb0 = {yp[0], yp[1], yp[2], yp[3]};
-            const mmq_v4i32 vb1 = {yp[4], yp[5], yp[6], yp[7]};
-#endif
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
                 mmq_v8i32 ci = {0, 0, 0, 0, 0, 0, 0, 0};
-#if defined(BASALT_MMQ_HIP_GFX12)
                 ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va0[n], true, vb0, ci, false);
                 ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va1[n], true, vb1, ci, false);
-#else
-                ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va0[n], true, vb0, ci, false);
-                ci = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va1[n], true, vb1, ci, false);
-#endif
                 float * sp = sum + ((j0 / 16) + n) * 8;
 #pragma unroll
                 for (int r = 0; r < 8; ++r) {
@@ -210,28 +165,15 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_wmma(
         const int k0 = k00 + k01;
         const int kb = k01 / QI8_1;
         float dA0[ntx][8], dA1[ntx][8];
-#if defined(BASALT_MMQ_HIP_GFX12)
         mmq_v2i32 va0[ntx], va1[ntx];
-#else
-        mmq_v4i32 va0[ntx], va1[ntx];
-#endif
 #pragma unroll
         for (int n = 0; n < ntx; ++n) {
             const int * xp = x_qs + (i0 + n * 16 + l16) * sram_stride + k0;
-#if defined(BASALT_MMQ_HIP_GFX12)
             va0[n] = {xp[lh * 2 + 0], xp[lh * 2 + 1]};
             va1[n] = {xp[4 + lh * 2 + 0], xp[4 + lh * 2 + 1]};
-#else
-            va0[n] = {xp[0], xp[1], xp[2], xp[3]};
-            va1[n] = {xp[4], xp[5], xp[6], xp[7]};
-#endif
 #pragma unroll
             for (int r = 0; r < 8; ++r) {
-#if defined(BASALT_MMQ_HIP_GFX12)
                 const int i = i0 + n * 16 + lh * 8 + r;
-#else
-                const int i = i0 + n * 16 + lh + 2 * r;
-#endif
                 dA0[n][r] = x_df[i * sram_stride + (k0 + 0) / 4];
                 dA1[n][r] = x_df[i * sram_stride + (k0 + 4) / 4];
             }
@@ -241,24 +183,14 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_wmma(
         for (int j0 = 0; j0 < J; j0 += ntx * 16) {
             const int * yp = y_qs + (j0 + l16) * MMQ_TILE_Y_K + k01;
             const float dB = y_df[(j0 + l16) * MMQ_TILE_Y_K + kb];
-#if defined(BASALT_MMQ_HIP_GFX12)
             const mmq_v2i32 vb0 = {yp[lh * 2 + 0], yp[lh * 2 + 1]};
             const mmq_v2i32 vb1 = {yp[4 + lh * 2 + 0], yp[4 + lh * 2 + 1]};
-#else
-            const mmq_v4i32 vb0 = {yp[0], yp[1], yp[2], yp[3]};
-            const mmq_v4i32 vb1 = {yp[4], yp[5], yp[6], yp[7]};
-#endif
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
                 mmq_v8i32 ci0 = {0, 0, 0, 0, 0, 0, 0, 0};
                 mmq_v8i32 ci1 = {0, 0, 0, 0, 0, 0, 0, 0};
-#if defined(BASALT_MMQ_HIP_GFX12)
                 ci0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va0[n], true, vb0, ci0, false);
                 ci1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, va1[n], true, vb1, ci1, false);
-#else
-                ci0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va0[n], true, vb0, ci0, false);
-                ci1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, va1[n], true, vb1, ci1, false);
-#endif
                 float * sp = sum + ((j0 / 16) + n) * 8;
 #pragma unroll
                 for (int r = 0; r < 8; ++r) {
@@ -268,7 +200,6 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_wmma(
         }
     }
 }
-#endif
 
 template <ggml_type type, int J, bool fallback, mmq_q8_1_ds_layout ds_layout>
 static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma(
@@ -571,7 +502,6 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
     const int i0 = (threadIdx.y / ntx) * (ntx*tile_A::I);
 
-#if defined(__HIPCC__)
 #pragma unroll 1
     for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QR3_K*VDR_Q3_K_Q8_1_MMQ) {
         tile_A A0[ntx], A1[ntx];
@@ -618,62 +548,4 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             }
         }
     }
-#else
-    tile_A  A[ntx][8];
-    float  dA[ntx][tile_C::ne/2][8];
-
-#pragma unroll
-    for (int n = 0; n < ntx; ++n) {
-#pragma unroll
-        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += 8) {
-            const int k0 = k00 + k01;
-
-            load_ldmatrix(((tile_A_8 *) A[n])[k01/8], x_qs + (i0 + n*tile_A::I)*sram_stride + k0, sram_stride);
-        }
-
-#pragma unroll
-        for (int l = 0; l < tile_C::ne/2; ++l) {
-            const int i = i0 + n*tile_C::I + tile_C::get_i(2*l);
-
-#pragma unroll
-            for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += 4) {
-                const int k0 = k00 + k01;
-
-                dA[n][l][k01/4] = x_df[i*sram_stride + k0/4];
-            }
-        }
-    }
-
-#pragma unroll
-    for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
-#pragma unroll
-        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QR3_K*VDR_Q3_K_Q8_1_MMQ) {
-            tile_B B[2];
-            float dB[tile_C::ne/2];
-
-            // Here load_generic is faster than load_ldmatrix.
-            load_generic(B[0], y_qs + j0*MMQ_TILE_Y_K + (k01 + 0),         MMQ_TILE_Y_K);
-            load_generic(B[1], y_qs + j0*MMQ_TILE_Y_K + (k01 + tile_B::J), MMQ_TILE_Y_K);
-
-#pragma unroll
-            for (int l = 0; l < tile_C::ne/2; ++l) {
-                const int j = j0 + tile_C::get_j(l);
-
-                dB[l] = y_df[j*MMQ_TILE_Y_K + k01/QI8_1];
-            }
-
-#pragma unroll
-            for (int n = 0; n < ntx; ++n) {
-                tile_C C[2];
-                mma(C[0], A[n][k01/4 + 0], B[0]);
-                mma(C[1], A[n][k01/4 + 1], B[1]);
-
-#pragma unroll
-                for (int l = 0; l < tile_C::ne; ++l) {
-                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dB[l%2]*(C[0].x[l]*dA[n][l/2][k01/4 + 0] + C[1].x[l]*dA[n][l/2][k01/4 + 1]);
-                }
-            }
-        }
-    }
-#endif
 }

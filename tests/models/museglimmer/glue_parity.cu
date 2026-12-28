@@ -1,9 +1,9 @@
 // tests/models/museglimmer/glue_parity.cu - Muse Glimmer's glue kernels (add_norm, add_norm_pack, ffn_end) and the decode
 // attention's merge against plain references (a thread per value walking the row in a loop, thread 0 walking the chunks):
 // the same bits, at window widths and at a prompt chunk's rows.
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "wavefire/kernels/bf16_bits.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -15,7 +15,7 @@
 #include <random>
 #include <vector>
 
-namespace mg = basalt::models::museglimmer;
+namespace mg = wavefire::models::museglimmer;
 
 namespace {
 
@@ -68,7 +68,7 @@ __global__ void ref_ffn_end(mg::FfnEnd f, int width) {
     const float in = 1.0f / sqrtf(ref_block_sum<kRefEnd>(ss) / (float) width + f.eps);
     for (int i = threadIdx.x; i < width; i += kRefEnd) {
         const float v = b[i] * in * f.next_w[i];
-        if (f.act) static_cast<uint16_t*>(f.act)[(size_t) r * width + i] = basalt::kernels::bf16_from_f32(v);
+        if (f.act) static_cast<uint16_t*>(f.act)[(size_t) r * width + i] = wavefire::kernels::bf16_from_f32(v);
         if (f.xn) f.xn[(size_t) r * width + i] = v;
     }
 }
@@ -104,7 +104,7 @@ __global__ void ref_merge(const float* scratch, const int32_t* pos, const float*
         float A = 0.f;
         for (int c = 0; c < chunks; ++c) A += part[(size_t) c * hd + d] * wt[c];
         const float gt = gate[(size_t) r * ld_gate + (size_t) head * hd + d];
-        act[((size_t) r * n_head + head) * hd + d] = basalt::kernels::bf16_from_f32(A * inv_l * (1.0f / (1.0f + expf(-gt))));
+        act[((size_t) r * n_head + head) * hd + d] = wavefire::kernels::bf16_from_f32(A * inv_l * (1.0f / (1.0f + expf(-gt))));
     }
 }
 
@@ -157,7 +157,7 @@ void glue(int rows, std::mt19937& g) {
     cudaMemcpy(xa, x0.data(), n * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(xb, x0.data(), n * 4, cudaMemcpyHostToDevice);
     ref_add_norm<<<rows, kRef>>>(xa, dy, dw, 1e-8f, E);
-    basalt::kernels::wgemm::norm_pack(xa, dw2, 1e-5f, E, rows, aa, nullptr, nullptr);
+    wavefire::kernels::wgemm::norm_pack(xa, dw2, 1e-5f, E, rows, aa, nullptr, nullptr);
     mg::add_norm_pack(xb, dy, dw, 1e-8f, dw2, 1e-5f, ab, rows, E, nullptr);
     ok("add_norm_pack x", rows, xa, xb, n * 4);
     ok("add_norm_pack act", rows, aa, ab, n * 2);

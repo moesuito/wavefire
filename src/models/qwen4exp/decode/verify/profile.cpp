@@ -1,13 +1,13 @@
-#include "basalt/core/device_copy.hpp"
+#include "wavefire/core/device_copy.hpp"
 #include "common.hpp"
-#include "basalt/core/load_progress.hpp"
-#include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
-#include "basalt/platform/compiler.hpp"
-#include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/pdl.hpp"
-#include "basalt/core/progress.hpp"
-#include "basalt/log.hpp"
+#include "wavefire/core/load_progress.hpp"
+#include "wavefire/models/qwen4exp/decode/verify.hpp"
+#include "wavefire/models/qwen4exp/decode/gdn_head_split.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/core/peer_experts.hpp"
+#include "wavefire/kernels/pdl.hpp"
+#include "wavefire/core/progress.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
+namespace wavefire::core {
 using namespace verify_detail;
 
 std::string Verifier::profile_report() {
@@ -146,7 +146,7 @@ std::string DecodeEvents::report() {
                                 "window", "run entry>launch"};
     std::string out;
     char b[400];
-    std::snprintf(b, sizeof b, "basalt decode events (GPU ms, %zu windows; median / mean):", v[0].size());
+    std::snprintf(b, sizeof b, "wavefire decode events (GPU ms, %zu windows; median / mean):", v[0].size());
     out = b;
     for (int i = 0; i < 8; ++i) {
         if (v[i].empty()) continue;
@@ -247,12 +247,11 @@ std::string DecodeEvents::report() {
 
 void Verifier::collect_profile() {
     const ModelGeometry& g = *g_;
-    basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, cudaMemcpyDeviceToHost);
+    wavefire::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, cudaMemcpyDeviceToHost);
     const int64_t L = g.n_layers;
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
     // the derived columns read stamps the hc-read kernels write themselves or the next layer's first; a slot no kernel
     // stamped is 0, so a missing or out-of-order stamp contributes nothing instead of an unsigned wrap
-#if defined(BASALT_BACKEND_HIP)
     static double hip_ns_per_tick = 0.0;
     if (hip_ns_per_tick == 0.0) {
         int khz = 0;
@@ -262,9 +261,6 @@ void Verifier::collect_profile() {
             hip_ns_per_tick = 10.0;
     }
     const double tick_ns = hip_ns_per_tick;
-#else
-    const double tick_ns = 1.0;
-#endif
     const auto gap = [tick_ns](unsigned long long to, unsigned long long from) {
         return (from != 0 && to != 0 && to >= from) ? (double) (to - from) * tick_ns : 0.0;
     };
@@ -302,4 +298,4 @@ void Verifier::collect_profile() {
     ++prof_windows_;
 }
 
-}  // namespace basalt::core
+}  // namespace wavefire::core

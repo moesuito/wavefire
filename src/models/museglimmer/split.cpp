@@ -3,24 +3,24 @@
 
 #include "models/museglimmer/model.hpp"
 
-#include "basalt/core/card_link.hpp"
-#include "basalt/core/device.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/kv_floor.hpp"
-#include "basalt/core/on_device.hpp"
-#include "basalt/core/start_refusal.hpp"
-#include "basalt/core/vmm.hpp"
-#include "basalt/kernels/window_gemm.hpp"
-#include "basalt/log.hpp"
-#include "basalt/model/memory_plan.hpp"
-#include "basalt/models/vram_reserve.hpp"
-#include "basalt/program/flag_rules.hpp"
+#include "wavefire/core/card_link.hpp"
+#include "wavefire/core/device.hpp"
+#include "wavefire/core/gpu_mem_info.hpp"
+#include "wavefire/core/kv_floor.hpp"
+#include "wavefire/core/on_device.hpp"
+#include "wavefire/core/start_refusal.hpp"
+#include "wavefire/core/vmm.hpp"
+#include "wavefire/kernels/window_gemm.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/model/memory_plan.hpp"
+#include "wavefire/models/vram_reserve.hpp"
+#include "wavefire/program/flag_rules.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <string>
 
-namespace basalt::models::museglimmer {
+namespace wavefire::models::museglimmer {
 
 
 int CardCut::card_of(int l) const {
@@ -165,7 +165,7 @@ model::Result MuseGlimmerModel::split_fit(int64_t want, uint64_t vision_extra) {
     for (const model::KvFloorLaid& l : laid) floor_extras_.push_back(l.extra);
     floor_shape_ = floor_shapes_[0];
     ctx_ = want;
-    basalt::log::info("basalt museglimmer", "weights: %.2f GiB of %s over %d cards; context %lld x %d sessions",
+    wavefire::log::info("wavefire museglimmer", "weights: %.2f GiB of %s over %d cards; context %lld x %d sessions",
                       (double) weight_bytes_ / (double) (1ull << 30), pack_.has_stq ? "STQ_PAIR1 + NVFP4" : "NVFP4 as the release stores them",
                       cut_.cards(), (long long) ctx_, n_sess);
     return {};
@@ -206,4 +206,4 @@ void plan_split_memory(const model::MemoryAsk& ask, const Pack& pack, int64_t wa
     p.host.available = ask.host_available;
 }
 
-}  // namespace basalt::models::museglimmer
+}  // namespace wavefire::models::museglimmer

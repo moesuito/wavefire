@@ -1,5 +1,5 @@
 // src/models/qwen4exp/kernels/kv_disk.cpp - host lifecycle and DirectFile I/O worker for disk-backed INT8 KV.
-#include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_disk.hpp"
 
 #include <cuda_runtime.h>
 
@@ -9,14 +9,14 @@
 #include <cstring>
 #include <type_traits>
 
-#include "basalt/kernels/wait_abort.hpp"
-#include "basalt/log.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
-#include "basalt/platform/compiler.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/system.hpp"
+#include "wavefire/kernels/wait_abort.hpp"
+#include "wavefire/log.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
+#include "wavefire/platform/compiler.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/system.hpp"
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 constexpr int64_t kFlushBatchBlocks = kKvDiskFlushBatchBlocks;   // 1 MiB contiguous aligned DirectFile writes
@@ -595,7 +595,7 @@ void KvDiskBacking::latch_error(const std::string& msg) {
         h_doorbell_->failed = 1;
         std::atomic_thread_fence(std::memory_order_release);
     }
-    basalt::log::error("basalt", "%s", msg.c_str());
+    wavefire::log::error("wavefire", "%s", msg.c_str());
 }
 
 void KvDiskBacking::worker_loop() {
@@ -727,4 +727,4 @@ void KvDiskBacking::handle_read_batch(uint32_t layer, uint32_t count) {
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

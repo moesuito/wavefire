@@ -22,16 +22,16 @@
 // token lands in, and a dequantized CPU reference (max absolute and relative error).
 // --bench adds: the VRAM share's grouped call (us, GB/s of expert bytes), and per ring on CUDA0 the route + wait
 // with and without peer entries, alone and behind the VRAM call (what CUDA0 waits for the peer).
-#include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/ggml/ggml.h"
-#include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
-#include "basalt/kernels/elementwise.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include "basalt/models/qwen4exp/kernels/native_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "wavefire/artifact/gguf_reader.hpp"
+#include "wavefire/ggml/ggml.h"
+#include "wavefire/models/qwen4exp/kernels/dec_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "wavefire/kernels/elementwise.hpp"
+#include "wavefire/kernels/iq_kernels.hpp"
+#include "wavefire/models/qwen4exp/kernels/native_moe.hpp"
+#include "wavefire/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 
-#include <basalt/gpu/runtime.hpp>
+#include <wavefire/gpu/runtime.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -48,7 +48,7 @@
 #include <thread>
 #include <vector>
 
-namespace K = basalt::kernels;
+namespace K = wavefire::kernels;
 
 namespace {
 
@@ -281,7 +281,7 @@ double time_us(cudaStream_t s, int iters, const std::function<void()>& f) {
 // kernel publishes when it reads a residency table while an upload lands): the peer must neither hang nor fault.
 // `gguf` null: synthetic NVFP4 experts (--nvfp4).  The peer's L2 warm-up runs in warm_pct % of the windows
 // (--stress-warm, default 75), with random predictor rows.
-void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bool dup, bool torn, unsigned seed,
+void stress(const wavefire::GgufFile* gguf, int l, int gt, int dt, int windows, bool dup, bool torn, unsigned seed,
             int warm_pct) {
     const auto L = K::native_expert_layout(gt, dt, H, FF);
     constexpr int NX0 = 32, NP = 48, NX1 = 64, RINGS = 48;
@@ -615,8 +615,8 @@ int main(int argc, char** argv) {
     const bool kq = a3b_kq || std::strcmp(argv[1], "--kq") == 0;
     if (a3b) { H = 2048; FF = 512; NE = 256; KK = 8; MT = K::kDmCap / 8; stress_n = 0; }
     const bool synth = nvfp4 || a3b_mx8 || kq;
-    std::unique_ptr<basalt::GgufFile> gguf_p;
-    if (!synth) gguf_p = std::make_unique<basalt::GgufFile>(argv[1]);
+    std::unique_ptr<wavefire::GgufFile> gguf_p;
+    if (!synth) gguf_p = std::make_unique<wavefire::GgufFile>(argv[1]);
     int ndev = 0;
     ck(cudaGetDeviceCount(&ndev), "device count");
     const bool two = ndev >= 2;
@@ -637,7 +637,7 @@ int main(int argc, char** argv) {
         auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}; stress_n = 0;
     }
     for (int l = 0; !synth && l < 64; ++l) {
-        const basalt::GgufFile& gguf = *gguf_p;
+        const wavefire::GgufFile& gguf = *gguf_p;
         const auto* g = gguf.find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
         const auto* d = gguf.find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
         if (!g || !d) continue;
@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
                                                                      : kq ? kq_blobs(L, NX, rng)
                                                                      : std::vector<uint8_t>((size_t) NX * L.bytes);
         for (int x = 0; !synth && x < NX; ++x) {
-            const basalt::GgufFile& gguf = *gguf_p;
+            const wavefire::GgufFile& gguf = *gguf_p;
             const auto* tg = gguf.find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
             const auto* tu = gguf.find("blk." + std::to_string(l) + ".ffn_up_exps.weight");
             const auto* td = gguf.find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
@@ -1345,13 +1345,9 @@ int main(int argc, char** argv) {
                                     const auto c6 = down(d_p4, (size_t) n * H);
                                     std::snprintf(what, sizeof what, "glue rows, landed%s%s T=%d", counted ? ", counted" : "",
                                                   late ? " late" : "", T);
-#if defined(BASALT_BACKEND_HIP)
                                     // On WDDM HIP, SDMA (sc) and compute (s0) event timestamps can skew by ~20 us;
                                     // early==false already proves the kernel waited the full 20 ms for d_lw.
                                     const bool order_bad = after < -0.5f;
-#else
-                                    const bool order_bad = after < 0.0f;
-#endif
                                     report(what, l, ndiff_rows(a4, c6, rows) + (early ? 1 : 0) + (order_bad ? 1 : 0),
                                            rows.size() * H);
                                 }
@@ -1550,9 +1546,7 @@ int main(int argc, char** argv) {
                 report(what, l, ndiff_rows(a3, b3, rows), rows.size() * H);
                 ck(cudaMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                 for (int kind : {1, 2, 3}) {
-#if defined(BASALT_BACKEND_HIP)
                     if (kind == 1) continue;   // Hopper TMA path is CUDA-only
-#endif
                     // the TMA kernel stages 8 gate/up or 32 down rows in 11776 bytes: wider rows have no such kernel
                     if (kind == 1 && (L.gu_row * 8 > 11776 || L.d_row * 32 > 11776)) continue;
                     // its shared rows hold 12 entries of a group: a wider window's group has no such kernel

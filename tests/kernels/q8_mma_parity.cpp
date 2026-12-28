@@ -1,9 +1,9 @@
 // tests/kernels/q8_mma_parity.cpp - q8_mma.hpp's products against a double reference at a drafter's shapes, at every window
 // width up to 16 and past it.  A row's bits must not depend on its place among the segments.
 //   build/q8_mma_parity [--bench]     (--bench: us per call and GB/s of the weights, L2-cold)
-#include "basalt/kernels/q8_mma.hpp"
+#include "wavefire/kernels/q8_mma.hpp"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -14,7 +14,7 @@
 #include <random>
 #include <vector>
 
-namespace q8mma = basalt::kernels::q8mma;
+namespace q8mma = wavefire::kernels::q8mma;
 
 namespace {
 

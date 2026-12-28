@@ -3,23 +3,23 @@
 #include "common.hpp"
 #include "staging.hpp"
 #include "peer.hpp"
-#include "basalt/models/qwen4exp/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/prefill/kernels.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
-#include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/core/peer_experts.hpp"
+#include "wavefire/models/qwen4exp/prefill/prefill.hpp"
+#include "wavefire/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/models/qwen4exp/decode/mtp.hpp"
+#include "wavefire/models/qwen4exp/decode/layout.hpp"
+#include "wavefire/kernels/cpu/pool.hpp"
+#include "wavefire/models/qwen4exp/geometry.hpp"
+#include "wavefire/models/qwen4exp/kernels/qsa.hpp"
+#include "wavefire/models/qwen4exp/kernels/kv_stream.hpp"
+#include "wavefire/prefill/moe_mmq.hpp"
+#include "wavefire/core/peer_experts.hpp"
 #include <algorithm>
 #include <atomic>
 #include <vector>
 #include <memory>
 #include <future>
 
-namespace basalt::prefill {
+namespace wavefire::prefill {
 using namespace detail;
 
 struct Prefill::Impl {
@@ -110,11 +110,7 @@ struct Prefill::Impl {
     cudaEvent_t cpu_ev_in = nullptr, cpu_ev_x = nullptr, cpu_gev[2] = {};
     // The share of the streamed experts the CPU computes. Fixed, not timing-driven: the CPU and the GPU round
     // differently, so a share that moved with timing would change the output from run to run.
-#if defined(BASALT_BACKEND_HIP)
     double cpu_share_now = 0.0;
-#else
-    double cpu_share_now = 0.6;
-#endif
     // The grouping tables in mapped pinned memory, [ids | slot | src] of T_max * K each, then the MMQ bounds: kernels
     // read and write them in place.  A cudaMemcpyAsync of them queues behind the expert blobs the copy stream already
     // holds (up to `ring` of them), and the GPU idles meanwhile.
@@ -162,7 +158,7 @@ struct Prefill::Impl {
     uint64_t region_bytes = 0;
     PrefillStats* stats = nullptr;
     // KV streaming: one layer's whole K/V, staged from the host copy per layer and chunk (identity layout)
-    basalt::kernels::KvHostPools stage;
+    wavefire::kernels::KvHostPools stage;
     int32_t* ident_table = nullptr;
     // layer split: the device, and the hand-off to the next stage (two pinned chunk buffers, used in turn)
     int device = -1;
@@ -189,4 +185,4 @@ struct Prefill::Impl {
     } warm;
 };
 
-}  // namespace basalt::prefill
+}  // namespace wavefire::prefill

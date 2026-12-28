@@ -93,7 +93,7 @@ const ctx = { document: { querySelector: () => el(), addEventListener() {}, crea
 // app.js resolves UI strings through BTI18N; give the vm the English dictionary, as test_web_logs.cjs does
 const enCtx = { window: {} };
 vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "i18n-en.js"), "utf8"), enCtx);
-const en = enCtx.window.BASALT_LOCALES.en;
+const en = enCtx.window.WAVEFIRE_LOCALES.en;
 ctx.BTI18N = {
   t: (key, params) => {
     let s = en.strings[key] || key;
@@ -325,7 +325,7 @@ const ctx = {
 // app.js resolves UI strings through BTI18N; give the vm the English dictionary, as test_web_logs.cjs does
 const enCtx = { window: {} };
 vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "i18n-en.js"), "utf8"), enCtx);
-const en = enCtx.window.BASALT_LOCALES.en;
+const en = enCtx.window.WAVEFIRE_LOCALES.en;
 ctx.BTI18N = {
   t: (key, params) => {
     let s = en.strings[key] || key;
@@ -514,7 +514,7 @@ const ctx = {
 // app.js resolves UI strings through BTI18N; give the vm the English dictionary, as test_web_logs.cjs does
 const enCtx = { window: {} };
 vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "i18n-en.js"), "utf8"), enCtx);
-const en = enCtx.window.BASALT_LOCALES.en;
+const en = enCtx.window.WAVEFIRE_LOCALES.en;
 ctx.BTI18N = {
   t: (key, params) => {
     let s = en.strings[key] || key;
@@ -641,7 +641,7 @@ const ctx = {
 // app.js resolves UI strings through BTI18N; give the vm the English dictionary, as test_web_logs.cjs does
 const enCtx = { window: {} };
 vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "i18n-en.js"), "utf8"), enCtx);
-const en = enCtx.window.BASALT_LOCALES.en;
+const en = enCtx.window.WAVEFIRE_LOCALES.en;
 ctx.BTI18N = {
   t: (key, params) => {
     let s = en.strings[key] || key;

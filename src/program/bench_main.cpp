@@ -1,4 +1,4 @@
-// basalt-bench: the standard benchmark. It starts the engine as a child process and drives it over its
+// wavefire-bench: the standard benchmark. It starts the engine as a child process and drives it over its
 // stdin/stdout protocol (GEN requests, T / DONE lines) with pre-tokenized fixtures, so the tokenizer and the
 // chat template cannot move the numbers. Decode fixtures run in a fixed order (draft state carries across
 // requests), prefill runs on scaled, cache-busted prompts, and an optional quality session reports PPL / KLD.
@@ -23,59 +23,48 @@
 #include <string>
 #include <vector>
 
-#include "basalt/platform/cpu.hpp"
-#include "basalt/platform/dynlib.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
-#include "basalt/platform/process.hpp"
-#include "basalt/platform/system.hpp"
-#include "basalt/program/community_row.hpp"
-#include "basalt/program/model_registry.hpp"
-#include "basalt/program/host_rates.hpp"
-#include "basalt/program/engine_session.hpp"
-#include "basalt/program/gpu_select.hpp"
-#include "basalt/program/options.hpp"
+#include "wavefire/platform/cpu.hpp"
+#include "wavefire/platform/dynlib.hpp"
+#include "wavefire/platform/file.hpp"
+#include "wavefire/platform/memory.hpp"
+#include "wavefire/platform/process.hpp"
+#include "wavefire/platform/system.hpp"
+#include "wavefire/program/community_row.hpp"
+#include "wavefire/program/model_registry.hpp"
+#include "wavefire/program/host_rates.hpp"
+#include "wavefire/program/engine_session.hpp"
+#include "wavefire/program/gpu_select.hpp"
+#include "wavefire/program/options.hpp"
 #include "quality_suite.hpp"
-#include "basalt_version.h"
+#include "wavefire_version.h"
 
 #include <errno.h>
 
-#if defined(BASALT_BACKEND_HIP)
-#include "basalt/gpu/runtime.hpp"
-#elif defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP)
-#include <hip/hip_runtime.h>
-#if defined(__GNUC__) && !defined(__HIPCC__)
-#undef __noinline__
-#undef __forceinline__
-#endif
-#endif
+#include "wavefire/gpu/runtime.hpp"
 
-#ifndef BASALT_BENCH_ENGINE
-#define BASALT_BENCH_ENGINE ""
+#ifndef WAVEFIRE_BENCH_ENGINE
+#define WAVEFIRE_BENCH_ENGINE ""
 #endif
-#ifndef BASALT_BENCH_FIXTURES
-#define BASALT_BENCH_FIXTURES "data/bench"
+#ifndef WAVEFIRE_BENCH_FIXTURES
+#define WAVEFIRE_BENCH_FIXTURES "data/bench"
 #endif
-#if __has_include("basalt_git.h")
-#include "basalt_git.h"
-#include "basalt/log.hpp"
+#if __has_include("wavefire_git.h")
+#include "wavefire_git.h"
+#include "wavefire/log.hpp"
 #endif
-#ifndef BASALT_BENCH_GIT
-#define BASALT_BENCH_GIT "unknown"
+#ifndef WAVEFIRE_BENCH_GIT
+#define WAVEFIRE_BENCH_GIT "unknown"
 #endif
-#ifndef BASALT_BENCH_DIRTY
-#define BASALT_BENCH_DIRTY 0
+#ifndef WAVEFIRE_BENCH_DIRTY
+#define WAVEFIRE_BENCH_DIRTY 0
 #endif
-#ifndef BASALT_BENCH_BUILD_TYPE
-#define BASALT_BENCH_BUILD_TYPE "unknown"
-#endif
-#ifndef BASALT_BENCH_CUDA
-#define BASALT_BENCH_CUDA "unknown"
+#ifndef WAVEFIRE_BENCH_BUILD_TYPE
+#define WAVEFIRE_BENCH_BUILD_TYPE "unknown"
 #endif
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
-using namespace basalt::program;
+using namespace wavefire::program;
 
 namespace {
 
@@ -83,9 +72,9 @@ namespace {
 
 // Without --engine / --fixtures: the install's own (an unpacked release has them beside this program), else the build's.
 // The device the hardware measurements run through follows the same rule.
-std::string engine_default() { return default_engine(basalt::platform::module_path(), BASALT_BENCH_ENGINE); }
-std::string device_default() { return default_beside(basalt::platform::module_path(), "basalt-device", BASALT_BENCH_DEVICE); }
-std::string fixtures_default() { return default_fixtures(basalt::platform::install_root(), BASALT_BENCH_FIXTURES); }
+std::string engine_default() { return default_engine(wavefire::platform::module_path(), WAVEFIRE_BENCH_ENGINE); }
+std::string device_default() { return default_beside(wavefire::platform::module_path(), "wavefire-device", WAVEFIRE_BENCH_DEVICE); }
+std::string fixtures_default() { return default_fixtures(wavefire::platform::install_root(), WAVEFIRE_BENCH_FIXTURES); }
 
 std::string fmt(const char* f, ...) {
     va_list ap;
@@ -102,7 +91,7 @@ std::string fmt(const char* f, ...) {
 
 double secs(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
 
-using basalt::program::json_quote;
+using wavefire::program::json_quote;
 
 // Streaming JSON writer: commas and key/value pairing are tracked here.
 class JW {
@@ -151,7 +140,6 @@ public:
                                           // maximum width is the card's, not the slot's
     };
 
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
     bool open() {
         int n = 0;
         if (hipGetDeviceCount(&n) != hipSuccess || n <= 0) return false;
@@ -162,7 +150,7 @@ public:
             Entry e;
             char bus_buf[64] = {0};
             if (hipDeviceGetPCIBusId(bus_buf, sizeof(bus_buf), i) == hipSuccess)
-                e.bus_norm = basalt::program::normalize_bus_id(bus_buf);
+                e.bus_norm = wavefire::program::normalize_bus_id(bus_buf);
             e.snap.name = prop.name[0] ? prop.name : prop.gcnArchName;
             e.snap.arch = prop.gcnArchName;
             if (!prop.integrated) {
@@ -174,7 +162,7 @@ public:
             } else {
                 e.snap.vram_gib = 0;
             }
-            if (const std::string drm_root = basalt::platform::drm_sysfs_root();
+            if (const std::string drm_root = wavefire::platform::drm_sysfs_root();
                 !drm_root.empty() && !e.bus_norm.empty()) {
                 read_sysfs(drm_root, e.bus_norm, prop.integrated != 0, e.snap);
             }
@@ -188,7 +176,7 @@ public:
     size_t count() const { return devs_.size(); }
     std::string driver() const {
         if (!ok_) return "unknown";
-        if (const std::string ver_path = basalt::platform::amdgpu_version_path(); !ver_path.empty()) {
+        if (const std::string ver_path = wavefire::platform::amdgpu_version_path(); !ver_path.empty()) {
             std::string v;
             if (read_line(ver_path, v) && !v.empty()) return v;
         }
@@ -205,7 +193,7 @@ public:
     Snap snap(size_t i) const { return i < devs_.size() ? devs_[i].snap : Snap{}; }
     bool snap_bus(const std::string& id, Snap& out) const {
         if (!ok_) return false;
-        const std::string k = basalt::program::normalize_bus_id(id);
+        const std::string k = wavefire::program::normalize_bus_id(id);
         for (const auto& e : devs_) {
             if (!e.bus_norm.empty() && e.bus_norm == k) {
                 out = e.snap;
@@ -277,7 +265,7 @@ private:
             std::string line, slot;
             while (std::getline(ue, line)) {
                 if (line.rfind("PCI_SLOT_NAME=", 0) == 0) {
-                    slot = basalt::program::normalize_bus_id(line.substr(14));
+                    slot = wavefire::program::normalize_bus_id(line.substr(14));
                     break;
                 }
             }
@@ -316,101 +304,6 @@ private:
             break;
         }
     }
-#else
-    bool open() {
-        lib_ = basalt::platform::DynLib::open_nvml();
-        if (!lib_) return false;
-        init_ = lib_.sym<int (*)()>("nvmlInit_v2");
-        shut_ = lib_.sym<int (*)()>("nvmlShutdown");
-        drv_ = lib_.sym<int (*)(char*, unsigned)>("nvmlSystemGetDriverVersion");
-        cuda_ = lib_.sym<int (*)(int*)>("nvmlSystemGetCudaDriverVersion");
-        count_ = lib_.sym<int (*)(unsigned*)>("nvmlDeviceGetCount_v2");
-        handle_ = lib_.sym<int (*)(unsigned, void**)>("nvmlDeviceGetHandleByIndex_v2");
-        name_ = lib_.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetName");
-        plim_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetPowerManagementLimit");
-        pcon_ = lib_.sym<int (*)(void*, unsigned*, unsigned*)>("nvmlDeviceGetPowerManagementLimitConstraints");
-        clk_ = lib_.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetClockInfo");
-        enf_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetEnforcedPowerLimit");
-        mem_ = lib_.sym<int (*)(void*, MemInfo*)>("nvmlDeviceGetMemoryInfo");
-        bus_ = lib_.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
-        maxgen_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
-        maxwid_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
-        if (!init_ || !count_ || !handle_ || init_() != 0) return false;
-        unsigned n = 0;
-        if (count_(&n) != 0) return false;
-        for (unsigned i = 0; i < n; ++i) {
-            void* d = nullptr;
-            if (handle_(i, &d) == 0) dev_.push_back(d);
-        }
-        ok_ = true;
-        return true;
-    }
-    ~Nvml() {
-        if (ok_ && shut_) shut_();
-    }
-    bool ok() const { return ok_; }
-    size_t count() const { return dev_.size(); }
-    std::string driver() const {
-        char b[96] = {0};
-        if (ok_ && drv_ && drv_(b, sizeof b) == 0) return b;
-        return "unknown";
-    }
-    std::string cuda_driver() const {
-        int v = 0;
-        if (ok_ && cuda_ && cuda_(&v) == 0) return fmt("%d.%d", v / 1000, (v % 1000) / 10);
-        return "unknown";
-    }
-    Snap snap(size_t i) const { return i < dev_.size() ? snap_of(dev_[i]) : Snap{}; }
-    /// The card at a PCI bus id (as the CUDA runtime prints it); false when NVML does not know it.
-    bool snap_bus(const std::string& id, Snap& out) const {
-        void* h = nullptr;
-        if (!ok_ || !bus_ || bus_(id.c_str(), &h) != 0) return false;
-        out = snap_of(h);
-        return true;
-    }
-
-private:
-    struct MemInfo {
-        unsigned long long total, free, used;
-    };
-    Snap snap_of(void* h) const {
-        Snap s;
-        if (!ok_ || h == nullptr) return s;
-        char nm[128] = {0};
-        if (name_ && name_(h, nm, sizeof nm) == 0) s.name = nm;
-        unsigned mw = 0, lo = 0, hi = 0;
-        if (plim_ && plim_(h, &mw) == 0) s.power_limit_w = mw / 1000.0;
-        if (pcon_ && pcon_(h, &lo, &hi) == 0) s.power_max_w = hi / 1000.0;
-        s.power_enforced_w = s.power_limit_w;
-        if (enf_ && enf_(h, &mw) == 0) s.power_enforced_w = mw / 1000.0;
-        MemInfo mi{};
-        if (mem_ && mem_(h, &mi) == 0) s.vram_gib = (double) mi.total / (double) (1ull << 30);
-        unsigned c = 0;
-        if (clk_ && clk_(h, 1, &c) == 0) s.sm_mhz = (int) c;    // NVML_CLOCK_SM
-        if (clk_ && clk_(h, 2, &c) == 0) s.mem_mhz = (int) c;   // NVML_CLOCK_MEM
-        if (maxgen_ && maxgen_(h, &c) == 0) s.pcie_gen = (int) c;
-        if (maxwid_ && maxwid_(h, &c) == 0) s.pcie_width = (int) c;
-        return s;
-    }
-    basalt::platform::DynLib lib_;
-    bool ok_ = false;
-    std::vector<void*> dev_;
-    int (*enf_)(void*, unsigned*) = nullptr;
-    int (*mem_)(void*, MemInfo*) = nullptr;
-    int (*bus_)(const char*, void**) = nullptr;
-    int (*maxgen_)(void*, unsigned*) = nullptr;
-    int (*maxwid_)(void*, unsigned*) = nullptr;
-    int (*init_)() = nullptr;
-    int (*shut_)() = nullptr;
-    int (*drv_)(char*, unsigned) = nullptr;
-    int (*cuda_)(int*) = nullptr;
-    int (*count_)(unsigned*) = nullptr;
-    int (*handle_)(unsigned, void**) = nullptr;
-    int (*name_)(void*, char*, unsigned) = nullptr;
-    int (*plim_)(void*, unsigned*) = nullptr;
-    int (*pcon_)(void*, unsigned*, unsigned*) = nullptr;
-    int (*clk_)(void*, int, unsigned*) = nullptr;
-#endif
 };
 
 // ---------------------------------------------------------------------------------------------- options
@@ -432,7 +325,7 @@ struct Options {
     int kld_chunks = 20, kld_t = 3;
     std::string quality_ref;
     int quality_top = 256;
-    basalt::program::quality::RoleFilter quality_role = basalt::program::quality::RoleFilter::Assistant;
+    wavefire::program::quality::RoleFilter quality_role = wavefire::program::quality::RoleFilter::Assistant;
     int quality_max_context = 5120;
     bool quality_max_context_set = false;
     int quality_boot = 2000;
@@ -442,9 +335,9 @@ struct Options {
 
 void usage(const std::string& engine) {
     std::printf(
-        "basalt-bench - the standard benchmark: decode fixtures, prefill depths, quality suite, wikitext KLD gate\n"
+        "wavefire-bench - the standard benchmark: decode fixtures, prefill depths, quality suite, wikitext KLD gate\n"
         "\n"
-        "usage: basalt-bench --model FILE.caldera [options] [-- ENGINE ARGS...]\n"
+        "usage: wavefire-bench --model FILE.caldera [options] [-- ENGINE ARGS...]\n"
         "\n"
         "what to run (default: -p 16384 -t conv,struct,prose; giving one of -p / -t runs only what is given)\n"
         "  -t LIST            decode fixtures, any of conv,struct,prose,grammar (grammar is opt-in: runs struct.ids\n"
@@ -497,9 +390,9 @@ void usage(const std::string& engine) {
         "  --model FILE       a .caldera (or .basalt) model file\n"
         "  --gpu A,B,..|all   the GPUs, as for the server and the engine (default: GPU 0 alone); --gpu-mode MODE and\n"
         "                     --gpu-share A,B,.. as for the engine (two or more GPUs need a mode; --community takes all three). Every\n"
-        "                     other --flag is an engine flag, passed on as given (same names as `basalt`; the engine\n"
+        "                     other --flag is an engine flag, passed on as given (same names as `wavefire`; the engine\n"
         "                     rejects a bad one at startup); --print-command shows the command and exits\n"
-        "  --engine BIN       engine binary (default: basalt beside this program, else the build's)\n"
+        "  --engine BIN       engine binary (default: wavefire beside this program, else the build's)\n"
         "  --set \"F V ...\"    FLAG VALUE pairs that replace or add engine arguments (repeatable)\n"
         "  --spec N           speculation window for the engine (--spec N, e.g. 7; also --spec after --); without it\n"
         "                     the engine default (speculation with the pack drafter, window 8); --spec 0 is a\n"
@@ -539,9 +432,9 @@ void usage(const std::string& engine) {
     // the engine's flags are defined once, in the engine: print its own help
     std::string bin = engine.empty() ? engine_default() : engine;
     if (!bin.empty() && fs::exists(bin)) {
-        std::printf("\nEngine flags (passed to basalt):\n");
+        std::printf("\nEngine flags (passed to wavefire):\n");
         std::fflush(stdout);
-        if (const auto help = basalt::platform::capture_output({bin, "--help"}, true)) std::fputs(help->c_str(), stdout);
+        if (const auto help = wavefire::platform::capture_output({bin, "--help"}, true)) std::fputs(help->c_str(), stdout);
     }
 }
 
@@ -599,7 +492,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--quality-top") { o.quality_top = std::atoi(next("--quality-top").c_str()); o.quality_mod_set = true; }
         else if (a == "--quality-role") {
             const std::string r = next("--quality-role");
-            if (err.empty() && !basalt::program::quality::parse_role_filter(r, o.quality_role)) {
+            if (err.empty() && !wavefire::program::quality::parse_role_filter(r, o.quality_role)) {
                 err = "--quality-role takes assistant, other, or all";
                 return false;
             }
@@ -901,19 +794,19 @@ struct Hardware {
 
 Hardware measure_hardware() {
     Hardware h;
-    const basalt::platform::CpuInfo c = basalt::platform::cpu_info();
-    h.cpu = basalt::program::cpu_label(c.name, c.physical_cores);
-    h.ram_gbps = basalt::program::measure_ram_read_gbps();
+    const wavefire::platform::CpuInfo c = wavefire::platform::cpu_info();
+    h.cpu = wavefire::program::cpu_label(c.name, c.physical_cores);
+    h.ram_gbps = wavefire::program::measure_ram_read_gbps();
     const std::string dev = device_default();
     if (!dev.empty() && fs::exists(dev))
-        if (const auto out = basalt::platform::capture_output({dev, "--link-rates"}, false)) h.h2d = basalt::program::parse_link_rates(*out);
+        if (const auto out = wavefire::platform::capture_output({dev, "--link-rates"}, false)) h.h2d = wavefire::program::parse_link_rates(*out);
     return h;
 }
 
 double h2d_of(const Hardware& h, const std::string& bus_id) {
-    const std::string k = basalt::program::normalize_bus_id(bus_id);
+    const std::string k = wavefire::program::normalize_bus_id(bus_id);
     for (const auto& x : h.h2d)
-        if (basalt::program::normalize_bus_id(x.first) == k) return x.second;
+        if (wavefire::program::normalize_bus_id(x.first) == k) return x.second;
     return 0;
 }
 
@@ -963,19 +856,15 @@ int main(int argc, char** argv) {
     Options o;
     std::string err;
     if (!parse_args(argc, argv, o, err)) {
-        basalt::log::error("basalt-bench", "%s", err.c_str());
+        wavefire::log::error("wavefire-bench", "%s", err.c_str());
         return 2;
     }
-    basalt::platform::ignore_broken_pipe();   // a closed pipe surfaces as a failed write
-    basalt::platform::install_child_stop_signals();
+    wavefire::platform::ignore_broken_pipe();   // a closed pipe surfaces as a failed write
+    wavefire::platform::install_child_stop_signals();
 
     if (o.hardware) {
         Nvml nvml;
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
-        if (!nvml.open()) basalt::log::warn("basalt-bench", "HIP/sysfs is unavailable: PCIe links are NOT recorded");
-#else
-        if (!nvml.open()) basalt::log::warn("basalt-bench", "NVML is unavailable: PCIe links are NOT recorded");
-#endif
+        if (!nvml.open()) wavefire::log::warn("wavefire-bench", "HIP/sysfs is unavailable: PCIe links are NOT recorded");
         const Hardware hw = measure_hardware();
         std::vector<std::pair<std::string, Nvml::Snap>> cards;
         for (const auto& x : hw.h2d) {
@@ -1003,7 +892,7 @@ int main(int argc, char** argv) {
     const bool do_prefill = !o.depths.empty();
     const bool do_perf = do_decode || do_prefill;
     if (do_kld && o.kld_base.empty()) {
-        basalt::log::error("basalt-bench", "--kld needs --kld-base FILE");
+        wavefire::log::error("wavefire-bench", "--kld needs --kld-base FILE");
         return 2;
     }
 
@@ -1014,7 +903,7 @@ int main(int argc, char** argv) {
         args = {"--model", fs::absolute(o.model).string()};
     }
     if (engine_bin.empty() || !fs::exists(engine_bin)) {
-        basalt::log::error("basalt-bench", "the engine binary %s does not exist (--engine BIN)", engine_bin.c_str());
+        wavefire::log::error("wavefire-bench", "the engine binary %s does not exist (--engine BIN)", engine_bin.c_str());
         return 2;
     }
     for (const auto& kv : o.sets) set_arg(args, kv.first, kv.second);
@@ -1026,12 +915,12 @@ int main(int argc, char** argv) {
     std::string gpu_value;
     if (!model_path.empty()) {
         std::string gerr;
-        std::vector<basalt::program::GpuCard> used;
+        std::vector<wavefire::program::GpuCard> used;
         // a community run takes the user's cards and mode like any other, and its row records them in engine_args
         const auto given = [&](const char* flag, const std::string& own) { return has_arg(args, flag) ? arg_value(args, flag) : own; };
         const std::string want = given("--gpu", o.gpu), mode = given("--gpu-mode", o.gpu_mode), share = given("--gpu-share", o.gpu_share);
-        if (!basalt::program::select_gpus(want, mode, share, "basalt-bench", gpu_value, used, gerr)) {
-            basalt::log::error("basalt-bench", "%s", gerr.c_str());
+        if (!wavefire::program::select_gpus(want, mode, share, "wavefire-bench", gpu_value, used, gerr)) {
+            wavefire::log::error("wavefire-bench", "%s", gerr.c_str());
             return 2;
         }
         set_arg(args, "--gpu", gpu_value);
@@ -1061,17 +950,17 @@ int main(int argc, char** argv) {
         std::vector<std::string> plan_args = probe_args(fs::absolute(model_path).string(), {});
         merge_args(plan_args, extra);
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id());
+        const std::string plan_log = wavefire::platform::temp_dir() + "/wavefire-bench-plan-" + std::to_string((long long) wavefire::platform::process_id());
         (void) engine_plan(engine_bin, plan_args, plan_log, answer);
         std::error_code rm_ec;
         fs::remove(plan_log, rm_ec);
-        basalt::log::error("basalt-bench", "%s", basalt::program::community_refusal(extra, answer).c_str());
+        wavefire::log::error("wavefire-bench", "%s", wavefire::program::community_refusal(extra, answer).c_str());
         return 2;
     }
     if (o.community) {
         std::string serr;
         if (!community_submitter_error(o, serr).empty()) {
-            basalt::log::error("basalt-bench", "%s", serr.c_str());
+            wavefire::log::error("wavefire-bench", "%s", serr.c_str());
             return 2;
         }
     }
@@ -1079,13 +968,13 @@ int main(int argc, char** argv) {
     std::string community_kv;   // the cache format a community run passes; empty when the model takes neither
     if ((do_perf && o.fixtures.empty()) || o.community) {   // the model's own fixtures, when it has them; the community row's model name
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id());
+        const std::string plan_log = wavefire::platform::temp_dir() + "/wavefire-bench-plan-" + std::to_string((long long) wavefire::platform::process_id());
         const std::string abs_model = model_path.empty() ? std::string() : fs::absolute(model_path).string();
         const int asked = abs_model.empty() ? 0 : engine_plan(engine_bin, probe_args(abs_model, {}), plan_log, answer);
         if (o.community) {
-            community_model = asked == 0 ? basalt::program::plan_field(answer, "model") : std::string();
-            community_arch = basalt::program::plan_field(answer, "arch");
-            const std::string adapter_kv = basalt::program::plan_field(answer, "community_kv");
+            community_model = asked == 0 ? wavefire::program::plan_field(answer, "model") : std::string();
+            community_arch = wavefire::program::plan_field(answer, "arch");
+            const std::string adapter_kv = wavefire::program::plan_field(answer, "community_kv");
             if (asked != 0) community_plan_err = plan_complaint(plan_log);   // read it before the probes below reuse the log
             // the cache format users run, when the engine accepts one of the flags for this model
             std::string unused;
@@ -1101,16 +990,16 @@ int main(int argc, char** argv) {
     std::vector<std::string> kld_flags;
     if (do_kld && !model_path.empty()) {   // what the wikitext KLD gate starts this model with, and the window it scores
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id()) + ".log";
+        const std::string plan_log = wavefire::platform::temp_dir() + "/wavefire-bench-plan-" + std::to_string((long long) wavefire::platform::process_id()) + ".log";
         const int asked = engine_plan(engine_bin, probe_args(fs::absolute(model_path).string(), {"--ppl-base", o.kld_base}), plan_log, answer);
         std::error_code rm_ec;
         fs::remove(plan_log, rm_ec);
         if (asked != 0) {
-            basalt::log::error("basalt-bench", "--kld: the engine cannot plan this model");
+            wavefire::log::error("wavefire-bench", "--kld: the engine cannot plan this model");
             return 1;
         }
-        kld_flags = split(basalt::program::plan_field(answer, "quality_flags"), ' ');
-        const int window = std::atoi(basalt::program::plan_field(answer, "quality_window").c_str());
+        kld_flags = split(wavefire::program::plan_field(answer, "quality_flags"), ' ');
+        const int window = std::atoi(wavefire::program::plan_field(answer, "quality_window").c_str());
         if (window > 0) o.kld_t = std::min(o.kld_t, window);
     }
     // fixtures, read before anything is started
@@ -1121,14 +1010,14 @@ int main(int argc, char** argv) {
             if (!wants(kDecode[i].name)) continue;
             std::vector<std::vector<int64_t>> lines;
             if (!read_id_lines((fs::path(o.fixtures) / kDecode[i].file).string(), lines, err) || lines.empty()) {
-                basalt::log::error("basalt-bench", "%s", err.empty() ? (std::string(kDecode[i].file) + " is empty").c_str() : err.c_str());
+                wavefire::log::error("wavefire-bench", "%s", err.empty() ? (std::string(kDecode[i].file) + " is empty").c_str() : err.c_str());
                 return 2;
             }
             for (auto& l : lines) decode_ids[i].insert(decode_ids[i].end(), l.begin(), l.end());
         }
     if (do_prefill) {
         if (!read_id_lines((fs::path(o.fixtures) / "prefill.ids").string(), prefill_parts, err) || prefill_parts.size() != 3) {
-            basalt::log::error("basalt-bench", "%s", err.empty() ? "prefill.ids needs three lines (before, body, after)" : err.c_str());
+            wavefire::log::error("wavefire-bench", "%s", err.empty() ? "prefill.ids needs three lines (before, body, after)" : err.c_str());
             return 2;
         }
     }
@@ -1138,7 +1027,7 @@ int main(int argc, char** argv) {
     // the context the fixtures need, unless the command line gives one
     if (!user_max_context) {
         if (do_perf) {
-            long long need = basalt::program::kDefaultContext;
+            long long need = wavefire::program::kDefaultContext;
             for (size_t i = 0; i < kDecodeCount; ++i)
                 if (!decode_ids[i].empty()) need = std::max(need, (long long) decode_ids[i].size() + kDecode[i].max_new + 16);
             if (do_prefill)
@@ -1151,7 +1040,7 @@ int main(int argc, char** argv) {
         } else if (do_quality) {
             set_arg(args, "--max-context", std::to_string(o.quality_max_context));
         } else {
-            set_arg(args, "--max-context", std::to_string(basalt::program::kDefaultContext));
+            set_arg(args, "--max-context", std::to_string(wavefire::program::kDefaultContext));
         }
     }
     if (!do_perf && do_quality && !has_arg(args, "--prompt-cache"))
@@ -1169,7 +1058,7 @@ int main(int argc, char** argv) {
         const std::string why = fmt("--community: the engine reports no community model name for %s (architecture '%s'); "
                                     "no row was written", o.model.c_str(), community_arch.c_str()) +
                                 (community_plan_err.empty() ? std::string() : "\n  the engine's plan said: " + community_plan_err);
-        basalt::log::error("basalt-bench", "%s", why.c_str());
+        wavefire::log::error("wavefire-bench", "%s", why.c_str());
         return 1;
     }
 
@@ -1177,12 +1066,12 @@ int main(int argc, char** argv) {
     std::string work = o.logs;
     bool temp_work = false;
     if (work.empty()) {
-        work = basalt::platform::temp_dir() + "/basalt-bench-" + std::to_string((long long) basalt::platform::process_id());
+        work = wavefire::platform::temp_dir() + "/wavefire-bench-" + std::to_string((long long) wavefire::platform::process_id());
         temp_work = true;
     }
     std::error_code ec;
     fs::create_directories(work, ec);
-    if (ec) { basalt::log::error("basalt-bench", "cannot create %s", work.c_str()); return 2; }
+    if (ec) { wavefire::log::error("wavefire-bench", "cannot create %s", work.c_str()); return 2; }
     struct Cleanup {
         std::string dir;
         bool on;
@@ -1196,33 +1085,24 @@ int main(int argc, char** argv) {
 
     Nvml nvml;
     const bool have_nvml = nvml.open();
-#if defined(__HIP_PLATFORM_AMD__) || defined(BASALT_HIP) || defined(BASALT_BACKEND_HIP)
-    if (!have_nvml) basalt::log::warn("basalt-bench", "HIP/sysfs is unavailable: power limits and clocks are NOT recorded");
+    if (!have_nvml) wavefire::log::warn("wavefire-bench", "HIP/sysfs is unavailable: power limits and clocks are NOT recorded");
     if (o.community && (!have_nvml || nvml.count() == 0)) {
-        basalt::log::error("basalt-bench", "--community needs HIP/sysfs to read the GPU names, "
+        wavefire::log::error("wavefire-bench", "--community needs HIP/sysfs to read the GPU names, "
                              "VRAM and power limits for the row; no GPU was found");
         return 1;
     }
-#else
-    if (!have_nvml) basalt::log::warn("basalt-bench", "NVML is unavailable: power limits and clocks are NOT recorded");
-    if (o.community && (!have_nvml || nvml.count() == 0)) {
-        basalt::log::error("basalt-bench", "--community needs NVML (the NVIDIA driver's management library) to read the GPU names, "
-                             "VRAM and enforced power limits for the row; it could not be loaded");
+    if (o.community && std::string(WAVEFIRE_BENCH_GIT).find_first_not_of("0123456789abcdef") != std::string::npos) {
+        wavefire::log::error("wavefire-bench", "--community needs a build from a git checkout: the row records the commit");
         return 1;
     }
-#endif
-    if (o.community && std::string(BASALT_BENCH_GIT).find_first_not_of("0123456789abcdef") != std::string::npos) {
-        basalt::log::error("basalt-bench", "--community needs a build from a git checkout: the row records the commit");
-        return 1;
-    }
-    if (o.community && BASALT_BENCH_DIRTY)
-        basalt::log::warn("basalt-bench", "tracked files differ from commit %s; the row names that commit", BASALT_BENCH_GIT);
+    if (o.community && WAVEFIRE_BENCH_DIRTY)
+        wavefire::log::warn("wavefire-bench", "tracked files differ from commit %s; the row names that commit", WAVEFIRE_BENCH_GIT);
     Hardware hw;
     if (o.community) {
         hw = measure_hardware();
-        if (hw.cpu.empty()) basalt::log::warn("basalt-bench", "the CPU could not be read; the row has no cpu");
-        if (hw.ram_gbps <= 0) basalt::log::warn("basalt-bench", "the RAM read speed could not be measured (needs 3 GiB free); the row has no ram_gbps");
-        if (hw.h2d.empty()) basalt::log::warn("basalt-bench", "the host-to-device copy speed could not be measured; the rows' gpus have no h2d_gbps");
+        if (hw.cpu.empty()) wavefire::log::warn("wavefire-bench", "the CPU could not be read; the row has no cpu");
+        if (hw.ram_gbps <= 0) wavefire::log::warn("wavefire-bench", "the RAM read speed could not be measured (needs 3 GiB free); the row has no ram_gbps");
+        if (hw.h2d.empty()) wavefire::log::warn("wavefire-bench", "the host-to-device copy speed could not be measured; the rows' gpus have no h2d_gbps");
     }
     std::vector<Nvml::Snap> gpus_start;
     for (size_t i = 0; i < nvml.count(); ++i) gpus_start.push_back(nvml.snap(i));
@@ -1232,7 +1112,7 @@ int main(int argc, char** argv) {
     std::string peer_line;
     std::string engine_args_text;
     std::string lossy;   // the engine's flags that change the model's output (its INFO lossy=), comma separated
-    basalt::program::quality::Summary quality;
+    wavefire::program::quality::Summary quality;
     KldGate kld;
 
     // ---- performance session
@@ -1262,17 +1142,17 @@ int main(int argc, char** argv) {
         // only random part of a prefill prompt); without it the prompts differ between invocations as before
         std::mt19937_64 rng(o.seed > 0 ? (uint64_t) o.seed * 0x9E3779B97F4A7C15ull
                                        : (uint64_t) std::chrono::steady_clock::now().time_since_epoch().count() ^
-                                             ((uint64_t) basalt::platform::process_id() << 32));
+                                             ((uint64_t) wavefire::platform::process_id() << 32));
         int n_requests = 0, n_decode_requests = 0;
         bool failed = false;
         for (size_t si = 0; si < sessions.size() && !failed; ++si) {
         const Session& sess = sessions[si];
         const std::string log_path = (fs::path(work) / (si == 0 ? "engine.log" : fmt("engine-%zu.log", si))).string();
         Engine eng;
-        basalt::log::info("basalt-bench", "starting %s (log: %s)", engine_bin.c_str(), log_path.c_str());
+        wavefire::log::info("wavefire-bench", "starting %s (log: %s)", engine_bin.c_str(), log_path.c_str());
         if (!eng.start(engine_bin, perf_args, log_path, err)) {
             cleanup.on = false;   // the line above names this log: keep the directory it sits in
-            basalt::log::error("basalt-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
+            wavefire::log::error("wavefire-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
             return 1;
         }
         {   // fixtures of another tokenizer would fail at the first request with ids past the vocabulary
@@ -1282,9 +1162,9 @@ int main(int argc, char** argv) {
             for (const auto& v : prefill_parts)
                 for (int64_t t : v) max_id = std::max(max_id, t);
             const int64_t n_vocab = eng.info.count("logit_bias") ? std::atoll(eng.info["logit_bias"].c_str()) : 0;
-            if (const std::string why = basalt::program::fixture_vocab_refusal(max_id, n_vocab, o.fixtures); !why.empty()) {
+            if (const std::string why = wavefire::program::fixture_vocab_refusal(max_id, n_vocab, o.fixtures); !why.empty()) {
                 eng.stop();
-                basalt::log::error("basalt-bench", "%s", why.c_str());
+                wavefire::log::error("wavefire-bench", "%s", why.c_str());
                 return 2;
             }
         }
@@ -1292,7 +1172,7 @@ int main(int argc, char** argv) {
             lossy = eng.info["lossy"];
             if (o.community) {
                 eng.stop();
-                basalt::log::error("basalt-bench", "the engine runs with flags that change the model's output (%s). No row was written.",
+                wavefire::log::error("wavefire-bench", "the engine runs with flags that change the model's output (%s). No row was written.",
                                    lossy.c_str());
                 return 1;
             }
@@ -1304,9 +1184,9 @@ int main(int argc, char** argv) {
             if (spill != 0.0) {
                 eng.stop();
                 if (spill < 0)
-                    basalt::log::warn("basalt-bench", "the engine did not report where the experts live; cannot check for SSD spill");
+                    wavefire::log::warn("wavefire-bench", "the engine did not report where the experts live; cannot check for SSD spill");
                 else
-                    basalt::log::error("basalt-bench", "this run would read %.1f GiB of experts from the SSD. Community runs need every "
+                    wavefire::log::error("wavefire-bench", "this run would read %.1f GiB of experts from the SSD. Community runs need every "
                                  "expert in VRAM, the peer GPU or RAM: free roughly %.0f GiB more RAM (close other programs) "
                                  "and run again. No row was written.", spill, std::ceil(spill));
                 return 1;
@@ -1319,15 +1199,15 @@ int main(int argc, char** argv) {
             const double host = std::atof(eng.info["host_weight_bytes"].c_str()) / 1073741824.0;
             if (host > 0.0) {
                 eng.stop();
-                basalt::log::error("basalt-bench", "this run keeps %.2f GiB of weights in host RAM. Community runs need every weight "
+                wavefire::log::error("wavefire-bench", "this run keeps %.2f GiB of weights in host RAM. Community runs need every weight "
                                    "on the card. No row was written.", host);
                 return 1;
             }
             if (eng.info.count("host_embedding_bytes") && std::atof(eng.info["host_embedding_bytes"].c_str()) > 0.0)
-                basalt::log::info("basalt-bench", "note: the token embedding (%.2f GiB) stays in page-locked host RAM by design; not counted as spill",
+                wavefire::log::info("wavefire-bench", "note: the token embedding (%.2f GiB) stays in page-locked host RAM by design; not counted as spill",
                                   std::atof(eng.info["host_embedding_bytes"].c_str()) / 1073741824.0);
             if (eng.info.count("host_vision_bytes") && std::atof(eng.info["host_vision_bytes"].c_str()) > 0.0)
-                basalt::log::info("basalt-bench", "note: the vision encoder (%.2f GiB) waits in host RAM and loads per request; not counted as spill",
+                wavefire::log::info("wavefire-bench", "note: the vision encoder (%.2f GiB) waits in host RAM and loads per request; not counted as spill",
                                   std::atof(eng.info["host_vision_bytes"].c_str()) / 1073741824.0);
         }
         if (si == 0) {
@@ -1355,7 +1235,7 @@ int main(int argc, char** argv) {
                     keys += kDecode[i].grammar;
                 }
                 if (!eng.request(keys, kDecode[i].max_new, decode_ids[i], r.d)) {
-                    basalt::log::error("basalt-bench", "%s (run %d): %s", r.name.c_str(), run, r.d.err.c_str());
+                    wavefire::log::error("wavefire-bench", "%s (run %d): %s", r.name.c_str(), run, r.d.err.c_str());
                     failed = true;
                     break;
                 }
@@ -1364,7 +1244,7 @@ int main(int argc, char** argv) {
                 r.mem_mhz = s.mem_mhz;
                 ++n_requests;
                 ++n_decode_requests;
-                basalt::log::raw("  run %d %-7s %.1f tok/s, %lld tokens\n", run, r.name.c_str(), tok_s(r.d), r.d.generated);
+                wavefire::log::raw("  run %d %-7s %.1f tok/s, %lld tokens\n", run, r.name.c_str(), tok_s(r.d), r.d.generated);
                 results.push_back(std::move(r));
             }
             for (size_t pi = 0; pi < sess.depths.size() && !failed; ++pi) {
@@ -1386,7 +1266,7 @@ int main(int argc, char** argv) {
                 r.run = run;
                 r.depth = depth;
                 if (!eng.request(" top_p=0.95 top_k=20", depth == kPrefillBase ? kPrefillBaseDecode : 1, ids, r.d)) {
-                    basalt::log::error("basalt-bench", "pp%lld (run %d): %s", depth, run, r.d.err.c_str());
+                    wavefire::log::error("wavefire-bench", "pp%lld (run %d): %s", depth, run, r.d.err.c_str());
                     failed = true;
                     break;
                 }
@@ -1394,7 +1274,7 @@ int main(int argc, char** argv) {
                 r.sm_mhz = s.sm_mhz;
                 r.mem_mhz = s.mem_mhz;
                 ++n_requests;
-                basalt::log::raw("  run %d pp%lld %lld tokens, %.0f t/s engine, %.0f t/s wall\n", run, depth, r.d.prompt,
+                wavefire::log::raw("  run %d pp%lld %lld tokens, %.0f t/s engine, %.0f t/s wall\n", run, depth, r.d.prompt,
                              prefill_engine_ts(r.d), prefill_wall_ts(r.d));
                 results.push_back(std::move(r));
             }
@@ -1404,7 +1284,7 @@ int main(int argc, char** argv) {
         eng.stop();
         for (size_t i = 0; i < gpus_end.size() && i < gpus_start.size(); ++i)
             if (gpus_end[i].power_limit_w != gpus_start[i].power_limit_w)
-                basalt::log::warn("basalt-bench", "the power limit of GPU %zu changed during the run (%.0f W -> %.0f W)", i,
+                wavefire::log::warn("wavefire-bench", "the power limit of GPU %zu changed during the run (%.0f W -> %.0f W)", i,
                              gpus_start[i].power_limit_w, gpus_end[i].power_limit_w);
         }
         if (failed) return 1;
@@ -1419,7 +1299,7 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < results.size(); ++i)
                     if (results[i].name != "prefill") order.push_back(i);
             } else {
-                basalt::log::warn("basalt-bench", "the draft log has %zu request blocks for %d requests: window statistics skipped",
+                wavefire::log::warn("wavefire-bench", "the draft log has %zu request blocks for %d requests: window statistics skipped",
                              blocks.size(), n_requests);
             }
             for (size_t k = 0; k < order.size(); ++k) results[order[k]].win = window_stats(blocks[k]);
@@ -1440,42 +1320,42 @@ int main(int argc, char** argv) {
         }
         quality.max_context = eff_max_context;
 
-        basalt::program::quality::Reference ref;
-        if (!basalt::program::quality::load_reference(o.quality_ref, ref, quality.err)) {
-            basalt::log::error("basalt-bench", "%s", quality.err.c_str());
+        wavefire::program::quality::Reference ref;
+        if (!wavefire::program::quality::load_reference(o.quality_ref, ref, quality.err)) {
+            wavefire::log::error("wavefire-bench", "%s", quality.err.c_str());
         } else {
             quality.ref_model = ref.model_name;
             const std::vector<int64_t> convs =
-                basalt::program::quality::select_conversations(ref, o.smoke, eff_max_context, quality.n_convs_skipped);
+                wavefire::program::quality::select_conversations(ref, o.smoke, eff_max_context, quality.n_convs_skipped);
             if (convs.empty()) {
                 quality.err = "no conversations selected from reference (check --quality-max-context / --smoke)";
-                basalt::log::error("basalt-bench", "%s", quality.err.c_str());
+                wavefire::log::error("wavefire-bench", "%s", quality.err.c_str());
             } else {
                 std::vector<std::string> qa = base_args;
                 if (!user_max_context) set_arg(qa, "--max-context", std::to_string(o.quality_max_context));
                 if (!has_arg(qa, "--prompt-cache")) set_arg(qa, "--prompt-cache", "0");
                 const std::string rows_path = (fs::path(work) / "quality_rows.txt").string();
-                basalt::platform::remove_file(rows_path);
+                wavefire::platform::remove_file(rows_path);
                 set_arg(qa, "--ppl-out", rows_path);
                 for (const auto& a : qa) quality.engine_args += (quality.engine_args.empty() ? "" : " ") + a;
 
                 Engine eng;
                 const auto t0 = Clock::now();
-                basalt::log::info("basalt-bench", "starting the engine for the quality suite (%zu conversations)", convs.size());
+                wavefire::log::info("wavefire-bench", "starting the engine for the quality suite (%zu conversations)", convs.size());
                 if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-quality.log").string(), quality.err)) {
-                    basalt::log::error("basalt-bench", "%s", quality.err.c_str());
+                    wavefire::log::error("wavefire-bench", "%s", quality.err.c_str());
                 } else {
                     if (info.empty()) info = eng.info;
                     if (eng.info.count("lossy")) lossy = eng.info["lossy"];
                     quality.load_s = secs(t0, Clock::now());
                     const auto t1 = Clock::now();
-                    basalt::program::quality::Scorer scorer(ref, o.quality_role);
+                    wavefire::program::quality::Scorer scorer(ref, o.quality_role);
                     uint64_t prev_off = 0;
                     bool ok = true;
-                    std::vector<basalt::program::quality::ParsedRow> parsed;
+                    std::vector<wavefire::program::quality::ParsedRow> parsed;
                     for (size_t idx = 0; idx < convs.size(); ++idx) {
                         const int64_t c = convs[idx];
-                        const int64_t first_pos = basalt::program::quality::first_scored_pos(ref, c, o.quality_role);
+                        const int64_t first_pos = wavefire::program::quality::first_scored_pos(ref, c, o.quality_role);
                         if (first_pos < 0) continue;
                         const int64_t a = ref.conv_off[static_cast<size_t>(c)];
                         const int64_t b = ref.conv_off[static_cast<size_t>(c + 1)];
@@ -1490,7 +1370,7 @@ int main(int argc, char** argv) {
                             break;
                         }
                         uint64_t cur_size = 0;
-                        if (!basalt::platform::file_size(rows_path, cur_size) || cur_size < prev_off) {
+                        if (!wavefire::platform::file_size(rows_path, cur_size) || cur_size < prev_off) {
                             quality.err = fmt("conv %lld: cannot read %s", (long long) c, rows_path.c_str());
                             ok = false;
                             break;
@@ -1498,9 +1378,9 @@ int main(int argc, char** argv) {
                         const uint64_t delta = cur_size - prev_off;
                         std::string chunk(static_cast<size_t>(delta), '\0');
                         if (delta > 0) {
-                            const int fd = basalt::platform::open_fd_utf8(rows_path);
-                            const bool r_ok = fd >= 0 && basalt::platform::pread_all(fd, chunk.data(), delta, prev_off);
-                            if (fd >= 0) basalt::platform::close_fd(fd);
+                            const int fd = wavefire::platform::open_fd_utf8(rows_path);
+                            const bool r_ok = fd >= 0 && wavefire::platform::pread_all(fd, chunk.data(), delta, prev_off);
+                            if (fd >= 0) wavefire::platform::close_fd(fd);
                             if (!r_ok) {
                                 quality.err = fmt("conv %lld: failed reading %s", (long long) c, rows_path.c_str());
                                 ok = false;
@@ -1508,13 +1388,13 @@ int main(int argc, char** argv) {
                             }
                         }
                         prev_off = cur_size;
-                        if (!basalt::program::quality::parse_basalt_rows(chunk.data(), chunk.size(), parsed, quality.err) ||
+                        if (!wavefire::program::quality::parse_wavefire_rows(chunk.data(), chunk.size(), parsed, quality.err) ||
                             !scorer.add_conversation(c, parsed, quality.err)) {
                             ok = false;
                             break;
                         }
                         if ((idx + 1) % 10 == 0 || idx + 1 == convs.size())
-                            basalt::log::raw("  quality %zu/%zu convs (conv %lld, %zu rows) %.0f s\n",
+                            wavefire::log::raw("  quality %zu/%zu convs (conv %lld, %zu rows) %.0f s\n",
                                              idx + 1, convs.size(), (long long) c, parsed.size(), secs(t1, Clock::now()));
                     }
                     quality.run_s = secs(t1, Clock::now());
@@ -1522,14 +1402,14 @@ int main(int argc, char** argv) {
                     if (ok) {
                         quality.missing_ref_ids = scorer.missing_ref_ids();
                         if (quality.missing_ref_ids > 0) {
-                            basalt::log::warn("basalt-bench", "%lld reference ids were not in the engine top-K rows (non-target ids bounded by row minimum)",
+                            wavefire::log::warn("wavefire-bench", "%lld reference ids were not in the engine top-K rows (non-target ids bounded by row minimum)",
                                               (long long) quality.missing_ref_ids);
                         }
-                        if (!basalt::program::quality::summarize(scorer.scored_rows(), o.quality_role, o.quality_boot, 0, quality, quality.err)) {
-                            basalt::log::error("basalt-bench", "%s", quality.err.c_str());
+                        if (!wavefire::program::quality::summarize(scorer.scored_rows(), o.quality_role, o.quality_boot, 0, quality, quality.err)) {
+                            wavefire::log::error("wavefire-bench", "%s", quality.err.c_str());
                         }
                     } else {
-                        basalt::log::error("basalt-bench", "%s", quality.err.c_str());
+                        wavefire::log::error("wavefire-bench", "%s", quality.err.c_str());
                     }
                 }
             }
@@ -1544,7 +1424,7 @@ int main(int argc, char** argv) {
         kld.t = o.kld_t;
         kld.n_chunks_asked = o.kld_chunks;
         if (!read_kld_base(o.kld_base, n_ctx, n_vocab, n_chunk, chunks, o.kld_chunks, kld.err)) {
-            basalt::log::error("basalt-bench", "%s", kld.err.c_str());
+            wavefire::log::error("wavefire-bench", "%s", kld.err.c_str());
         } else {
             std::vector<std::string> qa = args;
             for (size_t f = 0; f < kld_flags.size(); ++f) {
@@ -1557,15 +1437,15 @@ int main(int argc, char** argv) {
                 }
             }
             const std::string rows = (fs::path(work) / "rows.tsv").string();
-            basalt::platform::remove_file(rows);
+            wavefire::platform::remove_file(rows);
             set_arg(qa, "--ppl-base", o.kld_base);
             set_arg(qa, "--ppl-out", rows);
             for (const auto& a : qa) kld.args += (kld.args.empty() ? "" : " ") + a;
             Engine eng;
             const auto t0 = Clock::now();
-            basalt::log::info("basalt-bench", "starting the engine for the wikitext KLD gate");
+            wavefire::log::info("wavefire-bench", "starting the engine for the wikitext KLD gate");
             if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-kld.log").string(), kld.err)) {
-                basalt::log::error("basalt-bench", "%s", kld.err.c_str());
+                wavefire::log::error("wavefire-bench", "%s", kld.err.c_str());
             } else {
                 if (info.empty()) info = eng.info;
                 if (eng.info.count("lossy")) lossy = eng.info["lossy"];
@@ -1585,7 +1465,7 @@ int main(int argc, char** argv) {
                     }
                     pp_ms += d.prompt_ms;
                     dec_ms += d.decode_ms;
-                    if ((k + 1) % 10 == 0) basalt::log::raw("  kld %zu/%zu chunks, %.0f s\n", k + 1, chunks.size(), secs(t1, Clock::now()));
+                    if ((k + 1) % 10 == 0) wavefire::log::raw("  kld %zu/%zu chunks, %.0f s\n", k + 1, chunks.size(), secs(t1, Clock::now()));
                 }
                 kld.run_s = secs(t1, Clock::now());
                 eng.stop();
@@ -1629,19 +1509,12 @@ int main(int argc, char** argv) {
         power = fmt("%.0f W", primary.effective_power_limit_w());
     } else if (primary_bus.empty() && !gpus_start.empty() && gpus_start[0].effective_power_limit_w() > 0) {
         power = fmt("%.0f W", gpus_start[0].effective_power_limit_w());
-#if !defined(__HIP_PLATFORM_AMD__) && !defined(BASALT_HIP) && !defined(BASALT_BACKEND_HIP)
-    } else if (const auto smi = basalt::platform::capture_output(
-                   {"nvidia-smi", "-i", primary_bus.empty() ? "0" : primary_bus,
-                    "--query-gpu=power.limit,enforced.power.limit", "--format=csv,noheader,nounits"}, false);
-               smi) {
-        if (const double w = first_positive_csv(*smi); w > 0) power = fmt("%.0f W", w);
-#endif
     }
     // an integrated GPU has no power limit NVML reads (the system's is not the GPU's): no warning, the table says unknown.
     // Under --community a discrete GPU cannot use --power-label; the community-row check below reports any unread limit.
     const bool primary_integrated = have_primary && primary.vram_gib <= 0;
     if (power == "unknown" && !primary_integrated && !o.community)
-        basalt::log::warn("basalt-bench", "the power limit could not be read; pass --power-label W");
+        wavefire::log::warn("wavefire-bench", "the power limit could not be read; pass --power-label W");
 
     // one table row per test: values over the repetitions
     struct Row {
@@ -1692,7 +1565,7 @@ int main(int argc, char** argv) {
 
     std::string rep;
     if (o.format == "md" && do_perf) {
-        rep += fmt("basalt-bench  build %s  power limit %s%s\n\n", BASALT_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY");
+        rep += fmt("wavefire-bench  build %s  power limit %s%s\n\n", WAVEFIRE_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY");
         std::vector<std::array<std::string, 4>> cells;
         cells.push_back({"test", "t/s", "accept %", "draft len"});
         for (const Row& r : rows) {
@@ -1719,7 +1592,7 @@ int main(int argc, char** argv) {
         }
     }
     std::string community_row;
-    basalt::program::CommunityRow crow;
+    wavefire::program::CommunityRow crow;
     if (o.community) {
         // one aggregate per direction over the single cold pass: tokens over time summed across requests
         double pre_tps[2] = {0, 0}, pre_s[2] = {0, 0}, dec_tok = 0, dec_ms = 0;
@@ -1733,7 +1606,7 @@ int main(int argc, char** argv) {
                 dec_tok += (double) x.d.generated;
                 dec_ms += x.d.decode_ms;
                 for (int k = 0; k < 3; ++k)
-                    if (x.name == basalt::program::kCommunityTestNames[k]) {
+                    if (x.name == wavefire::program::kCommunityTestNames[k]) {
                         t_tok[k] += (double) x.d.generated;
                         t_ms[k] += x.d.decode_ms;
                         t_acc[k] += (double) x.d.accepted;
@@ -1744,8 +1617,8 @@ int main(int argc, char** argv) {
         }
         std::string gpu_err;
         std::vector<std::pair<std::string, Nvml::Snap>> cards;
-        const uint64_t ram_b = basalt::platform::total_physical_memory();
-        for (const std::string& id : basalt::program::split_gpu_ids(info.count("gpus") ? info["gpus"] : "")) {
+        const uint64_t ram_b = wavefire::platform::total_physical_memory();
+        for (const std::string& id : wavefire::program::split_gpu_ids(info.count("gpus") ? info["gpus"] : "")) {
             Nvml::Snap g;
             if (!nvml.snap_bus(id, g) || g.name.empty()) {
                 gpu_err = "could not read GPU info at " + id;
@@ -1780,7 +1653,7 @@ int main(int argc, char** argv) {
         if (gpu_err.empty() && (pre_tps[0] <= 0 || pre_tps[1] <= 0 || dec_ms <= 0)) gpu_err = "a request reported no time";
         if (gpu_err.empty() && ram_b == 0) gpu_err = "the system RAM size could not be read";
         if (!gpu_err.empty()) {
-            basalt::log::error("basalt-bench", "cannot write the community row: %s", gpu_err.c_str());
+            wavefire::log::error("wavefire-bench", "cannot write the community row: %s", gpu_err.c_str());
             std::fputs(rep.c_str(), stdout);
             return 1;
         }
@@ -1789,20 +1662,20 @@ int main(int argc, char** argv) {
         std::strftime(day, sizeof day, "%Y-%m-%d", std::localtime(&now));
         crow.submitter = o.submitter;
         crow.date = day;
-        crow.commit = BASALT_BENCH_GIT;
-        crow.engine_version = BASALT_VERSION;
+        crow.commit = WAVEFIRE_BENCH_GIT;
+        crow.engine_version = WAVEFIRE_VERSION;
         crow.preset = "community-1";
         crow.model = community_model;
         if (!info.count("kv") || info["kv"].empty()) {
-            basalt::log::error("basalt-bench", "cannot write the community row: the engine did not report its KV cache format");
+            wavefire::log::error("wavefire-bench", "cannot write the community row: the engine did not report its KV cache format");
             return 1;
         }
         crow.kv = info["kv"];
         crow.ram_gib = (double) ram_b / (double) (1ull << 30);
         crow.cpu = hw.cpu;
         crow.ram_gbps = hw.ram_gbps;
-        crow.os = basalt::platform::host_os_name();
-        crow.quant = info.count("quant") ? info["quant"] : basalt::program::kUnknownLabel;
+        crow.os = wavefire::platform::host_os_name();
+        crow.quant = info.count("quant") ? info["quant"] : wavefire::program::kUnknownLabel;
         crow.prefill_16k_tps = pre_tps[0];
         crow.prefill_64k_tps = pre_tps[1];
         crow.decode_tps = dec_tok / (dec_ms / 1000.0);
@@ -1818,7 +1691,7 @@ int main(int argc, char** argv) {
             if (perf_args[k] == "--model") { ++k; continue; }
             crow.engine_args += (crow.engine_args.empty() ? "" : " ") + perf_args[k];
         }
-        community_row = basalt::program::community_row_text(crow);
+        community_row = wavefire::program::community_row_text(crow);
         rep += "\n" + hardware_text(hw, cards);
         rep += fmt("\ncommunity-1: prefill 16K %.1f t/s (%.1f s), prefill 64K %.1f t/s (%.1f s), decode %.1f t/s (%.0f tokens in %.1f s), "
                    "each measured cold\n",
@@ -1826,7 +1699,7 @@ int main(int argc, char** argv) {
     }
     if (o.format == "md" && do_quality) {
         rep += fmt("\nquality suite: %s (role=%s, top=%d, max_context=%d, boot=%d%s)\n",
-                   quality.ref_path.c_str(), basalt::program::quality::role_filter_name(quality.role),
+                   quality.ref_path.c_str(), wavefire::program::quality::role_filter_name(quality.role),
                    quality.top_k, quality.max_context, quality.boot, quality.smoke ? ", smoke" : "");
         if (!quality.ran) {
             rep += "quality suite failed: " + quality.err + "\n";
@@ -1866,10 +1739,10 @@ int main(int argc, char** argv) {
     if (o.format == "json") {
         JW j;
         j.begin_obj();
-        j.key("engine_version"); j.str(BASALT_VERSION);
-        j.key("commit"); j.str(BASALT_BENCH_GIT);
-        j.key("build_type"); j.str(BASALT_BENCH_BUILD_TYPE);
-        j.key("cuda_toolkit"); j.str(BASALT_BENCH_CUDA);
+        j.key("engine_version"); j.str(WAVEFIRE_VERSION);
+        j.key("commit"); j.str(WAVEFIRE_BENCH_GIT);
+        j.key("build_type"); j.str(WAVEFIRE_BENCH_BUILD_TYPE);
+        j.key("cuda_toolkit"); j.str("");
         j.key("power_limit"); j.str(power);
         j.key("repetitions"); j.integer(o.reps);
         j.key("driver"); j.str(nvml.driver());
@@ -1972,7 +1845,7 @@ int main(int argc, char** argv) {
             j.key("error"); j.str(quality.err);
             j.key("ref"); j.str(quality.ref_path);
             j.key("ref_model"); j.str(quality.ref_model);
-            j.key("role"); j.str(basalt::program::quality::role_filter_name(quality.role));
+            j.key("role"); j.str(wavefire::program::quality::role_filter_name(quality.role));
             j.key("smoke"); j.boolean(quality.smoke);
             j.key("top_k"); j.integer(quality.top_k);
             j.key("max_context"); j.integer(quality.max_context);
@@ -2036,29 +1909,29 @@ int main(int argc, char** argv) {
     }
     std::fputs(rep.c_str(), stdout);
     if (!community_row.empty()) {
-        const std::string dir = o.community_dir.empty() ? std::string(BASALT_BENCH_SOURCE_DIR) + "/docs/community" : o.community_dir;
+        const std::string dir = o.community_dir.empty() ? std::string(WAVEFIRE_BENCH_SOURCE_DIR) + "/docs/community" : o.community_dir;
         std::string why;
-        basalt::program::CommunityEdit edit;
+        wavefire::program::CommunityEdit edit;
         bool added = false;
         std::error_code dir_ec;
         // a release build names the checkout of the machine that built it: never create that path here
         if (o.community_dir.empty() && !fs::is_directory(dir, dir_ec))
             why = "the checkout this build came from is not on this machine; give --community-dir DIR";
         else
-            added = basalt::program::community_write_run(dir, crow, why, &edit);
+            added = wavefire::program::community_write_run(dir, crow, why, &edit);
         std::printf("\nCOMMUNITY ROW:\n%s\n", (added ? edit.row_text : community_row).c_str());
         std::fflush(stdout);
         if (added && edit.replaced) {
-            basalt::log::info("basalt-bench", "%s already held a run of this setup (submitter, model, quant, GPUs, CPU, RAM, system): it was overwritten",
+            wavefire::log::info("wavefire-bench", "%s already held a run of this setup (submitter, model, quant, GPUs, CPU, RAM, system): it was overwritten",
                               edit.path.c_str());
             if (!edit.notes.empty())
-                basalt::log::info("basalt-bench", "its notes were kept: \"%s\". Check they still apply to this run", edit.notes.c_str());
-            basalt::log::info("basalt-bench", "review the file, commit it and open a pull request (docs/community.md)");
+                wavefire::log::info("wavefire-bench", "its notes were kept: \"%s\". Check they still apply to this run", edit.notes.c_str());
+            wavefire::log::info("wavefire-bench", "review the file, commit it and open a pull request (docs/community.md)");
         } else if (added) {
-            basalt::log::info("basalt-bench", "the run was written to %s; review it, commit it and open a pull request (docs/community.md)",
+            wavefire::log::info("wavefire-bench", "the run was written to %s; review it, commit it and open a pull request (docs/community.md)",
                               edit.path.c_str());
         } else {
-            basalt::log::warn("basalt-bench", "the run was not written under %s (%s); save the row above as docs/community/runs/MODEL/ID.json "
+            wavefire::log::warn("wavefire-bench", "the run was not written under %s (%s); save the row above as docs/community/runs/MODEL/ID.json "
                               "(MODEL: the model name in lower case, ID: see docs/community.md), run python3 tools/check_benchmarks.py --fix on "
                               "docs/community and open a pull request (docs/community.md)", dir.c_str(), why.c_str());
         }

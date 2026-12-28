@@ -31,7 +31,7 @@ class FinishReason(unittest.TestCase):
 class Surface(unittest.TestCase):
     def setUp(self):
         tok = ByteTokenizer()
-        self.svc = Service(MockEngine(tok, "Thinking.</think>answer of basalt", max_context=4096), tok, TEMPLATE)
+        self.svc = Service(MockEngine(tok, "Thinking.</think>answer of wavefire", max_context=4096), tok, TEMPLATE)
         self.httpd = serve(self.svc, port=0)
         self.port = self.httpd.server_address[1]
 
@@ -68,18 +68,18 @@ class Surface(unittest.TestCase):
     def test_n_other_than_one_is_a_400(self):
         for n in (2, 0, -1, True, "2"):
             with self.subTest(n=n):
-                status, raw = self.post("/v1/chat/completions", {"model": "basalt", "messages": MSGS, "n": n})
+                status, raw = self.post("/v1/chat/completions", {"model": "wavefire", "messages": MSGS, "n": n})
                 self.assertEqual(status, 400, raw)
                 self.assertIn("n: only 1 choice per request", json.loads(raw)["error"]["message"])
 
     def test_n_of_one_is_accepted(self):
-        status, raw = self.post("/v1/chat/completions", {"model": "basalt", "messages": MSGS, "n": 1})
+        status, raw = self.post("/v1/chat/completions", {"model": "wavefire", "messages": MSGS, "n": 1})
         self.assertEqual(status, 200, raw)
         self.assertEqual(len(json.loads(raw)["choices"]), 1)
 
     # --- stream_options
     def test_include_usage_ends_the_stream_with_the_counts(self):
-        chunks = self.stream({"model": "basalt", "messages": MSGS, "stream_options": {"include_usage": True}})
+        chunks = self.stream({"model": "wavefire", "messages": MSGS, "stream_options": {"include_usage": True}})
         self.assertEqual(chunks[-1]["choices"], [])
         self.assertGreater(chunks[-1]["usage"]["prompt_tokens"], 0)
         self.assertEqual(chunks[-1]["usage"]["total_tokens"],
@@ -89,12 +89,12 @@ class Surface(unittest.TestCase):
         self.assertIsNone(finish["usage"])                    # OpenAI's shape: counts in the last chunk alone
 
     def test_a_stream_without_the_flag_reports_usage_on_its_finish_chunk(self):
-        chunks = self.stream({"model": "basalt", "messages": MSGS})
+        chunks = self.stream({"model": "wavefire", "messages": MSGS})
         self.assertTrue(all(c["choices"] for c in chunks))
         self.assertGreater(chunks[-1]["usage"]["total_tokens"], 0)
 
     def test_include_usage_does_not_change_a_non_streaming_reply(self):
-        status, raw = self.post("/v1/chat/completions", {"model": "basalt", "messages": MSGS,
+        status, raw = self.post("/v1/chat/completions", {"model": "wavefire", "messages": MSGS,
                                                          "stream_options": {"include_usage": True}})
         self.assertEqual(status, 200, raw)
         self.assertGreater(json.loads(raw)["usage"]["total_tokens"], 0)
@@ -102,7 +102,7 @@ class Surface(unittest.TestCase):
     def test_bad_stream_options_is_a_400(self):
         for options in ([], {"include_usage": "yes"}, {"include_usage": 1}):
             with self.subTest(options=options):
-                status, raw = self.post("/v1/chat/completions", {"model": "basalt", "messages": MSGS,
+                status, raw = self.post("/v1/chat/completions", {"model": "wavefire", "messages": MSGS,
                                                                  "stream_options": options})
                 self.assertEqual(status, 400, raw)
 
@@ -145,7 +145,7 @@ class Surface(unittest.TestCase):
                              ("/v1/videos", "/v1/videos"),
                              ("/v1/webhooks", "/v1/webhooks")):
             with self.subTest(family=family, path=path):
-                status, raw = self.post(path, {"model": "basalt", "input": "hi"})
+                status, raw = self.post(path, {"model": "wavefire", "input": "hi"})
                 self.assertEqual(status, 501, raw)
                 error = json.loads(raw)["error"]
                 self.assertEqual((error["code"], error["type"]), ("unsupported_endpoint", "unsupported"))
@@ -163,19 +163,19 @@ class Surface(unittest.TestCase):
         for path in ("/v1/filestore", "/v1/fil", "/v1/no-such-route", "/v1/chat/completions/cs_1",
                      "/v1/audio/translations"):
             with self.subTest(path=path):
-                status, raw = self.post(path, {"model": "basalt"})
+                status, raw = self.post(path, {"model": "wavefire"})
                 self.assertEqual(status, 404, raw)
                 self.assertEqual(json.loads(raw)["error"]["code"], "unknown_url")
 
     def test_an_unknown_v1_url_is_openais_not_found(self):
-        status, raw = self.post("/v1/no-such-route", {"model": "basalt"})
+        status, raw = self.post("/v1/no-such-route", {"model": "wavefire"})
         self.assertEqual(status, 404, raw)
         error = json.loads(raw)["error"]
         self.assertEqual((error["code"], error["type"]), ("unknown_url", "invalid_request_error"))
 
     # --- /v1/audio/transcriptions
     def _post_multipart(self, path, fields, filename="clip.wav", file_bytes=b"RIFF\x24\x00\x00\x00WAVEfmt "):
-        boundary = "----BasaltTestBoundary7d9a"
+        boundary = "----WavefireTestBoundary7d9a"
         parts = []
         for k, v in fields.items():
             parts.append((
@@ -205,19 +205,19 @@ class Surface(unittest.TestCase):
             c.close()
 
     def test_audio_transcriptions_returns_501_when_no_asr_model_loaded(self):
-        status, _ct, raw = self._post_multipart("/v1/audio/transcriptions", {"model": "basalt"})
+        status, _ct, raw = self._post_multipart("/v1/audio/transcriptions", {"model": "wavefire"})
         self.assertEqual(status, 501, raw)
         err = json.loads(raw)["error"]
         self.assertEqual(err["code"], "unsupported_endpoint")
 
     def test_audio_transcriptions_rejects_bad_inputs_with_400(self):
-        status, raw = self.post("/v1/audio/transcriptions", {"model": "basalt"})
+        status, raw = self.post("/v1/audio/transcriptions", {"model": "wavefire"})
         self.assertEqual(status, 400, raw)
 
         b64 = base64.b64encode(b"RIFFdata").decode("ascii")
         status, raw = self.post(
             "/v1/audio/transcriptions",
-            {"model": "basalt", "audio": b64, "response_format": "srt"},
+            {"model": "wavefire", "audio": b64, "response_format": "srt"},
         )
         self.assertEqual(status, 400, raw)
         self.assertIn("response_format", json.loads(raw)["error"]["message"])
@@ -228,43 +228,43 @@ class Surface(unittest.TestCase):
         def fake_transcribe(audio_bytes, *, filename, language, prompt, response_format, temperature):
             calls.append((audio_bytes, filename, language, prompt, response_format, temperature))
             return {
-                "text": "hello basalt",
+                "text": "hello wavefire",
                 "language": language or "en",
                 "duration": 1.25,
-                "segments": [{"id": 0, "start": 0.0, "end": 1.25, "text": "hello basalt"}],
+                "segments": [{"id": 0, "start": 0.0, "end": 1.25, "text": "hello wavefire"}],
             }
 
         self.svc.transcribe_audio = fake_transcribe
         try:
             status, ct, raw = self._post_multipart(
                 "/v1/audio/transcriptions",
-                {"model": "basalt", "language": "en", "response_format": "json"},
+                {"model": "wavefire", "language": "en", "response_format": "json"},
                 filename="sample.wav",
                 file_bytes=b"WAVBYTES",
             )
             self.assertEqual(status, 200, raw)
             self.assertIn("application/json", ct)
-            self.assertEqual(json.loads(raw), {"text": "hello basalt"})
+            self.assertEqual(json.loads(raw), {"text": "hello wavefire"})
 
             status, ct, raw = self._post_multipart(
                 "/v1/audio/transcriptions",
-                {"model": "basalt", "response_format": "text"},
+                {"model": "wavefire", "response_format": "text"},
                 file_bytes=b"WAVBYTES",
             )
             self.assertEqual(status, 200, raw)
             self.assertIn("text/plain", ct)
-            self.assertEqual(raw, "hello basalt")
+            self.assertEqual(raw, "hello wavefire")
 
             b64 = base64.b64encode(b"WAVBYTES2").decode("ascii")
             status, raw = self.post(
                 "/v1/audio/transcriptions",
-                {"model": "basalt", "audio": b64, "language": "fr", "response_format": "verbose_json"},
+                {"model": "wavefire", "audio": b64, "language": "fr", "response_format": "verbose_json"},
             )
             self.assertEqual(status, 200, raw)
             body = json.loads(raw)
             self.assertEqual(body["task"], "transcribe")
             self.assertEqual(body["language"], "fr")
-            self.assertEqual(body["text"], "hello basalt")
+            self.assertEqual(body["text"], "hello wavefire")
             self.assertEqual(len(body["segments"]), 1)
             self.assertEqual(calls[-1][0], b"WAVBYTES2")
         finally:

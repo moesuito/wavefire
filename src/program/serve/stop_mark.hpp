@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::program::serve {
+namespace wavefire::program::serve {
 
 class StopMark {
 public:
@@ -29,4 +29,4 @@ private:
     int64_t after_ = -1;   // the lines queued since the last STOP; -1: no queued line came before one
 };
 
-}  // namespace basalt::program::serve
+}  // namespace wavefire::program::serve

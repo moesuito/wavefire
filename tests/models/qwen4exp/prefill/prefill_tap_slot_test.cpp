@@ -9,8 +9,8 @@
 #include <cstdio>
 #include <vector>
 
-using basalt::prefill::detail::last_layer_tap_slot;
-using basalt::prefill::detail::output_hc_bf16_scratch;
+using wavefire::prefill::detail::last_layer_tap_slot;
+using wavefire::prefill::detail::output_hc_bf16_scratch;
 
 static int bad = 0;
 #define CHECK(c)                                                  \

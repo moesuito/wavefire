@@ -1,8 +1,8 @@
-#include "basalt/kernels/doorbell.cuh"
+#include "wavefire/kernels/doorbell.cuh"
 // src/models/qwen4exp/kernels/dec_moe_kernels.cuh - the decode MoE tail's route, stage, wait and test kernels (one TU: dec_moe.cu), on dec_moe.cuh's device code.
 #pragma once
 
-namespace basalt::kernels {
+namespace wavefire::kernels {
 namespace {
 
 // Block 0 plans CUDA0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
@@ -179,8 +179,8 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
         dm_stat_record(stats, plan, layer);
         return;
     }
-    if (plan->counts[2] > 0 && (trigger & 2) == 0) while (basalt::kernels::doorbell_load_acquire((const uint32_t*) peer_done) < ring) spin_pause();
-    if (plan->counts[3] > 0) while (basalt::kernels::doorbell_load_acquire((const uint32_t*) host_flag) < ring) spin_pause();
+    if (plan->counts[2] > 0 && (trigger & 2) == 0) while (wavefire::kernels::doorbell_load_acquire((const uint32_t*) peer_done) < ring) spin_pause();
+    if (plan->counts[3] > 0) while (wavefire::kernels::doorbell_load_acquire((const uint32_t*) host_flag) < ring) spin_pause();
     __threadfence_system();
     pdl_wait();   // started during the down kernel: its rows are complete once this returns
 }
@@ -207,4 +207,4 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
 
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace wavefire::kernels

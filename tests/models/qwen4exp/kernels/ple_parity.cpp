@@ -9,13 +9,13 @@
 //   C. THE BLOCK against ggml's own graph, captured in two binary files (`--in` / `--out`).  The capture
 //      records EVERY intermediate (key, value, gate, gated, normalized, conv_out, result), so a mismatch can be
 //      attributed to a stage instead of guessed at.
-#include "basalt/models/qwen4exp/kernels/ple.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/kernels/f16_bits.hpp"
-#include "basalt/kernels/native_mmvq.hpp"
+#include "wavefire/models/qwen4exp/kernels/ple.hpp"
+#include "wavefire/models/qwen4exp/kernels/ngram.hpp"
+#include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
 #include "ple_oracle_vectors.inc"
 
-#include "basalt/gpu/runtime.hpp"
+#include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -27,8 +27,8 @@
 #include <stdexcept>
 #include <vector>
 
-namespace k = basalt::kernels;
-namespace o = basalt::kernels::ple_oracle;
+namespace k = wavefire::kernels;
+namespace o = wavefire::kernels::ple_oracle;
 
 namespace {
 
