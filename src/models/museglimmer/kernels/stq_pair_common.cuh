@@ -72,25 +72,6 @@ __device__ __forceinline__ void mma16816_f16(uint32_t (&d)[2], const uint32_t (&
     basalt::gpu::mma_m16n8k16_f16_f16(d[0], d[1], a[0], a[1], a[2], a[3], b0, b1);
 }
 
-// Fold one FP16 pair-accumulated 16x8 block into FP32 outer accumulators with identical rounding order in every
-// decode kernel, so all T = 1..64 produce bit-identical rows.
-__device__ __forceinline__ void fold_f16_block(float (&rh0)[4], float (&rh1)[4],
-                                               const uint32_t (&dh0)[2], const uint32_t (&dh1)[2],
-                                               float s0, float s1) {
-    const float2 p0a = __half22float2(*reinterpret_cast<const __half2*>(&dh0[0]));
-    const float2 p0b = __half22float2(*reinterpret_cast<const __half2*>(&dh0[1]));
-    const float2 p1a = __half22float2(*reinterpret_cast<const __half2*>(&dh1[0]));
-    const float2 p1b = __half22float2(*reinterpret_cast<const __half2*>(&dh1[1]));
-    rh0[0] = fmaf(p0a.x, s0, rh0[0]);
-    rh0[1] = fmaf(p0a.y, s1, rh0[1]);
-    rh0[2] = fmaf(p0b.x, s0, rh0[2]);
-    rh0[3] = fmaf(p0b.y, s1, rh0[3]);
-    rh1[0] = fmaf(p1a.x, s0, rh1[0]);
-    rh1[1] = fmaf(p1a.y, s1, rh1[1]);
-    rh1[2] = fmaf(p1b.x, s0, rh1[2]);
-    rh1[3] = fmaf(p1b.y, s1, rh1[3]);
-}
-
 __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
     basalt::gpu::cp_sync_16(smem_ptr, glob_ptr);
 }
@@ -284,27 +265,7 @@ __device__ __forceinline__ void split128_hi_t(float v, float* smax, __half* hi, 
     }
 }
 
-#if defined(BASALT_HIP_GFX12)
 using RawWord = uint32_t __attribute__((ext_vector_type(4)));   // 16 trellis bytes in registers
-
-__device__ __forceinline__ basalt::gpu::wmma_v8f16 wmma_pack_a_gfx12(const uint32_t (&af)[4]) {
-    return basalt::gpu::wmma_pack_a_m16k16_f16(af[0], af[1], af[2], af[3]);
-}
-
-__device__ __forceinline__ basalt::gpu::wmma_v8f16 wmma_pack_a_lds_gfx12(const uint32_t (&af)[4],
-                                                                         uint32_t (*ap)[4], int lane) {
-    const int g = lane >> 2, s = lane & 3;
-    ap[g][s] = af[0];
-    ap[g + 8][s] = af[1];
-    ap[g + 16][s] = af[2];
-    ap[g + 24][s] = af[3];
-    __syncwarp();
-    const uint4 v = *reinterpret_cast<const uint4*>(ap[lane]);
-    basalt::gpu::wmma_v8f16 va;
-    __builtin_memcpy(&va, &v, 16);
-    __syncwarp();
-    return va;
-}
 
 __device__ __forceinline__ void wmma_pack_a_pair_lds_gfx12(const uint32_t (&af0)[4], const uint32_t (&af1)[4],
                                                            basalt::gpu::wmma_v8f16& va0, basalt::gpu::wmma_v8f16& va1,
@@ -344,7 +305,6 @@ __device__ __forceinline__ void fold_wmma_gfx12(float (&rh0)[8], float (&rh1)[8]
         rh1[r] = fmaf(dh1[r], s, rh1[r]);
     }
 }
-#endif
 
 __device__ __forceinline__ float load_act(const void* x, bool x_bf16, size_t idx) {
     if (x_bf16) return __bfloat162float(__ushort_as_bfloat16(static_cast<const uint16_t*>(x)[idx]));

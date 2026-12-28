@@ -305,7 +305,6 @@ void attn_decode(const Attn& a, int rows, void* stream) {
     if (rows <= 0) return;
     check_shape(a.sh);
     cudaStream_t st = (cudaStream_t) stream;
-    if (attn_g11(a, rows, st)) return;
     attn_chunks(a, rows, st);
     bk::launch_pdl(attn_merge_kernel, dim3((unsigned) (rows * a.sh.n_head)), dim3(kHeadDim), 0, st, a, rows);
     check("attn_merge");

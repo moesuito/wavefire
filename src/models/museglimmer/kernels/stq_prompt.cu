@@ -559,21 +559,6 @@ void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y,
     check_cuda("stq_prompt_out_inplace");
 }
 
-void stq_prompt_swiglu(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16, float* y_f32,
-                       uint16_t* act_h, int M, const StqPromptScratch& sc, void* stream) {
-    if (M <= 0) return;
-    validate_prompt_mat(gate, M, sc);
-    validate_prompt_mat(up, M, sc);
-    if (gate.rows != up.rows || gate.K != up.K || gate.K > sc.max_e)
-        throw std::invalid_argument("stq_prompt_swiglu: gate/up shape or scratch mismatch");
-    const cudaStream_t st = static_cast<cudaStream_t>(stream);
-    if (stq_prompt_mode() != StqPromptMode::Fp16) {
-        stq_prompt_mxfp8_swiglu(gate, up, x, x_bf16, y_f32, act_h, M, sc, st);
-        return;
-    }
-    run_swiglu_strips_fp16(gate, up, x, x_bf16, nullptr, 0.f, M, y_f32, act_h, nullptr, nullptr, nullptr, sc, st);
-}
-
 void stq_prompt_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x, bool x_bf16,
                     float* y, int64_t ld_y, int M, const StqPromptScratch& sc, void* stream) {
     if (M <= 0) return;

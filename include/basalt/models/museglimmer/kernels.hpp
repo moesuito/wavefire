@@ -191,8 +191,6 @@ struct AttnPrompt {
     float* out = nullptr;                ///< [rows][n_head][hd]
 };
 void attn_prompt(const AttnPrompt& a, int rows, void* stream);
-/// gfx11: attn_prompt on the matrix units; false where it does not apply or `room` (idle device memory) is too small.
-bool attn_prompt_g11(const AttnPrompt& a, int rows, void* room, size_t room_bytes, void* stream);
 
 // ---- glue -------------------------------------------------------------------------------------------------------------
 
@@ -222,26 +220,8 @@ void ffn_end(const FfnEnd& f, int rows, int width, void* stream);
 /// out[r][i] = cap * tanh(in[r][i] * mult / cap) for i < n: the head's rows (`ld_in` apart, its padding rows left out)
 /// into the logits (`n` apart).
 void softcap_rows(const float* in, int64_t ld_in, int rows, int64_t n, float mult, float cap, float* out, void* stream);
-/// True when the active device supports the fused gfx12 BF16/NVFP4 WMMA drafter GEMM kernels (runtime arch check on HIP).
-bool bf16_gemm_scaled_supported();
-/// y[t * ld + r] = (*scale) * sum_k w[r * K + k] * act[t * K + k] (BF16 inputs, FP32 accum, device scalar scale).
-/// Native gfx12 WMMA implementation on HIP so DFlash-2 prompt taps never initialize rocBLAS (~2.4 GiB WDDM memory).
-bool bf16_gemm_scaled(int rows, int cols, int K, const float* scale, const void* w, const void* act, float* y, int64_t ld, void* stream);
 /// Same as bf16_gemm_scaled, decoding NVFP4_PLANES weights directly on the fly (eliminates the 84.5 MiB wb_ scratch).
 bool bf16_gemm_scaled_nvfp4(int rows, int cols, int K, const float* scale, const uint8_t* w_planes, const void* act, float* y, int64_t ld, void* stream);
 
-/// gfx11: a prompt chunk's NVFP4 products with FP16 activations act[tokens][K] = value * f (kernels/prompt_g11.cu).
-/// dst[t * ld + r] = scale * sum w[r][k] value[t][k]; rows a multiple of 128, K of 64.
-bool prompt_g11_here();
-void prompt_g11_product(const void* w, const float* scale, int64_t rows, int64_t K, const uint16_t* act, float f, int tokens, float* dst,
-                        int64_t ld, void* stream);
-/// Only the matrix's rows r0 .. r0 + rows - 1 (multiples of 128), at their places in dst.
-void prompt_g11_rows(const void* w, const float* scale, int64_t all_rows, int64_t r0, int64_t rows, int64_t K, const uint16_t* act, float f,
-                     int tokens, float* dst, int64_t ld, void* stream);
-/// dst[t][r] = FP16 of out_f * silu(gate) * up, saturated.
-void prompt_g11_swiglu(const void* gate, const void* up, const float* sg, const float* su, int64_t rows, int64_t K, const uint16_t* act,
-                       float f, int tokens, uint16_t* dst, float out_f, void* stream);
-/// out = FP16 of f * x, or with `w` of f * rms(x) * w; saturated.
-void prompt_g11_f16(const float* x, const float* w, float eps, int rows, int cols, float f, uint16_t* out, void* stream);
 
 }  // namespace basalt::models::museglimmer

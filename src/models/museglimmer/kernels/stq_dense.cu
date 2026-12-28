@@ -135,9 +135,7 @@ __global__ void __launch_bounds__(kHad) stq_dense_in_kernel(const void* x, bool 
 template<class Policy>
 __device__ __forceinline__ void t8_stage(const DenseRowsArgs& a, unsigned bx, int warp, int lane,
                                          float (*part)[kDecodeWarps][8][16], uint32_t (*wsmem)[kDecodeStages][256]
-#if defined(BASALT_HIP_GFX12)
                                          , uint32_t (*apack)[2][32][4]
-#endif
                                          ) {
     using LW = typename Policy::LW;
     const int pbands = a.rows / 32, m = (int) bx / pbands, pb = (int) bx % pbands;

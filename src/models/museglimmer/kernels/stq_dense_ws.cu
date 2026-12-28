@@ -51,14 +51,10 @@ struct DynWsPolicy {
 
 template<int T_MAX>
 union Ws4Smem {
-#if defined(BASALT_HIP_GFX12)
     struct {   // 8 KiB (live during the K-loop): a half's trellis and the tiles' operands
         uint32_t wsmem[kDecodeWarps][256];
         uint32_t apack[kDecodeWarps][2][32][4];
     };
-#else
-    uint32_t wsmem[kDecodeWarps][2][256];    // 8 KiB (live during the K-loop)
-#endif
     float part[2][kDecodeWarps][T_MAX][16];  // 8 KiB (ws16) or 16 KiB (ws32), live after the K-loop
 };
 

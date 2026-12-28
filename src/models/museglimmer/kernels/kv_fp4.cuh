@@ -37,12 +37,6 @@ __device__ __forceinline__ uint32_t kv4_code(float v) {
     return m | ((__float_as_uint(v) >> 31) << 3);
 }
 
-/// An E2M1 code's value: its sign, exponent and mantissa bits land on an fp16's bits 15 and 11..9, which is the value times
-/// 2^-14.
-__device__ __forceinline__ float kv4_value(uint32_t code) {
-    return __half2float(__ushort_as_half((unsigned short) (((code & 8u) << 12) | ((code & 7u) << 9)))) * 16384.0f;
-}
-
 /// Eight channels from four code bytes (channel 2i in byte i's low nibble) and their group's scale byte, as four fp16 pairs.
 __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code) {
     // Without a branch, so a tile's loads need not wait for each other. A code's fp16 pattern has a zero low byte: a byte

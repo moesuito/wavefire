@@ -48,33 +48,8 @@ __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, 
     basalt::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
 }
 
-__device__ __forceinline__ void cp_async_ca_4(void* dst, const void* src) {
-    basalt::gpu::cp_sync_4(dst, src);
-}
-
-__device__ __forceinline__ int sw128(int row, int byte) { return row * kMxBK + (byte ^ ((row & 7) << 4)); }
-
 __device__ __forceinline__ float ue8m0_to_f32(uint32_t sb) {
     return sb == 0u ? __uint_as_float(0x00400000u) : __uint_as_float(sb << 23);
-}
-
-template<int KS>
-__device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned b0, unsigned b1, unsigned sfa,
-                                          unsigned sfb) {
-    const int lane = (int) threadIdx.x & 31;
-    const float sa_lane = ue8m0_to_f32((sfa >> (KS * 8)) & 0xFFu);
-    const float sb_lane = ue8m0_to_f32((sfb >> (KS * 8)) & 0xFFu);
-    const float sa0 = __shfl_sync(0xffffffffu, sa_lane, (lane & ~3) | 0);
-    const float sa1 = __shfl_sync(0xffffffffu, sa_lane, (lane & ~3) | 1);
-    const int col0 = (lane & 3) * 2;
-    const float sb0 = __shfl_sync(0xffffffffu, sb_lane, col0 * 4);
-    const float sb1 = __shfl_sync(0xffffffffu, sb_lane, (col0 + 1) * 4);
-    float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-    basalt::gpu::mma_m16n8k32_f32_e4m3(d0, d1, d2, d3, a[0], a[1], a[2], a[3], b0, b1);
-    c[0] = fmaf(d0, sa0 * sb0, c[0]);
-    c[1] = fmaf(d1, sa0 * sb1, c[1]);
-    c[2] = fmaf(d2, sa1 * sb0, c[2]);
-    c[3] = fmaf(d3, sa1 * sb1, c[3]);
 }
 
 __device__ __forceinline__ void ue8m0_from_amax(float amax, uint8_t& sb, float& inv) {
@@ -345,134 +320,6 @@ struct MxGemmArgs {
     int K, M, row0, strip_rows, n_mat;
 };
 
-__global__ void __launch_bounds__(kMxThreads, 1) stq_mxfp8_gemm_kernel(const MxGemmArgs a) {
-    extern __shared__ __align__(1024) uint8_t smem[];
-    bk::pdl_wait();
-
-    const int tid = (int) threadIdx.x;
-    const int warp = tid >> 5, lane = tid & 31;
-    const int warp_m = warp >> 2, warp_n = warp & 3;   // 2 token halves (64 tok) x 4 row quarters (32 rows)
-    const int group = lane >> 2, tig = lane & 3;
-    const int a_row = (lane & 7) + (((lane >> 3) & 1) << 3);
-    const int a_col = ((lane >> 4) & 1) * 16;
-    const int sfa_row = ((lane & 1) << 3) | group;
-
-    const int n_tiles = a.strip_rows / kMxBR;
-    const int m = (int) blockIdx.x / n_tiles;
-    const int block_n = (int) blockIdx.x % n_tiles;
-    const int block_m = (int) blockIdx.y;
-    const int nkt = a.K / kMxBK;
-    const int ks_stride = a.K >> 5;
-
-    const uint8_t* a_codes_m = a.a_codes + (size_t) m * (size_t) a.M * (size_t) a.K;
-    const uint8_t* a_scales_m = a.a_scales + (size_t) m * (size_t) a.M * (size_t) ks_stride;
-    const uint8_t* w_codes_m = a.w_codes + ((size_t) m * (size_t) a.strip_rows + (size_t) block_n * kMxBR) * (size_t) a.K;
-    const uint8_t* w_scales_m = a.w_scales + ((size_t) m * (size_t) a.strip_rows + (size_t) block_n * kMxBR) * (size_t) ks_stride;
-
-    auto load_stage = [&](int stage, int kt) {
-        uint8_t* as = smem + stage * kMxStageBytes;
-        uint8_t* bs = smem + kMxNS * kMxStageBytes + stage * kMxStageBytes;
-#pragma unroll
-        for (int s = 0; s < 4; ++s) {
-            const int idx = tid + s * kMxThreads;
-            const int r = idx >> 3, q = idx & 7;
-            const int tok = min(block_m * kMxBT + r, a.M - 1);
-            cp_async_cg_16(as + sw128(r, q << 4), a_codes_m + (size_t) tok * (size_t) a.K + (size_t) kt * kMxBK + (q << 4));
-            cp_async_cg_16(bs + sw128(r, q << 4), w_codes_m + (size_t) r * (size_t) a.K + (size_t) kt * kMxBK + (q << 4));
-        }
-        if (tid < kMxBT) {
-            const int tok = min(block_m * kMxBT + tid, a.M - 1);
-            cp_async_ca_4(as + kMxStageCodes + tid * 4, a_scales_m + (size_t) tok * (size_t) ks_stride + (size_t) kt * 4);
-        } else {
-            const int r = tid - kMxBT;
-            cp_async_ca_4(bs + kMxStageCodes + r * 4, w_scales_m + (size_t) r * (size_t) ks_stride + (size_t) kt * 4);
-        }
-    };
-
-    float acc[4][4][4] = {};
-
-#pragma unroll 1
-    for (int kt = 0; kt < nkt; ++kt) {
-        load_stage(0, kt);
-        __syncthreads();
-        const int st = 0;
-        const uint8_t* as = smem + st * kMxStageBytes;
-        const uint8_t* bs = smem + kMxNS * kMxStageBytes + st * kMxStageBytes;
-        const uint32_t* asc = reinterpret_cast<const uint32_t*>(as + kMxStageCodes);
-        const uint32_t* bsc = reinterpret_cast<const uint32_t*>(bs + kMxStageCodes);
-
-        unsigned sfa[4], sfb[4];
-#pragma unroll
-        for (int mt = 0; mt < 4; ++mt) sfa[mt] = asc[warp_m * 64 + mt * 16 + sfa_row];
-#pragma unroll
-        for (int r = 0; r < 4; ++r) sfb[r] = bsc[warp_n * 32 + r * 8 + group];
-
-        auto step = [&]<int KS>() {
-            unsigned af[4][4];
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
-                      as + sw128(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col));
-            }
-#pragma unroll
-            for (int r = 0; r < 4; ++r) {
-                const int sr = warp_n * 32 + r * 8 + group;
-                const unsigned b0 = *reinterpret_cast<const uint32_t*>(bs + sw128(sr, KS * 32 + 4 * tig));
-                const unsigned b1 = *reinterpret_cast<const uint32_t*>(bs + sw128(sr, KS * 32 + 16 + 4 * tig));
-#pragma unroll
-                for (int mt = 0; mt < 4; ++mt) mma_mxfp8<KS>(acc[mt][r], af[mt], b0, b1, sfa[mt], sfb[r]);
-            }
-        };
-        step.template operator()<0>();
-        step.template operator()<1>();
-        step.template operator()<2>();
-        step.template operator()<3>();
-        __syncthreads();
-    }
-
-    // Signal dependents only after the K-loop so multi-wave GEMMs never lose SM slots to waiting consumers.
-    bk::pdl_launch_dependents();
-
-    // Fused epilogue: scatter tokens x 128 rows into dead K-loop SMEM, apply exact fwht128 * svh, coalesced store.
-    const int grp = tid >> 7, i128 = tid & 127;
-    const uint16_t* svh_m = m == 0 ? a.svh0 : a.svh1;
-    const float sv = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + block_n * 128 + i128])) : 1.0f;
-    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y;
-    const int col_out = block_n * 128 + i128;
-    float* out_sm = reinterpret_cast<float*>(smem);
-    float* fw_sm = reinterpret_cast<float*>(smem + 64 * 128 * sizeof(float));
-    float* my_fw = fw_sm + grp * 128;
-    for (int half = 0; half < 2; ++half) {
-        if (warp_m == half) {
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                const int lt0 = mt * 16 + group;
-                const int lt1 = lt0 + 8;
-#pragma unroll
-                for (int r = 0; r < 4; ++r) {
-                    const int lr0 = warp_n * 32 + r * 8 + 2 * tig;
-                    out_sm[lt0 * 128 + lr0] = acc[mt][r][0];
-                    out_sm[lt0 * 128 + lr0 + 1] = acc[mt][r][1];
-                    out_sm[lt1 * 128 + lr0] = acc[mt][r][2];
-                    out_sm[lt1 * 128 + lr0 + 1] = acc[mt][r][3];
-                }
-            }
-        }
-        __syncthreads();
-        const int base_t = half * 64;
-        const int lim = min(64, max(0, a.M - (block_m * kMxBT + base_t)));
-        const int n_it = (lim + 1) >> 1;
-        for (int it = 0; it < n_it; ++it) {
-            const int lt = 2 * it + grp;
-            float v = out_sm[lt * 128 + i128];
-            if (svh_m) v = fwht128(v, my_fw, i128) * sv;
-            const int gt = block_m * 128 + base_t + lt;
-            if (gt < a.M) om[(size_t) gt * (size_t) a.ld_y + (size_t) col_out] = v;
-        }
-        __syncthreads();
-    }
-}
-
 // The same product on RDNA 4: 128 tokens x 128 rows a block, 64 of K a step, 8 warps of 32 tokens x 64 rows (2 x 4 WMMA tiles).
 // The codes lie in 64-byte rows whose halves hold the K halves of a WMMA operand, so one 16-byte read serves two steps, XORed
 // by the row against bank conflicts; the scales are read once a step and kept as floats, a tile's eight side by side. Each 32 of
@@ -665,18 +512,6 @@ __global__ void __launch_bounds__(kHad) stq_prompt_mxfp8_swiglu_strip_kernel(
 
 // ---- Host helpers: dynamic SMEM setup, pool carving, and launchers ---------------------------------------------------
 
-std::atomic<uint64_t> g_mxfp8_smem_mask{0};
-
-void ensure_mxfp8_smem() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) return;
-    if (dev >= 0 && dev < 64 && (g_mxfp8_smem_mask.load(std::memory_order_acquire) & (1ULL << dev))) return;
-    const cudaError_t e = cudaFuncSetAttribute(stq_mxfp8_gemm_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kMxSmemBytes);
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string("museglimmer stq_mxfp8 smem attr: ") + cudaGetErrorString(e));
-    if (dev >= 0 && dev < 64) g_mxfp8_smem_mask.fetch_or(1ULL << dev, std::memory_order_release);
-}
-
 size_t align256(size_t n) { return (n + 255u) & ~(size_t) 255u; }
 
 void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_codes, uint8_t* w_scales,
@@ -726,17 +561,11 @@ void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_cod
 void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8_t* w_codes, const uint8_t* w_scales,
                     const uint16_t* svh0, const uint16_t* svh1, float* out, int64_t ld_y,
                     int K, int M, int row0, int strip_rows, int n_mat, cudaStream_t st) {
-    ensure_mxfp8_smem();
     MxGemmArgs a{a_codes, a_scales, w_codes, w_scales, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
     const dim3 grd((unsigned) (n_mat * (strip_rows / kMxBR)), (unsigned) ((M + kMxBT - 1) / kMxBT));
     const dim3 blk(kMxThreads);
-    if (bf16_gemm_scaled_supported()) {   // an RDNA 4 card
-        bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel, grd, blk, 0, st, a);
-        check_cuda_mx("stq_mxfp8_gemm_gfx12");
-        return;
-    }
-    bk::launch_pdl(stq_mxfp8_gemm_kernel, grd, blk, kMxSmemBytes, st, a);
-    check_cuda_mx("stq_mxfp8_gemm");
+    bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel, grd, blk, 0, st, a);
+    check_cuda_mx("stq_mxfp8_gemm_gfx12");
 }
 
 int max_strip_rows_for(size_t free_bytes, int K, int n_mat, int cap_rows) {
@@ -806,8 +635,6 @@ void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const
 
 }  // namespace
 
-void stq_prompt_mxfp8_prepare_device() { ensure_mxfp8_smem(); }
-
 void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y, int64_t ld_y, int M,
                            const StqPromptScratch& sc, cudaStream_t st) {
     uint8_t* pool = reinterpret_cast<uint8_t*>(sc.hi_in);
@@ -823,21 +650,6 @@ void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, flo
                    x, x_bf16, m.suh, m.suh, a_codes, a_scales, (int) m.K, M);
     check_cuda_mx("stq_prompt_mxfp8_in");
     run_single_mxfp8_strips(m, a_codes, a_scales, w_pool, w_pool_bytes, y, ld_y, M, st);
-}
-
-void stq_prompt_mxfp8_swiglu(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16, float* y_f32,
-                             uint16_t* act_h, int M, const StqPromptScratch& sc, cudaStream_t st) {
-    uint8_t* pool = reinterpret_cast<uint8_t*>(sc.hi_in);
-    const size_t pool_bytes = sc.mlp_pool_bytes;
-    const size_t a_codes_b = align256(2u * (size_t) M * (size_t) gate.K);
-    const size_t a_scales_b = align256(2u * (size_t) M * (size_t) (gate.K >> 5));
-    if (a_codes_b + a_scales_b >= pool_bytes) throw std::runtime_error("stq_prompt_mxfp8_swiglu: scratch pool too small");
-    uint8_t* a_codes = pool;
-    uint8_t* a_scales = pool + a_codes_b;
-    uint8_t* w_pool = a_scales + a_scales_b;
-    const size_t w_pool_bytes = pool_bytes - (a_codes_b + a_scales_b);
-    run_swiglu_mxfp8_impl(gate, up, x, x_bf16, nullptr, 0.f, M, y_f32, act_h, nullptr, nullptr, nullptr,
-                          a_codes, a_scales, w_pool, w_pool_bytes, sc, st);
 }
 
 void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x,
