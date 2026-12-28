@@ -19,7 +19,7 @@ Options:
   --models <list>      Value for -DWAVEFIRE_MODELS (default: all)
   --build-dir <dir>    Build directory when configuring directly (default: build-hip)
   --preset <name>      Use a specific CMake configure/build preset (e.g. hip-release)
-  --skip-doctor        Skip running 'bin/wavefire doctor' after build
+  --skip-doctor        Skip running 'bin/wavefire-device' after build
   -h, --help           Show this help message
 EOF
 }
@@ -225,19 +225,8 @@ else
   cmake --build "${BUILD_DIR}"
 fi
 
-# 4. Create wavefire convenience symlinks alongside wavefire binaries.
-mkdir -p "${REPO_ROOT}/bin"
-if [[ -x "${REPO_ROOT}/bin/wavefire" ]]; then
-  ln -sfn wavefire "${REPO_ROOT}/bin/wavefire"
-  info "linked bin/wavefire -> wavefire"
-else
-  die "expected executable bin/wavefire not found after build"
-fi
-
-if [[ -x "${REPO_ROOT}/bin/wavefire-bench" ]]; then
-  ln -sfn wavefire-bench "${REPO_ROOT}/bin/wavefire-bench"
-  info "linked bin/wavefire-bench -> wavefire-bench"
-fi
+# 4. Check that the build put the engine in bin.
+[[ -x "${REPO_ROOT}/bin/wavefire" ]] || die "expected executable bin/wavefire not found after build"
 
 # 5. Ensure Python server environment exists when uv is available.
 if [[ ! -d "${REPO_ROOT}/.venv" ]] && command -v uv >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/pyproject.toml" ]]; then

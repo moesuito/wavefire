@@ -175,24 +175,11 @@ if ($SelectedGen -eq "Ninja") {
 }
 if ($LASTEXITCODE -ne 0) { Fail "cmake build failed with exit code $LASTEXITCODE" }
 
-# 7. Create wavefire.cmd and wavefire-bench.cmd wrappers alongside wavefire binaries.
+# 7. Check that the build put the engine in bin.
 $BinDir = Join-Path $RepoRoot "bin"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-
 $WavefireExe = Join-Path $BinDir "wavefire.exe"
 if (-not (Test-Path $WavefireExe)) {
     Fail "expected executable $WavefireExe not found after build."
-}
-
-$WavefireWrapper = "@echo off`r`n`"%~dp0wavefire.exe`" %*`r`n"
-Set-Content -Path (Join-Path $BinDir "wavefire.cmd") -Value $WavefireWrapper -Encoding Ascii
-Write-Info "created bin\wavefire.cmd"
-
-$WavefireBenchExe = Join-Path $BinDir "wavefire-bench.exe"
-if (Test-Path $WavefireBenchExe) {
-    $WavefireBenchWrapper = "@echo off`r`n`"%~dp0wavefire-bench.exe`" %*`r`n"
-    Set-Content -Path (Join-Path $BinDir "wavefire-bench.cmd") -Value $WavefireBenchWrapper -Encoding Ascii
-    Write-Info "created bin\wavefire-bench.cmd"
 }
 
 # 8. Ensure Python server environment exists when uv is available.
@@ -205,10 +192,10 @@ if (-not (Test-Path $VenvDir) -and $UvCmd -and (Test-Path $PyProject)) {
 
 # 9. Verify machine setup.
 if (-not $SkipDoctor) {
-    Write-Info "running bin\wavefire.cmd doctor"
-    & (Join-Path $BinDir "wavefire.cmd") doctor
+    Write-Info "running bin\wavefire.exe doctor"
+    & $WavefireExe doctor
 } else {
     Write-Info "skipping doctor (-SkipDoctor)"
 }
 
-Write-Info "install complete. Start the server with: .\bin\wavefire.cmd serve --config examples\config-16gb.json"
+Write-Info "install complete. Start the server with: .\bin\wavefire.exe serve --config examples\config-16gb.json"
