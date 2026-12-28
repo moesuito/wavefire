@@ -450,23 +450,6 @@ __global__ void __launch_bounds__(32 * WM * WN) dense_sk_mma_kernel(const uint8_
 }
 
 template <int CH, int BM, int BN, int WM, int WN, int ST>
-__global__ void __launch_bounds__(32 * WM * WN) dense_sk_wmma_gfx11_kernel(
-    const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
-    const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-    const uint8_t* __restrict__ x, int ncols) {
-    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x; (void) ncols;
-}
-
-template <int CH, int BM, int BN, int WM, int WN, int ST>
-void launch_mma_gfx11(int ncols, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, cudaStream_t s) {
-    constexpr int bytes = ST * (BM * 128 + BN * 4 * kQ81B);
-    static_assert(bytes <= 64 * 1024, "gfx11 stages fit 64 KiB LDS");
-    launch_pdl(dense_sk_wmma_gfx11_kernel<CH, BM, BN, WM, WN, ST>,
-               dim3((unsigned) ((n0 + n1) / BM), (unsigned) ((ncols + BN - 1) / BN)),
-               dim3(32 * WM * WN), (size_t) bytes, s, (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, ncols);
-}
-
-template <int CH, int BM, int BN, int WM, int WN, int ST>
 void launch_mma(int ncols, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, cudaStream_t s) {
     constexpr int bytes = ST * (BM * 128 + BN * 4 * kQ81B);
     static_assert(bytes <= 99 * 1024, "the stages fit a CTA's shared memory");
@@ -604,23 +587,6 @@ __global__ void __launch_bounds__(R * 32) dense_sk_t1_direct_kernel(const uint8_
             y[row] = __fmul_rn((h[0] + h[1]) + (h[2] + h[3]), rscale);
         }
     }
-}
-
-// gfx11 int8 WMMA tile kernel for 2..8 tokens (16 rows/CTA, 8 warps/CTA, zero LDS activation staging, exact chain order).
-template <int T, int CH>
-__global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx11_kernel(const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
-                                                                  const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-                                                                  const uint8_t* __restrict__ x) {
-    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x;
-}
-
-// 32 rows/CTA variant for gfx11: reuses X registers across two 16-row N tiles (exact same chain order).
-template <int T, int CH>
-__global__ void __launch_bounds__(256, CH == 4 ? 4 : 3) dense_sk_wmma_gfx11_32_kernel(
-    const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
-    const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-    const uint8_t* __restrict__ x) {
-    (void) w0; (void) y0; (void) n0; (void) w1; (void) y1; (void) n1; (void) x;
 }
 
 // gfx12 int8 WMMA tile kernel for 2..16 tokens (16 rows/CTA, 8 warps/CTA, zero LDS activation staging, exact chain order).
@@ -830,18 +796,14 @@ __global__ void __launch_bounds__(256, (CH == 4 || T <= 4) ? 4 : 3) dense_sk_wmm
 template <int T, int CH>
 void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, cudaStream_t s) {
     if constexpr (T == 1 && (CH == 4 || CH == 8)) {
-        static int arch_major[64] = {};
         static int sm_count[64] = {};
         int dev = 0;
         (void) cudaGetDevice(&dev);
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 0) {
-            cudaDeviceProp prop{};
-            if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
-                arch_major[dev] = prop.major;
-                sm_count[dev] = prop.multiProcessorCount;
+        if (dev >= 0 && dev < 64) {
+            if (sm_count[dev] == 0) {
+                cudaDeviceProp prop{};
+                if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) sm_count[dev] = prop.multiProcessorCount;
             }
-        }
-        if (dev >= 0 && dev < 64 && (arch_major[dev] == 11 || arch_major[dev] == 12)) {
             constexpr int R = (CH == 4) ? 4 : 2;
             const int max_blocks = (n0 + n1) / R;
             const int mult = 8;
@@ -854,44 +816,13 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
         }
     }
     if constexpr (T >= 2 && (CH == 4 || CH == 8)) {
-        static int arch_major[64] = {};
-        static int sm_count[64] = {};
-        int dev = 0;
-        (void) cudaGetDevice(&dev);
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 0) {
-            cudaDeviceProp prop{};
-            if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
-                arch_major[dev] = prop.major;
-                sm_count[dev] = prop.multiProcessorCount;
-            } else {
-                arch_major[dev] = -1;
-            }
-        }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 11 && sm_count[dev] > 0 && sm_count[dev] <= 32 && T >= 2 && n0 % 16 == 0 && n1 % 16 == 0) {
-            launch_pdl(dense_sk_wmma_gfx11_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 16), (unsigned) tiles),
-                       dim3(256u), (size_t) 0, s,
-                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
-            return;
-        }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 11 && T >= 2 && n0 % 32 == 0 && n1 % 32 == 0) {
-            launch_pdl(dense_sk_wmma_gfx11_32_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 32), (unsigned) tiles),
-                       dim3(256u), (size_t) 0, s,
-                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
-            return;
-        }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 11 && T >= (CH == 4 ? 3 : 4) && n0 % 16 == 0 && n1 % 16 == 0) {
-            launch_pdl(dense_sk_wmma_gfx11_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 16), (unsigned) tiles),
-                       dim3(256u), (size_t) 0, s,
-                       (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
-            return;
-        }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 12 && T >= 2 && n0 % 32 == 0 && n1 % 32 == 0) {
+        if (T >= 2 && n0 % 32 == 0 && n1 % 32 == 0) {
             launch_pdl(dense_sk_wmma_gfx12_32_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 32), (unsigned) tiles),
                        dim3(256u), (size_t) 0, s,
                        (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, T);
             return;
         }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 12 && T >= 2 && n0 % 16 == 0 && n1 % 16 == 0) {
+        if (T >= 2 && n0 % 16 == 0 && n1 % 16 == 0) {
             launch_pdl(dense_sk_wmma_gfx12_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 16), (unsigned) tiles),
                        dim3(256u), (size_t) 0, s,
                        (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, T);
@@ -900,17 +831,6 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
     }
     launch_pdl(dense_sk_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / kRowsPerCta), (unsigned) tiles), dim3(kRowsPerCta * 32), (size_t) 0,
                s, (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);
-}
-
-bool is_gfx12() {
-    static int arch_major[64] = {};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    if (arch_major[dev] == 0) {
-        cudaDeviceProp prop{};
-        arch_major[dev] = cudaGetDeviceProperties(&prop, dev) == cudaSuccess ? prop.major : -1;
-    }
-    return arch_major[dev] == 12;
 }
 
 // RDNA 4, windows past eight columns: tiles of sixteen in one launch, the last one short, the same bits.  A row tile of 32
@@ -935,41 +855,23 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
     const int rows = n0 + n1;
     const bool by128 = n0 % 128 == 0 && n1 % 128 == 0;
     if constexpr (CH == 4 || CH == 8) {
-        if (ncols > 8 && n0 % 16 == 0 && n1 % 16 == 0 && is_gfx12()) {
+        if (ncols > 8 && n0 % 16 == 0 && n1 % 16 == 0) {
             launch_sk_wide<CH>(ncols, w0, y0, n0, w1, y1, n1, x, s);
             return;
         }
     }
     if (ncols > kMmaWideFrom && n0 % 64 == 0 && n1 % 64 == 0 && (rows > 2048 || ncols > 32)) {
-        static int arch_major[64] = {};
-        int dev = 0;
-        (void) cudaGetDevice(&dev);
-        if (dev >= 0 && dev < 64) {
-            if (arch_major[dev] == 0) {
-                cudaDeviceProp prop{};
-                arch_major[dev] = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-            }
-            if (arch_major[dev] == 11) {
-                if (ncols <= 128) launch_mma_gfx11<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                else launch_mma_gfx11<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                return;
-            }
-            if (arch_major[dev] == 12) {
-                if (rows >= 4096 && by128) {
-                    if (ncols <= 32) launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                    else launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                } else if (ncols <= 128) {
-                    launch_mma<CH, 32, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                } else if (rows >= 2048 && by128) {
-                    launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                } else {
-                    launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                }
-                return;
-            }
+        if (rows >= 4096 && by128) {
+            if (ncols <= 32) launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+            else launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+        } else if (ncols <= 128) {
+            launch_mma<CH, 32, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+        } else if (rows >= 2048 && by128) {
+            launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+        } else {
+            launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
         }
-        // Non-WMMA HIP targets (e.g. gfx1030): fall through to launch_sk tiles below
-        // instead of launching CUDA ST=4 MMA kernels that exceed 64 KiB LDS.
+        return;
     }
     const int full = ncols / 8, rest = ncols % 8;
     if (full > 0) launch_sk<8, CH>(full, w0, y0, n0, w1, y1, n1, x, s);

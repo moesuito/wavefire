@@ -1,8 +1,6 @@
 // src/models/qwen4exp/kernels/hc_fused.cu - see include/basalt/models/qwen4exp/kernels/hc_fused.hpp.
 //
-// Built WITHOUT fast math, like fused_gr.cu, so the hc arithmetic below is fused_gr.cu's expressions compiled the
-// same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
-// operations are spelled out as the flush-to-zero PTX instructions that build emits.
+// The 8-bit copies of the hyper-connection matrices, and the fused read (hc_fp8_mix.cu).
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
@@ -27,10 +25,8 @@
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
-#if !defined(FZ_DEV_ONLY)
 namespace {
 constexpr int G8 = 32;
-#ifndef HC_FUSED_READ
 __global__ void hc8_quant_kernel(const uint16_t* w, int64_t groups, int gpr, int srow, int8_t* q, uint16_t* sc,
                                  double* err) {
     const int64_t gi = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -128,10 +124,8 @@ __global__ void hc8_dequant_bf16_kernel(const int8_t* q, const uint16_t* s, int 
     }
     *reinterpret_cast<uint4*>(out + i) = *reinterpret_cast<const uint4*>(o);
 }
-#endif
 }  // namespace
 
-#ifndef HC_FUSED_READ
 bool hc8_enabled() { return false; }
 bool hc8_only() { return false; }
 void hc8_prepare(const uint16_t* w, int rows, int cols) {
@@ -186,15 +180,6 @@ const void* hc8_register(const uint16_t* w, int rows, int cols, int8_t** q, uint
     *s = c.s;
     return key;
 }
-bool hc8_lookup(const void* w, const int8_t** q, const uint16_t** s, size_t* bytes) {
-    std::lock_guard<std::mutex> lk(g_hc8_mu);
-    const auto it = g_hc8.find(w);
-    if (it == g_hc8.end()) return false;
-    *q = it->second.q;
-    *s = it->second.s;
-    if (bytes != nullptr) *bytes = it->second.bytes;
-    return true;
-}
 bool hc8_view(const void* w, Hc8View& v) {
     std::lock_guard<std::mutex> lk(g_hc8_mu);
     const auto it = g_hc8.find(w);
@@ -213,19 +198,7 @@ size_t hc8_bytes() {
     std::lock_guard<std::mutex> lk(g_hc8_mu);
     return g_hc8_bytes;
 }
-#endif
 
-#ifdef HC_FUSED_VARIANT
-bool hc_fused_supported_a3b() { return false; }
-void hc_fused_set_debug_a3b(unsigned long long*) {}
-void hc_fused_read_a3b(const HcFusedArgs&, void*) {
-    basalt::log::error("basalt", "hc_fused_read_a3b: Hopper TMA fused HC read is not supported on HIP");
-    std::exit(1);
-}
-#else
-bool hc_fused_supported_a3b();
-void hc_fused_set_debug_a3b(unsigned long long*);
-void hc_fused_read_a3b(const HcFusedArgs&, void*);
 bool hc_fused_supported() { return true; }
 bool hc_fused_q8_rows_ok() { return true; }
 unsigned hc_fused_pub_arrivals() { return 1u; }
@@ -239,10 +212,9 @@ void hc_fused_read(const HcFusedArgs& a, void* stream) {
         }
         return;
     }
-    basalt::log::error("basalt", "hc_fused_read: Hopper TMA fused HC read is not supported on HIP");
+    basalt::log::error("basalt", "hc_fused_read: no fused read for a width of %d without its FP8 matrices",
+                       a.n_embd);
     std::exit(1);
 }
 void hc_test_hold_sms(int, int*, int*, void*) {}
-#endif
-#endif  // !FZ_DEV_ONLY
 }  // namespace basalt::kernels

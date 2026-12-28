@@ -16,20 +16,4 @@
 
 namespace basalt::kernels {
 
-/// The 4-tap causal conv + SiLU over all `channels` (history is `[channel][3]`, updated), then the L2 norm of
-/// each of the first `qk_heads` 128-channel heads (q then k), eps as the native `l2_norm` (x / sqrt(sum + eps)).
-/// One block per 128-channel head; replaces conv_silu + two l2_norm launches.
-void fused_gdn_conv_l2(float* history, const float* qkv, const float* conv_w, float* h, int channels, int qk_heads,
-                       float eps, void* stream);
-
-/// alpha and beta, both `(h_v, n_embd)` BF16 against the FP32 activation, with their epilogues:
-/// gate = softplus(alpha + dt) * ssm_a,  beta = sigmoid(beta).  One warp per row; replaces two MMVF launches and
-/// two elementwise kernels.
-void fused_gdn_ab(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
-                  float* gate, float* beta, int n_embd, int h_v, void* stream);
-
-void fused_gdn_step_norm(float* state, const float* q, const float* k, const float* v, const float* gate,
-                         const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
-                         void* stream);
-
 }  // namespace basalt::kernels

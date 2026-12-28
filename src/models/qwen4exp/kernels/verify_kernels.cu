@@ -800,14 +800,6 @@ __global__ void add_streams_broadcast_kernel(const float* __restrict__ h, const 
     R[(size_t) t * n * hc + i] = h[(size_t) t * n * hc + i] + e[(size_t) t * n + i % n];
 }
 
-__global__ void ident_hits_kernel(const int32_t* __restrict__ ids, int n, int32_t* __restrict__ slot,
-                                  int32_t* __restrict__ dst, int32_t* __restrict__ count) {
-    const int i = threadIdx.x;
-    if (i < n) { slot[i] = ids[i]; dst[i] = i; }
-    if (i == 0) *count = n;
-}
-
-
 __global__ void map_ids_kernel(int32_t* ids, const int32_t* __restrict__ table, int n) {
     const int i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
     if (i < n) ids[i] = table[ids[i]];
@@ -831,16 +823,6 @@ __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_voca
     }
 }
 
-__global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int32_t* __restrict__ steps) {
-    const int i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
-    if (i >= n) return;
-    const int c = cells[i];
-    steps[i * 4 + 0] = c;
-    steps[i * 4 + 1] = c + 1;
-    steps[i * 4 + 2] = (c + 1) / 4;
-    steps[i * 4 + 3] = c + 1;
-}
-
 }  // namespace
 
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
@@ -860,13 +842,6 @@ void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_e
                                    (cudaStream_t) stream>>>(h, e, R, n_embd, hc);
     check("add_streams_broadcast");
 }
-
-void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream) {
-    if (n < 1 || n > 1024) { basalt::log::error("basalt", "ident_hits: n out of range"); std::exit(1); }
-    ident_hits_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(ids, n, slot, dst, count);
-    check("ident_hits");
-}
-
 
 void map_ids(int32_t* ids, const int32_t* table, int n, void* stream) {
     if (n <= 0) return;
@@ -903,27 +878,7 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
 }
 
 namespace {
-// Whether the chain goes on past draft j (probability p, the earlier ones in hist): the same arithmetic, in the same
-// order, as the host's (draft_keep with the threshold at th_bits[0], or the DraftRule that follows it when on).
-__device__ bool mtp_chain_keep(const float* hist, float p, int j, const int32_t* th_bits) {
-    const basalt::core::DraftRule* r = (const basalt::core::DraftRule*) (th_bits + 1);
-    if (r->on > 0.5f) {
-        if (j >= basalt::core::kDraftRuleMax) return false;
-        float pr[basalt::core::kDraftRuleMax];
-        for (int i = 0; i < j; ++i) pr[i] = ((const volatile float*) hist)[i];
-        pr[j] = p;
-        return basalt::core::draft_rule_keep(pr, j, *r);
-    }
-    float c = 1.0f;
-    constexpr basalt::core::DraftCumTable kTable = basalt::core::DraftCumTable::Mtp;   // the MTP chain's bins
-    for (int i = 0; i < j; ++i) c = c * basalt::core::draft_cum_acc(kTable, ((const volatile float*) hist)[i]);
-    c = c * basalt::core::draft_cum_acc(kTable, p);
-    return c >= __int_as_float(*th_bits);
-}
 }  // namespace
-
-bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*, const int32_t*, void*, const float*,
-                    int) { return false; }
 
 namespace {
 struct MtpStageArgs {
@@ -1010,12 +965,6 @@ __global__ void window_ids_kernel(int32_t* steps, int window, int32_t* ids, long
 void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream) {
     window_ids_kernel<<<dim3(8, (unsigned) n), 256, 0, (cudaStream_t) stream>>>(steps, window, ids, (long long) ids_stride);
     check("window_ids");
-}
-
-void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream) {
-    if (n <= 0) return;
-    dense_steps_kernel<<<(unsigned) ((n + 63) / 64), 64, 0, (cudaStream_t) stream>>>(cells, n, steps);
-    check("dense_steps");
 }
 
 void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv_w, float* h, int channels,

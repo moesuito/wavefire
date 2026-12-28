@@ -173,71 +173,10 @@ dense_sk_q8_wmma_hip_kernel(const uint8_t* __restrict__ w0, float* __restrict__ 
     }
 }
 
-int q8_hip_arch_major() noexcept {
-    static int arch[64] = {};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
-        return -1;
-    }
-    int m = arch[dev];
-    if (m == 0) {
-        cudaDeviceProp prop{};
-        m = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-        arch[dev] = m;
-    }
-    return m;
-}
-
-
-template <int TREE, int BM, int BN, int WM, int WN, int ST>
-__global__ void __launch_bounds__(32 * WM * WN)
-dense_sk_q8_mma_kernel(const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
-                       const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
-                       const uint8_t* __restrict__ x, int n_in, int ncols) {
-}
-
-template <int TREE, int BM, int BN, int WM, int WN, int ST>
-void launch_q8_mma(const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, int n_in,
-                   int ncols, cudaStream_t s) {
-    constexpr int bytes = ST * (BM * kSbA + BN * kSbBStride);
-    static_assert(bytes <= 99 * 1024, "stages fit CTA shared memory");
-    constexpr int kMaxDevices = 16;
-    static std::atomic<bool> done[kMaxDevices];
-    int dev = 0;
-    (void) cudaGetDevice(&dev);
-    if (bytes > 48 * 1024 && (dev < 0 || dev >= kMaxDevices || !done[dev].load(std::memory_order_acquire))) {
-        (void) cudaFuncSetAttribute(dense_sk_q8_mma_kernel<TREE, BM, BN, WM, WN, ST>,
-                                    cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
-        if (dev >= 0 && dev < kMaxDevices) done[dev].store(true, std::memory_order_release);
-    }
-    const int nt0 = (n0 + BM - 1) / BM;
-    const int nt1 = w1 != nullptr ? (n1 + BM - 1) / BM : 0;
-    launch_pdl(dense_sk_q8_mma_kernel<TREE, BM, BN, WM, WN, ST>,
-               dim3((unsigned) (nt0 + nt1), (unsigned) ((ncols + BN - 1) / BN)), dim3(32 * WM * WN), (size_t) bytes, s,
-               (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x, n_in, ncols);
-}
-
-template <int TREE>
-void dispatch_q8_tree(const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, int n_in,
-                      int ncols, cudaStream_t s) {
-    const int rows = n0 + (w1 != nullptr ? n1 : 0);
-    if (rows >= 4096) {
-        if (ncols > 32) launch_q8_mma<TREE, 64, 64, 4, 2, 2>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
-        else launch_q8_mma<TREE, 64, 32, 4, 1, 3>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
-    } else if (ncols <= 32) {
-        launch_q8_mma<TREE, 16, 32, 1, 2, 3>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
-    } else {
-        launch_q8_mma<TREE, 32, 32, 2, 2, 2>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
-    }
-}
-
 }  // namespace
 
 bool dense_sk_q8_supported(int n_in, int ncols, int n_out0, int n_out1, const void* w0, const void* w1,
                            const void* x) noexcept {
-    const int major = q8_hip_arch_major();
-    if (major != 11 && major != 12) return false;
     return n_in > 0 && n_in % 512 == 0 && ncols >= 1 && ncols <= 65535 * 16 && n_out0 >= 1 &&
            (w1 == nullptr || n_out1 >= 1) && w0 != nullptr && ((uintptr_t) w0 & 3) == 0 &&
            (w1 == nullptr || ((uintptr_t) w1 & 3) == 0) && x != nullptr && ((uintptr_t) x & 3) == 0;

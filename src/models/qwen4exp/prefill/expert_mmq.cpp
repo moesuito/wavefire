@@ -51,30 +51,19 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
     } else {
         m.fp8_acts = false;
         if (m.Xs_q != nullptr && m.Hh_q != nullptr && lay.native && (N % 128) == 0 && (FF % 128) == 0) {
-            static int cached_dev = -1;
-            static bool cached_g12 = false;
-            int dev = 0; (void) cudaGetDevice(&dev);
-            if (dev != cached_dev) {
-                hipDeviceProp_t prop{};
-                cached_g12 = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-                             (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0);
-                cached_dev = dev;
+            bool all_fp8 = true;
+            for (int32_t e = 0; e < m.g->n_expert; ++e) {
+                const int gt = lay.gu_type(l, e);
+                const int dt = lay.d_type(l, e);
+                if ((!basalt::kernels::cpu::exl3_supported(gt) && !basalt::kernels::cpu::stq_pair_supported(gt)) ||
+                    (!basalt::kernels::cpu::exl3_supported(dt) && !basalt::kernels::cpu::stq_pair_supported(dt))) {
+                    all_fp8 = false;
+                    break;
+                }
             }
-            if (cached_g12) {
-                bool all_fp8 = true;
-                for (int32_t e = 0; e < m.g->n_expert; ++e) {
-                    const int gt = lay.gu_type(l, e);
-                    const int dt = lay.d_type(l, e);
-                    if ((!basalt::kernels::cpu::exl3_supported(gt) && !basalt::kernels::cpu::stq_pair_supported(gt)) ||
-                        (!basalt::kernels::cpu::exl3_supported(dt) && !basalt::kernels::cpu::stq_pair_supported(dt))) {
-                        all_fp8 = false;
-                        break;
-                    }
-                }
-                if (all_fp8) {
-                    gather_rows16_fp8(m.mixed_h, m.src_dev, m.Xs_q, m.Xs_s, T * K, N, m.cs);
-                    m.fp8_acts = true;
-                }
+            if (all_fp8) {
+                gather_rows16_fp8(m.mixed_h, m.src_dev, m.Xs_q, m.Xs_s, T * K, N, m.cs);
+                m.fp8_acts = true;
             }
         }
         if (!m.fp8_acts)

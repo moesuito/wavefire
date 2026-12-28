@@ -84,75 +84,6 @@ __device__ __forceinline__ void dm_group(const int32_t* s_ids, const int32_t* s_
     __syncthreads();
 }
 
-// dm_group's plan from a key array (the id of a device entry, -1 else; padded to a multiple of four) read four
-// entries at a time.  Leaves s_pos to the caller (no closing barrier): entry tid's place is s_gstart[first] + rank.
-__device__ __forceinline__ void dm_group_keys(const int32_t* s_key, int n, int tid, int32_t* s_first, int32_t* s_cnt,
-                                              int32_t* s_gstart, int32_t* s_gidx, int32_t* start, int32_t* s_ng,
-                                              int32_t* s_ne, int& first_out, int& rank_out) {
-    static_assert(kDmCap % 32 == 0, "the scan divides kDmCap across 32 lanes");
-    constexpr int kPerLane = kDmCap / 32;
-    int first = tid, rank = 0, cnt = 0;
-    const int32_t e = tid < n ? s_key[tid] : -1;
-    const bool mine = e >= 0;
-    if (mine) {
-        const int n4 = (n + 3) & ~3;
-#pragma unroll 4
-        for (int j = 0; j < n4; j += 4) {
-            const int4 k4 = *(const int4*) (s_key + j);
-            const bool m0 = k4.x == e, m1 = k4.y == e, m2 = k4.z == e, m3 = k4.w == e;
-            first = m3 && j + 3 < first ? j + 3 : first;
-            first = m2 && j + 2 < first ? j + 2 : first;
-            first = m1 && j + 1 < first ? j + 1 : first;
-            first = m0 && j < first ? j : first;
-            rank += (m0 && j < tid) + (m1 && j + 1 < tid) + (m2 && j + 2 < tid) + (m3 && j + 3 < tid);
-            cnt += (int) m0 + (int) m1 + (int) m2 + (int) m3;
-        }
-    }
-    const bool is_first = mine && first == tid;
-    if (tid < kDmCap) {
-        s_first[tid] = is_first;
-        s_cnt[tid] = is_first ? cnt : 0;
-    }
-    __syncthreads();
-    if (tid < 32) {
-        int f[kPerLane], c[kPerLane];
-        int sf = 0, sc = 0;
-#pragma unroll
-        for (int q = 0; q < kPerLane; ++q) {
-            f[q] = s_first[kPerLane * tid + q];
-            c[q] = s_cnt[kPerLane * tid + q];
-            sf += f[q];
-            sc += c[q];
-        }
-        int fi = sf, ci = sc;
-#pragma unroll
-        for (int d = 1; d < 32; d <<= 1) {
-            const int fu = __shfl_up_sync(0xffffffffu, fi, d), cu = __shfl_up_sync(0xffffffffu, ci, d);
-            if (tid >= d) { fi += fu; ci += cu; }
-        }
-        const int ng = __shfl_sync(0xffffffffu, fi, 31), ne = __shfl_sync(0xffffffffu, ci, 31);
-        int gi = fi - sf, es = ci - sc;
-#pragma unroll
-        for (int q = 0; q < kPerLane; ++q) {
-            if (f[q]) {
-                s_gidx[kPerLane * tid + q] = gi;
-                s_gstart[kPerLane * tid + q] = es;
-                start[gi] = es;
-            }
-            gi += f[q];
-            es += c[q];
-        }
-        if (tid == 0) {
-            start[ng] = ne;
-            *s_ng = ng;
-            *s_ne = ne;
-        }
-    }
-    __syncthreads();
-    first_out = first;
-    rank_out = rank;
-}
-
 // The tier of expert e from CUDA0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
 // peer) and the further peers' rows: CUDA0, the peer, a further peer (3 + q) or the CPU pool (-1).
 __device__ __forceinline__ int dm_tier_rows(const DmRouteArgs& a, const int32_t* res0, const int32_t* res1, int32_t e) {
@@ -603,11 +534,7 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
 }
 
 template<int TG>
-#if !defined(__gfx1200__) && !defined(__gfx1201__)
-__global__ void __launch_bounds__(256, 2) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
-#else
 __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
-#endif
                                                              float* __restrict__ gate, float* __restrict__ up,
                                                              block_q8_1* __restrict__ hq) {
     (void) hq;

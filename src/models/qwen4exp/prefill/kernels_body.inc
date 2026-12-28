@@ -27,11 +27,6 @@ __device__ __forceinline__ uint16_t bf_lo(float f, uint16_t hi) { return bf(f - 
 __device__ __forceinline__ float bfv(uint16_t h) { return __uint_as_float((uint32_t) h << 16); }
 __device__ __forceinline__ float rv(float x) { return x; }
 __device__ __forceinline__ float rv(uint16_t x) { return bfv(x); }
-__device__ __forceinline__ float2 rv2(const float* p) { return *reinterpret_cast<const float2*>(p); }
-__device__ __forceinline__ float2 rv2(const uint16_t* p) {
-    const uint32_t u = *reinterpret_cast<const uint32_t*>(p);
-    return make_float2(bfv((uint16_t) (u & 0xffffu)), bfv((uint16_t) (u >> 16)));
-}
 __device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
 __device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__float2half_rn(f)); }
 // A SwiGLU product for an FP16 GEMM: saturated, so a token with a massive activation cannot turn into inf and then
@@ -58,24 +53,6 @@ void check(const char* what) {
 }
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
 
-// ---------------------------------------------------------------- hyper-connection
-__global__ void gr_norm_kernel(const float* __restrict__ R, const float* __restrict__ w, float eps,
-                               float* __restrict__ xn, uint16_t* __restrict__ xn16, uint16_t* __restrict__ xn16_lo) {
-    __shared__ float sh[32];
-    const int64_t row = blockIdx.x;                 // t * 4 + c
-    const int c = (int) (row % HC);
-    const float* r = R + row * N;
-    float ss = 0.0f;
-    for (int d = threadIdx.x; d < N; d += blockDim.x) ss += r[d] * r[d];
-    const float rs = rsqrtf(block_sum(ss, sh) / (float) N + eps);
-    for (int d = threadIdx.x; d < N; d += blockDim.x) {
-        const float v = r[d] * rs * w[c * N + d];
-        xn[row * N + d] = v;
-        const uint16_t h = bf(v);
-        xn16[row * N + d] = h;
-        if (xn16_lo) xn16_lo[row * N + d] = bf_lo(v, h);
-    }
-}
 // F-1: the row scale only (and the BF16 image); gr_mix_r_kernel recomputes r * rs * w itself, in the same order,
 // so the FP32 copy of the normalized rows (T x 10240 floats) is neither written nor read
 __global__ void gr_norm_rs_kernel(const float* __restrict__ R, const float* __restrict__ w, float eps,
@@ -125,22 +102,6 @@ __global__ void gr_mix_r_kernel(const RT* __restrict__ R, const float* __restric
 constexpr int UM_BM = 128, UM_BD = 32, UM_BN = HC * UM_BD, UM_BK = 32, UM_ST = 3, UM_KT = LR / UM_BK;
 constexpr int UM_SMEM = UM_ST * (UM_BM + UM_BN) * UM_BK * 2;
 static_assert(LR % UM_BK == 0 && N % UM_BD == 0 && UM_KT >= UM_ST - 1, "gr_up_mix tiles");
-
-__device__ __forceinline__ void um_cp16(void* smem, const void* gmem, bool valid) {
-    if (valid) *reinterpret_cast<uint4*>(smem) = *reinterpret_cast<const uint4*>(gmem);
-    else *reinterpret_cast<uint4*>(smem) = make_uint4(0u, 0u, 0u, 0u);
-}
-__device__ __forceinline__ void um_commit() {
-}
-__device__ __forceinline__ void um_ldsm4(uint32_t (&r)[4], const void* smem) {
-    basalt::gpu::ldmatrix_x4(r[0], r[1], r[2], r[3], smem);
-}
-__device__ __forceinline__ void um_mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k16_f32_bf16(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-}
-// a tile row (UM_BK bf16) is four 16-byte chunks, the chunk index XORed with the row's bits 1-2 so that the eight rows
-// of an ldmatrix read sit in distinct banks
-__device__ __forceinline__ int um_at(int row, int chunk) { return row * UM_BK + ((chunk ^ ((row >> 1) & 3)) << 3); }
 
 template <class RT>
 __device__ void gr_up_mix_block(const uint16_t* __restrict__ lo16, const uint16_t* __restrict__ w_up,
@@ -246,12 +207,6 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_kernel(const uint16_t* __res
 // the bits of i8 gemm + gr_mix_r, without the FP32 gate rows in memory.
 constexpr int UQ_KT = LR / 2 / UM_BK;
 static_assert(LR % (2 * UM_BK) == 0 && UQ_KT >= UM_ST - 1, "gr_up_mix_q tiles");
-__device__ __forceinline__ void uq_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k32_s32_s8(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-}
-__device__ __forceinline__ void uq_mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    basalt::gpu::mma_m16n8k32_f32_e4m3(d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b0, b1);
-}
 // F8: E4M3 codes on both sides (gr_silu_q_kernel<true>'s rows, the pack's hc_fp8 rows with their BF16 row scales ws)
 template <bool F8>
 __global__ void __launch_bounds__(256, 2) gr_up_mix_q_kernel(const int8_t* __restrict__ lq, const float* __restrict__ ls,
@@ -573,27 +528,6 @@ __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restric
     const uint16_t h = bf(v);
     lo16[i] = h;
     if (lo16_lo) lo16_lo[i] = bf_lo(v, h);
-}
-__global__ void gr_mix_kernel(const float* __restrict__ xn, const float* __restrict__ g, float* __restrict__ mixed,
-                              uint16_t* __restrict__ mixed16, int64_t T, uint16_t* __restrict__ mixed_h,
-                              uint16_t* __restrict__ mixed16_lo) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= T * N) return;
-    const int64_t t = i / N, d = i % N;
-    float s = 0.0f;
-#pragma unroll
-    for (int c = 0; c < HC; ++c) {
-        const int64_t j = t * D + c * N + d;
-        s = fmaf(xn[j], sigm(g[j]), s);
-    }
-    s /= (float) HC;
-    mixed[i] = s;
-    if (mixed16) {
-        const uint16_t h = bf(s);
-        mixed16[i] = h;
-        if (mixed16_lo) mixed16_lo[i] = bf_lo(s, h);
-    }
-    if (mixed_h) mixed_h[i] = hf(s);
 }
 // hc_read_kernel's write alone
 __global__ void gr_write_kernel(uint16_t* __restrict__ R, const uint16_t* __restrict__ bo, const float* __restrict__ inj,
@@ -1004,12 +938,6 @@ __global__ void norm_rope_kernel(const ST* src, int64_t s_ld, int64_t s_hs, DT* 
 #pragma unroll
     for (int i = 2; i < 8; ++i) if (i * 32 + c < cols) st_el(o + i * 32 + c, v[i]);
 }
-__global__ void split_q_kernel(const float* __restrict__ qf, float* __restrict__ q, int64_t T) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= T * NH * 256) return;
-    const int64_t t = i / (NH * 256), h = (i / 256) % NH, d = i % 256;
-    q[i] = qf[t * NH * 512 + h * 512 + d];
-}
 __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __restrict__ qf, uint16_t* __restrict__ o16,
                                  int64_t T) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -1121,11 +1049,6 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
     check("to_bf16");
 }
 
-void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t* xn16, int64_t T, void* stream,
-             uint16_t* xn16_lo) {
-    gr_norm_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, xn, xn16, xn16_lo);
-    check("gr_norm");
-}
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
                 uint16_t* xn16_lo) {
     gr_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
@@ -1155,11 +1078,7 @@ bool gr_up_mix_t(const uint16_t* lo16, const uint16_t* w_up, const RT* R, const 
         return false;
     if (T <= 0) return true;
     const dim3 grid(N / UM_BD, (unsigned) ((T + UM_BM - 1) / UM_BM));
-    const size_t um_smem = []() -> size_t {
-        int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p, dev);
-        if (p.major == 11 || p.major == 12 || (p.major == 10 && p.minor >= 3)) return (size_t)(UM_BM + UM_BN) * (UM_BK + 8) * sizeof(uint16_t);
-        return UM_SMEM;
-    }();
+    const size_t um_smem = (size_t) (UM_BM + UM_BN) * (UM_BK + 8) * sizeof(uint16_t);
     gr_up_mix_kernel<RT><<<grid, 256, um_smem, (cudaStream_t) stream>>>(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h,
                                                                         mixed16_lo, T);
     check("gr_up_mix");
@@ -1181,12 +1100,7 @@ void gr_up_mix_q_t(const float* lo, int8_t* lq, float* ls, const int8_t* wq, con
     gr_silu_q_kernel<F8><<<(unsigned) ((T + 7) / 8), 256, 0, (cudaStream_t) stream>>>(lo, lq, ls, T);
     check("gr_silu_q");
     const dim3 grid(N / UM_BD, (unsigned) ((T + UM_BM - 1) / UM_BM));
-    const size_t um_q_smem = []() -> size_t {
-        int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p, dev);
-        if (p.major == 12 || ((p.major == 11 || (p.major == 10 && p.minor >= 3)) && !F8)) return (size_t) (UM_BM + UM_BN) * 72;
-        if (p.major == 11 && F8) return (size_t) (UM_BM + UM_BN) * 40 * 2;
-        return UM_SMEM;
-    }();
+    const size_t um_q_smem = (size_t) (UM_BM + UM_BN) * 72;
     gr_up_mix_q_kernel<F8><<<grid, 256, um_q_smem, (cudaStream_t) stream>>>(lq, ls, wq, ws, R, rs, w_norm, mixed, mixed16,
                                                                           mixed_h, T);
     check("gr_up_mix_q");
@@ -1224,11 +1138,6 @@ void hc_read_f8(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm
 void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo) {
     gr_silu_kernel<<<blocks_for(T * LR), 256, 0, (cudaStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
     check("gr_silu");
-}
-void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream,
-            uint16_t* mixed_h, uint16_t* mixed16_lo) {
-    gr_mix_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(xn, gated, mixed, mixed16, T, mixed_h, mixed16_lo);
-    check("gr_mix");
 }
 void gr_write(uint16_t* R, const uint16_t* bo, const float* inj, int64_t T, void* stream) {
     gr_write_kernel<<<blocks_for(T * D), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, T);
@@ -1281,10 +1190,6 @@ void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, vo
     route_count_kernel<<<(unsigned) std::min<int64_t>(64, (n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(ids, n, hist, n_expert);
     check("route_count");
 }
-void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
-    blob_dequant_kernel<false><<<blocks_for(2LL * FF * (N / 4) + 1LL * N * (FF / 4)), 256, 0, (cudaStream_t) stream>>>(blob, gu16, down16);
-    check("blob_dequant");
-}
 void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
     blob_dequant_kernel<true><<<blocks_for(2LL * FF * (N / 4) + 1LL * N * (FF / 4)), 256, 0, (cudaStream_t) stream>>>(blob, gu16, down16);
     check("blob_dequant_f16");
@@ -1325,18 +1230,7 @@ __global__ void copy_i32_kernel(int32_t* __restrict__ dst, const int32_t* __rest
 }
 }  // namespace
 namespace {
-__global__ void copy_f4_kernel(float4* __restrict__ dst, const float4* __restrict__ src, int64_t n4) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (int64_t) gridDim.x * blockDim.x)
-        dst[i] = src[i];
-}
 }  // namespace
-void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream) {
-    if (n <= 0) return;
-    const int64_t n4 = n / 4, b = std::min<int64_t>((n4 + 255) / 256, 4096);
-    if (n4 > 0) copy_f4_kernel<<<(unsigned) b, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const float4*) src, n4);
-    if (n % 4) copy_i32((int32_t*) dst + n4 * 4, (const int32_t*) src + n4 * 4, n % 4, stream);
-    check("copy_f32_wide");
-}
 void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
     if (n <= 0) return;
     const int64_t b = (n + 255) / 256;
@@ -1374,21 +1268,9 @@ void gather_rows16_fp8(const uint16_t* x16, const int32_t* src, uint8_t* dst_q, 
     gather_rows16_fp8_kernel<<<(unsigned) ((n_blk + 7) / 8), 256, 0, (cudaStream_t) stream>>>(x16, src, dst_q, dst_s, n_blk, nkb);
     check("gather_rows16_fp8");
 }
-static bool is_gfx11_or_gfx12_host() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    static int cached[64] = {};
-    int v = cached[dev];
-    if (v != 0) return v > 0;
-    hipDeviceProp_t prop{};
-    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
-              (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0 || std::strncmp(prop.gcnArchName, "gfx12", 5) == 0);
-    cached[dev] = ok ? 1 : -1;
-    return ok;
-}
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                  int64_t T, int64_t k, void* stream) {
-    const int64_t elems = (is_gfx11_or_gfx12_host() && (N & 3) == 0) ? T * (N / 4) : T * N;
+    const int64_t elems = ((N & 3) == 0) ? T * (N / 4) : T * N;
     switch (k) {
         case 10: moe_combine_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
         case 8: moe_combine_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
@@ -1398,7 +1280,7 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uin
 }
 void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                    int64_t T, int64_t k, void* stream) {
-    const int64_t elems = (is_gfx11_or_gfx12_host() && (N & 3) == 0) ? T * (N / 4) : T * N;
+    const int64_t elems = ((N & 3) == 0) ? T * (N / 4) : T * N;
     switch (k) {
         case 10: moe_combine16_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
         case 8: moe_combine16_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
@@ -1468,10 +1350,6 @@ void norm_rope(const uint16_t* src, int64_t s_ld, int64_t s_hs, uint16_t* dst, i
                int64_t T, int64_t heads, int64_t dim, float eps, int64_t pos0, const basalt::kernels::RopeScaling& scaling,
                void* stream) {
     norm_rope_t(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream);
-}
-void split_q(const float* q_full, float* q, int64_t T, void* stream) {
-    split_q_kernel<<<blocks_for(T * NH * 256), 256, 0, (cudaStream_t) stream>>>(q_full, q, T);
-    check("split_q");
 }
 void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t T, void* stream) {
     gate_attn_kernel<<<blocks_for(T * NH * 256), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out16, T);

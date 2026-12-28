@@ -472,25 +472,6 @@ void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, con
 }
 
 namespace {
-// Token graph: which of this layer's routed experts are resident, decided ON THE DEVICE from the
-// static residency row, so no host step sits between the ring and the hit kernels.  One warp; k <= 32.
-__global__ void hit_select_kernel(const int32_t* __restrict__ ids, const int32_t* __restrict__ res_row, int k,
-                                  int n_expert, int32_t* __restrict__ slot, int32_t* __restrict__ dst,
-                                  int32_t* __restrict__ count) {
-    const int lane = threadIdx.x;
-    int s = -1;
-    if (lane < k) {
-        const int e = ids[lane];
-        if (e >= 0 && e < n_expert) s = res_row[e];
-    }
-    const unsigned hit = __ballot_sync(0xffffffffu, s >= 0);
-    if (s >= 0) {
-        const int at = __popc(hit & ((1u << lane) - 1u));
-        slot[at] = s;
-        dst[at] = lane;
-    }
-    if (lane == 0) *count = __popc(hit);
-}
 
 __global__ void add_hits_kernel(float* __restrict__ parts, const float* __restrict__ hit_out,
                                 const int32_t* __restrict__ dst, const int32_t* __restrict__ count, int n_embd) {
@@ -501,13 +482,6 @@ __global__ void add_hits_kernel(float* __restrict__ parts, const float* __restri
         parts[row + i] += hit_out[row + i];
 }
 }  // namespace
-
-void moe_hit_select(const int32_t* ids, const int32_t* res_row, int k, int n_expert, int32_t* slot, int32_t* dst,
-                    int32_t* count, void* stream) {
-    if (k < 1 || k > 32) { basalt::log::error("basalt", "moe_hit_select: k must be 1..32"); std::exit(1); }
-    hit_select_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(ids, res_row, k, n_expert, slot, dst, count);
-    check("moe_hit_select", stream);
-}
 
 void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                             const int32_t* d_count, int64_t cap, int64_t blob_bytes, const uint8_t* x_q8_0,

@@ -34,8 +34,7 @@ int sources(Context& context) {
                      p.major, p.minor);
         const std::string e = basalt::core::device_code_error();
         if (!e.empty()) {
-            basalt::log::error("basalt generate", "this engine has no code for %s (sm_%d%d): %s - rebuild it for this "
-                                 "card (build it for this GPU's architecture)", name, p.major, p.minor, e.c_str());
+            basalt::log::error("basalt generate", "this engine has no code for %s (%s): %s", name, p.gcnArchName, e.c_str());
             return 1;
         }
     }

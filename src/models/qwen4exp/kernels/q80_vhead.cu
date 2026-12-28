@@ -329,53 +329,7 @@ __global__ void __launch_bounds__(kWideWarps * WARP) q80p_wide_kernel(const uint
 }
 
 template <int NB>
-constexpr size_t kWideSmemGfx11 = (size_t) 16 * (kTileStride<NB> + 4 * NB);
-
-template <int NB>
-__global__ void __launch_bounds__(kWideWarps * WARP) q80p_wide_wmma_gfx11_kernel(const uint8_t* __restrict__ w,
-                                                                               const Q81Block* x,
-                                                                               float* __restrict__ y, int n_out,
-                                                                               int ncols) {
-}
-
-template <int NB>
-void launch_wide_gfx11(const void* w, const void* x, float* y, int n_out, int ncols, cudaStream_t s) {
-    static std::atomic<bool> set[64];
-    static int grid[64];
-    const int dev = opt_in_device("q80p wide");
-    if (!set[dev].load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lk(opt_in_mutex());
-        if (!set[dev].load(std::memory_order_relaxed)) {
-            opt_in_check(cudaFuncSetAttribute(q80p_wide_wmma_gfx11_kernel<NB>,
-                                              cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                              (int) kWideSmemGfx11<NB>),
-                         "q80p wide");
-            int sms = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_wmma_gfx11_kernel<NB>, kWideWarps * WARP,
-                                                          kWideSmemGfx11<NB>);
-            grid[dev] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
-            set[dev].store(true, std::memory_order_release);
-        }
-    }
-    const int g = std::min(grid[dev], (n_out + 15) / 16);
-    launch_pdl(q80p_wide_wmma_gfx11_kernel<NB>, dim3((unsigned) g), dim3(kWideWarps * WARP), kWideSmemGfx11<NB>, s,
-               (const uint8_t*) w, (const Q81Block*) x, y, n_out, ncols);
-}
-
-template <int NB>
 void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, cudaStream_t s) {
-    static int arch_major[64] = {};
-    int arch_dev = 0;
-    (void) cudaGetDevice(&arch_dev);
-    if (arch_major[arch_dev] == 0) {
-        cudaDeviceProp prop{};
-        arch_major[arch_dev] = (cudaGetDeviceProperties(&prop, arch_dev) == cudaSuccess) ? prop.major : -1;
-    }
-    if (arch_major[arch_dev] == 11) {
-        launch_wide_gfx11<NB>(w, x, y, n_out, ncols, s);
-        return;
-    }
     static std::atomic<bool> set[64];
     static int grid[64];
     const int dev = opt_in_device("q80p wide");

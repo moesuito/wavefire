@@ -8,39 +8,9 @@
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
-#include <cstring>
 
 namespace basalt::prefill {
 
-namespace {
-bool prefill_is_gfx12() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
-        (void) hipGetDevice(&dev);
-        hipDeviceProp_t prop{};
-        if (hipGetDeviceProperties(&prop, dev) == hipSuccess)
-            cached = (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) ? 1 : 0;
-        else
-            cached = 0;
-    }
-    return cached == 1;
-}
-
-bool prefill_is_gfx11() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
-        (void) hipGetDevice(&dev);
-        hipDeviceProp_t prop{};
-        if (hipGetDeviceProperties(&prop, dev) == hipSuccess)
-            cached = (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) ? 1 : 0;
-        else
-            cached = 0;
-    }
-    return cached == 1;
-}
-}  // namespace
 using namespace detail;
 
 // The blob of the expert order[j] holds where the dequantizer can read it, or null when it must be streamed
@@ -71,7 +41,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                 // EXL3 / STQ-PAIR1: both transforms and the scale vectors go into the weights, so the inputs stay
                 // as they are. The trellis is dequantized on its own stream, so the GEMMs of the batch before still
                 // reading their half of the ring run beside it instead of ahead of it.
-                use_fp8 = m.fp8_acts && prefill_is_gfx12() && (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0 && m.Xs_q != nullptr && m.Hh_q != nullptr;
+                use_fp8 = m.fp8_acts && (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0 && m.Xs_q != nullptr && m.Hh_q != nullptr;
                 if (use_fp8) {
                     const auto L = basalt::kernels::exl3_expert_layout(gt, dt, f.n_embd, f.n_ff);
                     const void* bd[kMaxDqBatch] = {blob_dev};
@@ -145,9 +115,8 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     return true;
                 }
                 const auto L = basalt::kernels::exl3_expert_layout(gt, dt, f.n_embd, f.n_ff);
-                use_fp8 = prefill_is_gfx12() && (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0;
-                const bool single_stream = !use_fp8 && prefill_is_gfx11();
-                if (!single_stream && !m.dq_live) {
+                use_fp8 = (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0;
+                if (!m.dq_live) {
                     if (cudaStreamCreateWithFlags(&m.dq_s, cudaStreamNonBlocking) != cudaSuccess) return false;
                     for (int i = 0; i < dq_slots; ++i)
                         if (cudaEventCreateWithFlags(&m.dq_done[i], cudaEventDisableTiming) != cudaSuccess ||
@@ -178,23 +147,22 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     dn8[i] = reinterpret_cast<uint8_t*>(m.dq_d[qi]);
                     gus[i] = reinterpret_cast<float*>(gu8[i] + gu_sc_off);
                     dns[i] = reinterpret_cast<float*>(dn8[i] + dn_sc_off);
-                    if (!single_stream) cudaStreamWaitEvent(m.dq_s, m.dq_free[qi], 0);   // an unrecorded event is no wait
+                    cudaStreamWaitEvent(m.dq_s, m.dq_free[qi], 0);   // an unrecorded event is no wait
                 }
-                cudaStream_t const dq_stream = single_stream ? m.cs : m.dq_s;
-                if (slot >= 0) cudaStreamWaitEvent(dq_stream, m.copied[slot], 0);   // wait for the staged blob's H2D copy
+                if (slot >= 0) cudaStreamWaitEvent(m.dq_s, m.copied[slot], 0);   // wait for the staged blob's H2D copy
                 if (use_fp8) {
-                    basalt::kernels::exl3_dequant_gu_fp8_multi(L, bd, gu8, gus, run, dq_stream);
-                    basalt::kernels::exl3_dequant_down_fp8_multi(L, bd, dn8, dns, run, dq_stream);
+                    basalt::kernels::exl3_dequant_gu_fp8_multi(L, bd, gu8, gus, run, m.dq_s);
+                    basalt::kernels::exl3_dequant_down_fp8_multi(L, bd, dn8, dns, run, m.dq_s);
                 } else {
-                    basalt::kernels::exl3_dequant_gu_f16_multi(L, bd, gu, run, dq_stream);
-                    basalt::kernels::exl3_dequant_down_f16_multi(L, bd, dn, run, dq_stream);
+                    basalt::kernels::exl3_dequant_gu_f16_multi(L, bd, gu, run, m.dq_s);
+                    basalt::kernels::exl3_dequant_down_f16_multi(L, bd, dn, run, m.dq_s);
                 }
                 for (int i = 0; i < run; ++i) {
                     const int qi = (int) ((j + (size_t) i) % dq_slots);
-                    if (!single_stream) cudaEventRecord(m.dq_done[qi], m.dq_s);
+                    cudaEventRecord(m.dq_done[qi], m.dq_s);
                     m.dq_of[qi] = (int) (j + (size_t) i);
                 }
-                if (slot >= 0) { cudaEventRecord(m.used[slot], dq_stream); m.used_of[slot] = slot; }
+                if (slot >= 0) { cudaEventRecord(m.used[slot], m.dq_s); m.used_of[slot] = slot; }
                 slot = -1;   // the blob is released by the dequantizer's stream, above
                 grouped_run = run;
             } else {

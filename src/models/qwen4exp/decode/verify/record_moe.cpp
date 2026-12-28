@@ -23,7 +23,6 @@
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/moe_ffn.hpp"
 #include <exception>
 #include <string>
 
@@ -69,22 +68,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                               gx, v_.hit_scratch_, dst_buf, cs, gy);
     };
-    // the groups on tensor cores (kernels/moe_ffn.hpp; tile_type): every entry's bits are its own at any window size
-    // or company (expert_tile.cuh), so the same entry gives the same row on every path below
-    const int tty = v_.tile_type(l);
-    auto tiles = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, const int32_t* gd,
-                     const int32_t* gt, float* dst_buf) {
-        const auto& f = lay.fmt[(size_t) l];
-        basalt::kernels::moe::Experts ex;
-        ex.n_expert = (int) g.n_expert;
-        ex.hidden = (int) f.n_embd;
-        ex.ff = (int) f.n_ff;
-        ex.type = tty;
-        const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K};
-        uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
-        basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
-        basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
-    };
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
@@ -93,48 +76,21 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // layer's activation kind (as native_expert_act_rows)
         const void* gx = f.gu_act == basalt::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
         DmPlan* P = v_.dm_->plan;
-        if (tty != 0) { stamp(l, 30);   // MXFP8: CUDA0's groups (P->counts[0]) on the tiles, from the layer input's float rows
-            v_.landed_glue_ = false;
-            PdlScope ps(pdl, true);   // the route's kernel finishes before the first tile launch; the tile kernels chain by PDL (moe_tile.cu)
-            tiles(P->ptr, P->start, P->counts, P->dst, P->tok, parts_out);
-        } else if (glue_on) { stamp(l, 31);
-            DmGlueArgs ga;
-            ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + l * g.n_expert;
-            ga.n_tok = n; ga.k = (int) K; ga.n_expert = (int) g.n_expert;
-            ga.plan = P; ga.xq = v_.nat_xq_;
-            { ga.ring_on = true; ga.ring = glue_ring; }
-            if (v_.dm_->landed_pin != nullptr) {
-                ga.landed = v_.dm_->landed + (l - v_.lb_);
-                ga.landed_need = v_.dm_->landed + v_.dm_->rings;
-                ga.landed_stop = v_.dm_->m_w + 60;
-            }
-            dec_moe_glue(L, ga, v_.hit_scratch_, parts_out, (int) cap, cs);
-        } else if (v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32) {   // the persistent kernel reads q8_1 rows
-            v_.landed_glue_ = false;
-            stamp(l, 32); dec_moe_vram(L, P, v_.nat_xq_, v_.dm_->vscr, parts_out, v_.dm_->vsync, cs, v_.dm_->vram,
-                         (int) cap);
+        v_.landed_glue_ = false; stamp(l, 33);
+        if (v8_layer_descs != nullptr) {
+            PdlScope ps(pdl);
+            exl3_expert_grouped_v8_dev(f.n_embd, f.n_ff, v8_layer_descs, v_.ids_, P->ptr, P->start, P->counts,
+                                       P->dst, P->tok, cap, cap, (const float*) gx, v_.hit_scratch_, parts_out, cs);
         } else {
-            v_.landed_glue_ = false; stamp(l, 33);
-            if (v8_layer_descs != nullptr) {
-                PdlScope ps(pdl);
-                exl3_expert_grouped_v8_dev(f.n_embd, f.n_ff, v8_layer_descs, v_.ids_, P->ptr, P->start, P->counts,
-                                           P->dst, P->tok, cap, cap, (const float*) gx, v_.hit_scratch_, parts_out, cs);
-            } else {
-                native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
-                                      gx, v_.hit_scratch_, parts_out, cs);
-            }
+            native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
+                                  gx, v_.hit_scratch_, parts_out, cs);
         }
         stamp(l, 20);
         stamp(l, 21);
         stamp(l, 22);
     } else if (v_.ar_on()) {
         stamp(l, 19);
-        if (tty != 0) {
-            PdlScope ps(pdl);   // after the plan's kernel; the tiles wait for their inputs (moe_tile.cu)
-            tiles(p_ptr, p_start, p_counts, p_dst, p_tok, parts_out);
-        } else {
-            grouped(p_ptr, p_start, p_counts, 0, parts_out);
-        }
+        grouped(p_ptr, p_start, p_counts, 0, parts_out);
         stamp(l, 20);
     } else {
         if (v_.device_plan_) {   // skipped when the device planned this group (all its experts resident)
@@ -145,8 +101,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             copy_i32_from_mapped(pl, v_.m_plan_, v_.plan_i32_, cs);
         }
         stamp(l, 19);
-        if (tty != 0) tiles(p_ptr, p_start, p_counts, p_dst, p_tok, hit_out);
-        else grouped(p_ptr, p_start, p_counts, 0, hit_out);
+        grouped(p_ptr, p_start, p_counts, 0, hit_out);
         stamp(l, 20);
         if (v_.device_plan_) wait_flag_ge_or(v_.m_flagB_, ring, v_.skip_, cs);
         else wait_flag_ge(v_.m_flagB_, ring, cs);                 // the PCIe groups are planned
@@ -162,8 +117,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         stamp(l, 21);
         // the PCIe share is pcie_frac of the misses: a few groups when the cache is cold, usually none (none when the
         // share is 0), so its launch is kPcieGroupRows block rows striding over the groups, not cap of them
-        if (tty != 0) tiles(p_ptr2, p_start2, p_counts + 2, p_dst, p_tok, hit_out);
-        else grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRowsHost, hit_out);
+        grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRowsHost, hit_out);
         stamp(l, 22);
         if (v_.device_plan_) {   // no CPU share when the device planned the group: its rows are zeros
             wait_flag_ge_or(v_.m_flag_, ring, v_.skip_, cs);
@@ -181,7 +135,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     const bool wait_fork_events = !basalt::platform::is_windows();
     if (wait_fork_events && !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
-        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
     }
     if (dm) {
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
@@ -247,7 +200,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
-                            sh_read ? v_.sh_g_ : nullptr);
+                            nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n <= comb_columns(l + 1) && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a

@@ -63,17 +63,6 @@ __device__ __align__(4) int8_t dtc_iq4nl[16] = {-127, -104, -83, -65, -49, -35, 
                                                 1,    13,   25,  38,  53,  69,  89,  113};
 
 
-// a row's sum as stored: the int8-row form's times the row's scale (past the n_out rows of row_bytes codes)
-__device__ __forceinline__ float i8row_out(float v, const uint8_t* w, int n_out, size_t row_bytes, int row) {
-    return __fmul_rn(v, __ldg(reinterpret_cast<const float*>(w + (size_t) n_out * row_bytes) + row));
-}
-template<int TYPE>
-__device__ __forceinline__ float dtc_out(float v, const uint8_t* w, int n_out, size_t row_bytes, int row) {
-    if constexpr (TYPE == kNativeI8Row) return i8row_out(v, w, n_out, row_bytes, row);
-    else return v;
-}
-
-
 template<int TYPE, int S, int MT, int KS>
 __global__ void __launch_bounds__(MT * KS * 128) dense_tc_kernel(const uint8_t* __restrict__ w,
                                                                  const uint8_t* __restrict__ x, float* __restrict__ y,
@@ -122,11 +111,6 @@ __host__ __device__ constexpr int sb_bytes(int type) {
 // with Q3_K, Q2_0 and Q8_0 (dense_tc_pair_kernel's LQ build)
 __host__ __device__ constexpr int sb_bytes_lq(int type) {
     return type == 11 ? 110 : type == 42 ? 72 : type == 8 ? 272 : sb_bytes(type);
-}
-template<bool LQ>
-__host__ __device__ constexpr int pair_sb(int type) {
-    if constexpr (LQ) return sb_bytes_lq(type);
-    else return sb_bytes(type);
 }
 
 template<bool XR, bool DB, bool LQ>
@@ -357,27 +341,11 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 }  // namespace
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
 
-bool hip_q8_wmma_supported() noexcept {
-    static int arch[64] = {};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    int m = arch[dev];
-    if (m == 0) {
-        cudaDeviceProp prop{};
-        m = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-        arch[dev] = m;
-    }
-    return m == 11 || m == 12;
-}
-
 bool dense_tc_supported(int t, int n_in) noexcept {
     if (t == kNativeI8Row)
         return n_in == 2048 || n_in == 2560 || n_in == 3072 || n_in == 4096 || n_in == 6144;
     if (t == 8)
-        return hip_q8_wmma_supported() && n_in > 0 && n_in % 512 == 0;
+        return n_in > 0 && n_in % 512 == 0;
     return false;
 }
 
@@ -389,7 +357,7 @@ bool dense_tc_supported(int t, int n_in, int n_out, const void* w) noexcept {
 }
 
 bool dense_tc_type_on(int t) noexcept {
-    return t == kNativeI8Row || (t == 8 && hip_q8_wmma_supported());
+    return t == kNativeI8Row || (t == 8);
 }
 
 DenseTcLayout dense_tc_layout(int type, int n_in, int n_out, const void* w) noexcept {
@@ -463,7 +431,7 @@ bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
     if (t0 == kNativeI8Row && t1 == kNativeI8Row)
         return n_in == 2048 || n_in == 2560 || n_in == 3072 || n_in == 4096 || n_in == 6144;
     if (t0 == 8 && t1 == 8)
-        return hip_q8_wmma_supported() && n_in > 0 && n_in % 512 == 0;
+        return n_in > 0 && n_in % 512 == 0;
     return false;
 }
 

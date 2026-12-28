@@ -87,13 +87,6 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
         default: prefill_flash::to_bf16(x, y, n, stream, ylo);
     }
 }
-void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo) {
-    switch (shape_index()) {
-        case kMoeShape: prefill_moe::gr_norm(R, w_norm, eps, xn, xn16, T, stream, xn16_lo); break;
-        case kA3bShape: prefill_a3b::gr_norm(R, w_norm, eps, xn, xn16, T, stream, xn16_lo); break;
-        default: prefill_flash::gr_norm(R, w_norm, eps, xn, xn16, T, stream, xn16_lo);
-    }
-}
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo) {
     switch (shape_index()) {
         case kMoeShape: prefill_moe::gr_norm_rs(R, w_norm, eps, rs, xn16, T, stream, xn16_lo); break;
@@ -204,13 +197,6 @@ void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t*
         default: prefill_flash::gr_silu(lo, lo16, T, stream, lo16_lo);
     }
 }
-void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream, uint16_t* mixed_h, uint16_t* mixed16_lo) {
-    switch (shape_index()) {
-        case kMoeShape: prefill_moe::gr_mix(xn, gated, mixed, mixed16, T, stream, mixed_h, mixed16_lo); break;
-        case kA3bShape: prefill_a3b::gr_mix(xn, gated, mixed, mixed16, T, stream, mixed_h, mixed16_lo); break;
-        default: prefill_flash::gr_mix(xn, gated, mixed, mixed16, T, stream, mixed_h, mixed16_lo);
-    }
-}
 void gr_write(uint16_t* R, const uint16_t* bo, const float* inj, int64_t T, void* stream) {
     switch (shape_index()) {
         case kMoeShape: prefill_moe::gr_write(R, bo, inj, T, stream); break;
@@ -237,13 +223,6 @@ void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, vo
         case kMoeShape: prefill_moe::route_count(ids, n, hist, n_expert, stream); break;
         case kA3bShape: prefill_a3b::route_count(ids, n, hist, n_expert, stream); break;
         default: prefill_flash::route_count(ids, n, hist, n_expert, stream);
-    }
-}
-void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
-    switch (shape_index()) {
-        case kMoeShape: prefill_moe::blob_dequant(blob, gu16, down16, stream); break;
-        case kA3bShape: prefill_a3b::blob_dequant(blob, gu16, down16, stream); break;
-        default: prefill_flash::blob_dequant(blob, gu16, down16, stream);
     }
 }
 void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
@@ -279,13 +258,6 @@ void swiglu_pair_i8(const uint16_t* g, const uint16_t* u, void* plane, int64_t n
         case kMoeShape: prefill_moe::swiglu_pair_i8(g, u, plane, n, stream, width); break;
         case kA3bShape: prefill_a3b::swiglu_pair_i8(g, u, plane, n, stream, width); break;
         default: prefill_flash::swiglu_pair_i8(g, u, plane, n, stream, width);
-    }
-}
-void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream) {
-    switch (shape_index()) {
-        case kMoeShape: prefill_moe::copy_f32_wide(dst, src, n, stream); break;
-        case kA3bShape: prefill_a3b::copy_f32_wide(dst, src, n, stream); break;
-        default: prefill_flash::copy_f32_wide(dst, src, n, stream);
     }
 }
 void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
@@ -353,13 +325,6 @@ void norm_rope(const uint16_t* src, int64_t s_ld, int64_t s_hs, uint16_t* dst, i
         case kMoeShape: prefill_moe::norm_rope(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream); break;
         case kA3bShape: prefill_a3b::norm_rope(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream); break;
         default: prefill_flash::norm_rope(src, s_ld, s_hs, dst, d_ld, d_hs, w, T, heads, dim, eps, pos0, scaling, stream);
-    }
-}
-void split_q(const float* q_full, float* q, int64_t T, void* stream) {
-    switch (shape_index()) {
-        case kMoeShape: prefill_moe::split_q(q_full, q, T, stream); break;
-        case kA3bShape: prefill_a3b::split_q(q_full, q, T, stream); break;
-        default: prefill_flash::split_q(q_full, q, T, stream);
     }
 }
 void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t T, void* stream) {
