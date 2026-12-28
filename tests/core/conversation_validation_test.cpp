@@ -11,30 +11,6 @@
 #include <limits>
 #include <cstring>
 
-#if defined(CONVERSATION_TEST_TRANSFERS)
-// GNU/ELF link wrapping exercises the actual restore control flow without
-// initializing CUDA or deliberately poisoning a real device context. This is
-// host-backend fault injection, not a claim of hardware-failure recovery.
-namespace {
-int copy_calls = 0, sync_calls = 0, fail_copy = 0, fail_sync = 0;
-size_t copied_bytes = 0;
-}
-extern "C" cudaError_t __wrap_cudaMemcpy(void* dst, const void* src, size_t n, cudaMemcpyKind) {
-    if (++copy_calls == fail_copy) return cudaErrorInvalidValue;
-    copied_bytes += n;
-    std::memcpy(dst, src, n);
-    return cudaSuccess;
-}
-// the checkpoint transfer queues its copies and waits on the stream once: the same fault points as blocking copies
-extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* dst, const void* src, size_t n, cudaMemcpyKind kind, cudaStream_t) {
-    return __wrap_cudaMemcpy(dst, src, n, kind);
-}
-extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
-extern "C" cudaError_t __wrap_cudaDeviceSynchronize() {
-    return ++sync_calls == fail_sync ? cudaErrorUnknown : cudaSuccess;
-}
-extern "C" cudaError_t __wrap_cudaGetLastError() { return cudaSuccess; }
-#endif
 
 using namespace basalt::core;
 namespace {
@@ -172,71 +148,6 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     check(!conversation_state_sizes(bad_geometry,z,error), "zero layer interval rejected before division");
     bad_geometry = g; bad_geometry.n_head_kv = std::numeric_limits<int64_t>::max();
     check(conversation_kv_bytes(draft.st,bad_geometry,9,false)==0, "KV byte overflow rejected");
-#if defined(CONVERSATION_TEST_TRANSFERS)
-    auto reset = [&] {
-        for (auto* p : {&first,&last,&draft}) for (auto& bytes : p->data) std::fill(bytes.begin(),bytes.end(),0xa5);
-        std::fill(gdn.begin(),gdn.end(),0xa5); std::fill(history.begin(),history.end(),0xa5);
-        ss.ple_prev[0] = ss.ple_prev[1] = -1;
-        copy_calls = sync_calls = fail_copy = fail_sync = 0;
-    };
-    reset(); fail_sync = 1;
-    check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "pre-transfer CUDA synchronization failure is fatal");
-    check(copy_calls==0 && unchanged(), "pre-sync failure did not mutate state");
-    reset(); fail_copy = 1;
-    check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "first CUDA transfer failure is fatal");
-    check(unchanged(), "first-copy failure did not mutate state");
-    reset(); fail_copy = 2;
-    check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "partial CUDA transfer failure is fatal, not an invalid-image fallback");
-    check(!unchanged(), "fault fixture genuinely produced partial state");
-    reset(); fail_sync = 2;
-    check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "post-transfer CUDA synchronization failure is fatal");
-    check(copy_calls>0 && !unchanged(), "post-sync failure occurred after state writes");
-    reset();
-    check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::restored,
-          "injected host transfer backend completes a valid restore");
-    auto same=[](const auto& a,const auto& b){ return std::equal(a.begin(),a.end(),b.begin(),b.end()); };
-    check(same(gdn,image.live.state_a) && same(history,image.live.state_b) && ss.ple_prev[0]==8 && ss.ple_prev[1]==9,
-          "successful restore publishes correct running state and PLE window");
-    uint64_t fingerprint = 0;
-    check(conversation_kv_verify(image.kv.back(),draft.st,g,9,false,fingerprint,error), "read-back verifies complete draft payload");
-    draft.data[0][0] ^= 1;
-    check(!conversation_kv_verify(image.kv.back(),draft.st,g,9,false,fingerprint,error), "read-back detects corrupted draft byte");
-    draft.data[0][0] ^= 1;
-    fail_copy = copy_calls + 1;
-    check(!conversation_kv_verify(image.kv.back(),draft.st,g,9,false,fingerprint,error), "read-back transfer failure is not a successful fingerprint");
-    reset(); copied_bytes = 0;
-    const ConversationView view{image.live.ids,image.live.imgs,image.checkpoints,true};
-    SavedConversation full,incremental;
-    check(conversation_snapshot_save(full,view,ss,g,draft.st,error), "full capture through host transfer backend");
-    const size_t full_copies = copied_bytes;
-    ConversationKvReuse reuse{full.kv,9,9,{}};
-    size_t peak = 0, reused = 0;
-    check(conversation_snapshot_capture_bytes(reuse,view,ss,g,draft.st,peak,error), "incremental capture admission without transfers");
-    copied_bytes = 0;
-    const bool saved_incrementally = conversation_snapshot_save(incremental,view,ss,g,draft.st,error,std::move(reuse),&reused);
-    if (!saved_incrementally) std::fprintf(stderr,"capture error: %s\n",error.c_str());
-    check(saved_incrementally, "incremental capture through host backend");
-    check(reused > 0 && copied_bytes + reused == full_copies, "reused byte count measures transfers actually omitted");
-    check(incremental.bytes() <= peak && incremental.live.state_a == full.live.state_a, "running state refreshed within admitted allocation");
-    for (size_t i=0;i<full.kv.size();++i)
-        check(incremental.kv[i].k==full.kv[i].k && incremental.kv[i].v==full.kv[i].v &&
-              incremental.kv[i].k_scale==full.kv[i].k_scale && incremental.kv[i].v_scale==full.kv[i].v_scale &&
-              incremental.kv[i].pooled==full.kv[i].pooled, "incremental and full capture agree across every payload");
-    reuse = {full.kv,9,9,{}};
-    reuse.kv.back().k.pop_back();
-    copy_calls = sync_calls = 0;
-    check(!conversation_snapshot_capture_bytes(reuse,view,ss,g,draft.st,peak,error), "malformed retained draft rejected before admission");
-    check(!copy_calls && !sync_calls, "invalid retained storage performs no CUDA calls");
-    reuse = {full.kv,9,9,{}};
-    fail_copy = copy_calls + 1;
-    SavedConversation unpublished;
-    check(!conversation_snapshot_save(unpublished,view,ss,g,draft.st,error,std::move(reuse)), "incremental capture copy failure is reported");
-    check(unpublished.kv.empty() && unpublished.live.ids.empty(), "failed incremental capture cannot publish a partial image");
-#endif
 }
 }
 

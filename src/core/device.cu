@@ -246,7 +246,7 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(cudaGetDeviceCount(&count), "cudaGetDeviceCount");
     if (count == 0) {
-        throw CudaError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + cuda_cc_dotted(), -1);
+        throw CudaError("no GPU is present; this build needs an RDNA 4 Radeon (" + cuda_cc_name() + ")", -1);
     }
     if (ordinal < 0 || ordinal >= count) {
         throw CudaError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
@@ -272,13 +272,9 @@ DeviceInfo device_info(int ordinal) {
     check(cudaDriverGetVersion(&d.driver_version), "cudaDriverGetVersion");
     check(cudaRuntimeGetVersion(&d.runtime_version), "cudaRuntimeGetVersion");
 
-    // The binary holds code for one compute capability only; a card of another compute capability is refused here rather than failing
-    // at its first kernel launch.
+    // The binary holds code for RDNA 4 only: another card is refused here rather than failing at its first kernel launch.
     if (!cuda_cc_is_ours(d.cc_major, d.cc_minor)) {
-        throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
-                            std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +
-                            cuda_cc_dotted(),
-                        -1);
+        throw CudaError("device " + d.name + " (" + p.gcnArchName + ") is not RDNA 4; this build's kernels are for " + cuda_cc_name(), -1);
     }
     return d;
 }

@@ -61,9 +61,6 @@
 #ifndef BASALT_BENCH_BUILD_TYPE
 #define BASALT_BENCH_BUILD_TYPE "unknown"
 #endif
-#ifndef BASALT_BENCH_CUDA
-#define BASALT_BENCH_CUDA "unknown"
-#endif
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -1745,7 +1742,7 @@ int main(int argc, char** argv) {
         j.key("engine_version"); j.str(BASALT_VERSION);
         j.key("commit"); j.str(BASALT_BENCH_GIT);
         j.key("build_type"); j.str(BASALT_BENCH_BUILD_TYPE);
-        j.key("cuda_toolkit"); j.str(BASALT_BENCH_CUDA);
+        j.key("cuda_toolkit"); j.str("");
         j.key("power_limit"); j.str(power);
         j.key("repetitions"); j.integer(o.reps);
         j.key("driver"); j.str(nvml.driver());

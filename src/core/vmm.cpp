@@ -191,32 +191,6 @@ unsigned long long create(uint64_t bytes) {
     return reinterpret_cast<uintptr_t>(h);
 }
 
-bool map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle) {
-    if (handle == 0) return false;
-    auto h = reinterpret_cast<hipMemGenericAllocationHandle_t>(static_cast<uintptr_t>(handle));
-    if (const hipError_t r = hipMemMap(va, (size_t) bytes, 0, h, 0); r != hipSuccess) {
-        basalt::log::warn("basalt memory", "hipMemMap(handle) failed: %s (%d) for %llu B at %p",
-                          hipGetErrorString(r), (int) r, (unsigned long long) bytes, (void*) va);
-        (void) hipGetLastError();
-        return false;
-    }
-    if (const hipError_t r = set_rw_access(va, bytes, current_device()); r == hipSuccess) return true;
-    else basalt::log::warn("basalt memory", "hipMemSetAccess(handle) failed: %s (%d) for %llu B at %p",
-                           hipGetErrorString(r), (int) r, (unsigned long long) bytes, (void*) va);
-    (void) hipMemUnmap(va, (size_t) bytes);
-    (void) hipGetLastError();
-    return false;
-}
-
-bool unmap_only(uint8_t* va, uint64_t bytes) {
-    if (va == nullptr || bytes == 0) return true;
-    const hipError_t r = hipMemUnmap(va, (size_t) bytes);
-    if (r == hipSuccess) return true;
-    basalt::log::error("basalt memory", "hipMemUnmap failed: %s (%d) for %llu B",
-                       hipGetErrorString(r), (int) r, (unsigned long long) bytes);
-    return false;
-}
-
 bool release(unsigned long long handle) {
     if (handle == 0) return true;
     const hipError_t r = hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(static_cast<uintptr_t>(handle)));
