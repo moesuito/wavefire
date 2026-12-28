@@ -32,6 +32,8 @@ function counts(r) {
     thinking: u.completion_tokens_details?.reasoning_tokens,
     rate: t.predicted_per_second,
     read: typeof t.prompt_ms === "number" ? t.prompt_ms / 1000 : null,
+    prefill: t.prompt_n >= 512 && t.prompt_per_second > 0 ? t.prompt_per_second : null,      // the console's rule: a real read
+    accepted: t.draft_n > 20 && t.draft_n_accepted >= 0 ? Math.round(t.draft_n_accepted / t.draft_n * 100) : null,
   };
 }
 
@@ -189,6 +191,8 @@ function side(d) {
   const c = counts(d), row = (k, v, cls = "") => `<div><dt>${k}</dt><dd class="${cls}">${v ?? "–"}</dd></div>`;
   return row(esc(BTI18N.t('monitor.detail.firstToken')), esc(ms(d.first_token_s) ?? "–"))
     + row(esc(BTI18N.t('monitor.detail.decode')), c.rate ? `${Math.round(c.rate)}<small>tok/s</small>` : "–", live(d) && c.rate ? "hot" : "")
+    + (c.prefill ? row(esc(BTI18N.t('hero.prefill')), `${int(c.prefill)}<small>tok/s</small>`) : "")
+    + (c.accepted != null ? row(esc(BTI18N.t('slots.drafting')), `${c.accepted}%<small>${esc(BTI18N.t('slots.accepted'))}</small>`) : "")
     + row(esc(BTI18N.t('monitor.detail.prompt')), c.prompt != null ? `${int(c.prompt)}${c.cached ? `<small>${esc(BTI18N.t('monitor.detail.cachedTokens', { n: int(c.cached) }))}</small>` : ""}` : "–")
     + row(esc(BTI18N.t('monitor.detail.output')), c.out != null ? `${int(c.out)}${c.thinking ? `<small>${esc(BTI18N.t('monitor.detail.thinkingTokens', { n: int(c.thinking) }))}</small>` : ""}` : "–")
     + row(esc(BTI18N.t('monitor.detail.wallClock')), esc(sec(wall(d))))
