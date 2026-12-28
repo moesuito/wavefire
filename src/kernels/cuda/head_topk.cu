@@ -7,7 +7,6 @@
 #include "basalt/kernels/head_topk.hpp"
 #include "basalt/kernels/i8p.cuh"
 #include "basalt/kernels/i8p_screen.cuh"
-#include "basalt/kernels/q80p.cuh"
 #include "basalt/kernels/pdl.hpp"
 
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
@@ -197,8 +196,7 @@ __global__ __launch_bounds__((Schedule<TileColumns, kBlockK>::kThreads), 2) void
                     cp_async_ca(destination, hidden + k_begin + k8 * 8, 0);
             }
         };
-        // a K tile's plane bytes (i8p.cuh): a 128-value tile is its own 128 bytes; a 64-value half takes its nibble bytes,
-        // then its bits 6..7, then its bits 0..1, the same arrangement at half the width
+        // a K tile's plane bytes (i8p.cuh): the upper nibbles of its blocks, then the lower ones
         const auto stage_codes = [&](int k_tile) {
             const int k_begin = k_tile * kBlockK;
             constexpr int kChunks = kBlockRows * (kBlockK / 16);
@@ -206,11 +204,9 @@ __global__ __launch_bounds__((Schedule<TileColumns, kBlockK>::kThreads), 2) void
                 const int local_row = item / (kBlockK / 16);
                 const int chunk = item - local_row * (kBlockK / 16);
                 const int row = max(head_row(row_ids, min(row_begin + local_row, valid_rows - 1)), 0);
-                int offset = k_begin + chunk * 16;
-                if constexpr (kBlockK == 64) {
-                    const int tile = k_begin & ~127, half = (k_begin >> 6) & 1;
-                    offset = tile + (chunk < 2 ? 32 * half + 16 * chunk : chunk == 2 ? 64 + 16 * half : 96 + 16 * half);
-                }
+                constexpr int kTileBlocks = kBlockK / 32;
+                const int offset = chunk < kTileBlocks ? i8p::hi4_at(k_begin / 32 + chunk, row)
+                                                       : i8p::lo4_at(k_begin / 32 + chunk - kTileBlocks, row);
                 cp_async_cg(&mainloop.codes[local_row][chunk * 16], weight_codes + (int64_t) row * kHidden + offset);
             }
         };
@@ -220,15 +216,12 @@ __global__ __launch_bounds__((Schedule<TileColumns, kBlockK>::kThreads), 2) void
                 const int row = item / kChunksPerRow;
                 const int chunk = item - row * kChunksPerRow;
                 const int col = chunk * 8;
-                // values col..col+7: quarter p of block j of the staged span (nibbles, then bits 6..7 and 0..1 a quarter
-                // and three quarters in)
+                // values col..col+7: word p of block j of the staged span
                 const int j = col >> 5, p = (col >> 3) & 3;
-                const uint32_t nib = *reinterpret_cast<const uint32_t*>(&mainloop.codes[row][16 * j + 4 * p]);
-                const uint32_t top = *reinterpret_cast<const uint32_t*>(&mainloop.codes[row][kBlockK / 2 + 8 * j + 4 * (p >> 1)]);
-                const uint32_t low = *reinterpret_cast<const uint32_t*>(&mainloop.codes[row][3 * kBlockK / 4 + 8 * j + 4 * (p >> 1)]);
-                int v0, v1;
-                q80p::codes(nib, top, low, p, v0, v1);
-                const uint2 packed = make_uint2((uint32_t) v0, (uint32_t) v1);
+                const uint32_t hi = *reinterpret_cast<const uint32_t*>(&mainloop.codes[row][16 * j + 4 * p]);
+                const uint32_t lo = *reinterpret_cast<const uint32_t*>(&mainloop.codes[row][kBlockK / 2 + 16 * j + 4 * p]);
+                const uint2 packed = make_uint2((((hi & 0x0f0f0f0fu) << 4) | (lo & 0x0f0f0f0fu)) ^ 0x80808080u,
+                                                ((hi & 0xf0f0f0f0u) | ((lo >> 4) & 0x0f0f0f0fu)) ^ 0x80808080u);
                 uint4 decoded;
                 decoded.x = i8x2_to_bf16x2(packed.x & 0xffffu);
                 decoded.y = i8x2_to_bf16x2(packed.x >> 16);

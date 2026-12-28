@@ -67,8 +67,6 @@ Files that still build NVIDIA's matrix products. "Both" means the file already h
 
 The list comes from searching the source for those products, so it misses kernels that are slow for other reasons, and some entries are paths RDNA 4 never takes. Order after Qwen4 and Muse Glimmer: shared kernels that several models use, then dense models, then the larger mixture-of-experts models. A model moves up when someone wants to run it and can test it.
 
-Known bug: DFlash 2's short-list search returns wrong candidates past 24 rows, which means five or more conversations drafting at once (`head_topk_parity` shows it). The replies stay right, since the model checks every draft; the drafting is wasted.
-
 ## The project itself
 
 - [ ] Rename the programs, with the old names kept for packs and configs that need them

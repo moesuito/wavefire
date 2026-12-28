@@ -13,11 +13,16 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Fixed
 
+- DFlash 2 proposed wrong tokens when five or more conversations drafted at once: past 24 columns the short-list search read the output head in a layout it no longer has. Replies stayed right, only slower. `head_topk_parity` passes now, from 15,360 failures.
 - Qwen4: a token's stored state could differ in its last bits with the size of the window it ran in. The kernel had no parity test on Radeon; it has one now (`gdn_dec_hip_parity`).
 - **Muse Glimmer answered garbage on RDNA 4** from the first public commit (d7370b663) until this fix. A change for RDNA 3, merged from Caldera, altered a kernel both generations shared. The parity test catches it; it had not been run after that merge.
 - Muse Glimmer's W4A4 attention test no longer runs on STQ packs, where it reset the display driver.
 - A resumed reply no longer reads its whole prompt again (235K tokens took 7 minutes). Merged into Caldera too.
 - DFlash 2 keeps its context when a conversation goes back to a checkpoint. Merged into Caldera too.
+
+### Changed
+
+- Pillow 13.0.0 and pypdf 7.4.2, which close known security holes in reading images and PDFs. Run `pip install -r requirements.txt` again.
 
 ### Faster: Qwen4-35B-A3B
 
