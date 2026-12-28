@@ -22,6 +22,17 @@ TOKENIZER = {"vocab.json": b'{"a": 0}', "merges.txt": b"a a", "token_type.json":
              "chat_template.jinja": b"{{ messages }}"}
 
 
+class CacheRoot(unittest.TestCase):
+    def test_the_old_folder_serves_until_the_new_one_exists(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(Path, "home", lambda: Path(d)):
+            cache = Path(d) / ".cache"
+            self.assertEqual(modelfile.cache_root(), cache / "wavefire")
+            (cache / "basalt").mkdir(parents=True)
+            self.assertEqual(modelfile.cache_root(), cache / "basalt")
+            (cache / "wavefire").mkdir()
+            self.assertEqual(modelfile.cache_root(), cache / "wavefire")
+
+
 class Tmp(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()

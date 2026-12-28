@@ -192,8 +192,8 @@ if (-not (Test-Path $VenvDir) -and $UvCmd -and (Test-Path $PyProject)) {
 
 # 9. Verify machine setup.
 if (-not $SkipDoctor) {
-    Write-Info "running bin\wavefire.exe doctor"
-    & $WavefireExe doctor
+    Write-Info "running bin\wavefire-device.exe"
+    & (Join-Path $BinDir "wavefire-device.exe")
 } else {
     Write-Info "skipping doctor (-SkipDoctor)"
 }

@@ -24,7 +24,9 @@ GGUF_SAMPLING = {"general.sampling.temp": "temperature", "general.sampling.top_p
 
 
 def cache_root() -> Path:
-    return Path.home() / ".cache" / "wavefire"
+    """~/.cache/wavefire, or ~/.cache/basalt when only that one exists: the engine wrote there before its new name."""
+    root, old = Path.home() / ".cache" / "wavefire", Path.home() / ".cache" / "basalt"
+    return old if old.is_dir() and not root.is_dir() else root
 
 
 def cache_dir(mf: ModelFile) -> Path:

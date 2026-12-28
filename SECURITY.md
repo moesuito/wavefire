@@ -18,7 +18,7 @@ You will receive an acknowledgment as soon as possible, and we will coordinate d
 
 ## Official Model Pack Policy
 
-Wavefire's curated model catalog only ships verified official upstream `.caldera` and `.basalt` packs from the [Caldera Models](https://huggingface.co/collections/yassinsolim/caldera-models-6b207be73ce4a32cf3c4767b) collection and upstream Basalt releases.
+Wavefire publishes no packs of its own. The `.basalt` and `.caldera` packs the docs link to come from the [Caldera Models](https://huggingface.co/collections/yassinsolim/caldera-models-6b207be73ce4a32cf3c4767b) collection and from Basalt's releases. A pack from anywhere else deserves the care of any file from a stranger.
 
 - Treat `.caldera` / `.basalt` files, config JSONs, and custom GGUF/tokenizer assets from untrusted third parties with caution.
 - Verify section SHA-256 hashes (see [docs/model-file.md](docs/model-file.md)) and run `serve/` behind appropriate network and `--api-key` controls when exposing the server beyond `127.0.0.1`.

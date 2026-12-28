@@ -42,11 +42,17 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 ### Project
 
 - **The engine now holds only what we test: RDNA 4 cards and two models, Qwen4-35B-A3B and Muse Glimmer 1.5.** The other models, the kernels for RDNA 2, 3 and 3.5, the CUDA build and the image and speech code are gone. The compiled kernels were compared before and after for `gfx1200` and `gfx1201`: they are the same, except that the compiler orders the unchanged int8 head kernel differently. The full tree is on the branch `archive/caldera-base`. Builds now default to `gfx1200;gfx1201` and refuse other targets, and the presets for other cards are gone (`hip-release` builds RDNA 4).
+- **The programs are called `wavefire` now.** What to change on your side:
+  - Programs: `basalt`, `basalt-bench`, `basalt-gguf` and the others are `wavefire`, `wavefire-bench`, `wavefire-gguf`.
+  - Build options: `-DBASALT_BACKEND`, `-DBASALT_MODELS` and `-DBASALT_HIP_ARCHES` start with `WAVEFIRE_`. Configure in an empty build folder.
+  - Test variables such as `BASALT_MUSEGLIMMER_PACK` start with `WAVEFIRE_` too.
+  - Files: `basalt_config.json` is `wavefire_config.json`, trace files start with `wavefire-trace-`, and `score.py` takes `--wavefire*` instead of `--basalt*`.
+  - Cache: `~/.cache/wavefire`. When only `~/.cache/basalt` exists, the server goes on using it, so saved conversations are found; rename the folder when you like.
+  - Unchanged: `.basalt` and `.caldera` packs, the HTTP API, the `basalt_*` metric names and what the web UI keeps in the browser.
 - Wavefire starts as its own project from Caldera c79dff0b5, with a roadmap, a contribution guide and CI for RDNA 4.
 
 ### Known problems
 
-- With five or more conversations at once, DFlash 2 drafts are wrong. Replies stay right but slower ([#4](https://github.com/moesuito/wavefire/issues/4)).
 - A Muse Glimmer decode window at 235K tokens of context takes 179 ms, more than its kernels explain.
 - Opening a browser while a model runs can push part of it out of VRAM. Speed then stays low until the server restarts.
 - On a PC with 32 GB of RAM, a start that page-locks more than about 10 GB of experts usually fails with error 719.

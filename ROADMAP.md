@@ -69,7 +69,7 @@ The engine supports the two models we run and test. Basalt and Caldera support m
 
 ## The project itself
 
-- [ ] Rename the programs, with the old names kept for packs and configs that need them
+- [x] Rename the programs, with the old names kept in packs and in what clients read
 - [ ] CI that builds for HIP on Windows
 - [ ] A release with a ready Windows build
 - [x] Remove the CUDA build, the other cards and the models we do not test
