@@ -612,9 +612,160 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 3) void topk_sliced_kernel(const
     }
 }
 
+#if defined(BASALT_BACKEND_HIP)
+// The same producer for RDNA 4 and up to 16 columns: its codes go from memory to registers, a warp's 256 of K against 32 rows
+// at a time, and the window's activations stay in registers across the rows.
+template <int Capacity>
+__global__ __launch_bounds__(kSlicedWarps * 32, 4) void topk_stream_gfx12_kernel(const uint16_t* __restrict__ hidden, Map map,
+                                                                                const uint8_t* __restrict__ weight_codes,
+                                                                                const float* __restrict__ row_scales,
+                                                                                const int32_t* __restrict__ row_ids, int valid_rows,
+                                                                                uint64_t* __restrict__ partial_keys,
+                                                                                int producer_groups, int columns) {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
+    using v8bf16 = short __attribute__((ext_vector_type(8)));
+    using v8f32 = float __attribute__((ext_vector_type(8)));
+    static_assert(Capacity == 8 || Capacity == 16);
+    constexpr int kWarps = kSlicedWarps, kM = kSlicedTileRows / 16, kChunks = kHidden / 128 / kWarps;   // 128-value chunks a warp
+    static_assert(kHidden % (128 * kWarps) == 0);
+    struct Shared {
+        float part[kWarps][kM][Capacity][16];
+        float scores[kM * 16][Capacity];
+        uint64_t top[Capacity][kTop];
+        typename PairSort::TempStorage sort[kWarps];
+    };
+    __shared__ Shared sm;
+    const int tid = (int) threadIdx.x, warp = tid >> 5, lane = tid & 31, l = lane & 15, half = lane >> 4;
+    for (int p = tid; p < Capacity * kTop; p += blockDim.x) sm.top[p / kTop][p % kTop] = 0;
+    struct Codes { v4u32 w[kM][kChunks][8]; };
+    const auto load = [&](int row_begin, Codes& c) {
+#pragma unroll
+        for (int m = 0; m < kM; ++m) {
+            const uint8_t* const row = weight_codes + (int64_t) max(head_row(row_ids, row_begin + 16 * m + l), 0) * kHidden;
+#pragma unroll
+            for (int ch = 0; ch < kChunks; ++ch)
+#pragma unroll
+                for (int b = 0; b < 4; ++b) {
+                    const int blk = (warp * kChunks + ch) * 4 + b;
+                    c.w[m][ch][b] = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(row + i8p::hi4_at(blk)));
+                    c.w[m][ch][4 + b] = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(row + i8p::lo4_at(blk)));
+                }
+        }
+    };
+    v8bf16 x[kChunks][8] = {};
+    if (l < columns) {
+        const uint16_t* const xr = hidden + (int64_t) map.row(l) * kHidden + warp * kChunks * 128 + half * 8;
+#pragma unroll
+        for (int ch = 0; ch < kChunks; ++ch)
+#pragma unroll
+            for (int j = 0; j < 8; ++j) x[ch][j] = *reinterpret_cast<const v8bf16*>(xr + ch * 128 + j * 16);
+    }
+    const auto widen = [](uint32_t w) {   // four int8 codes, each exact in BF16
+        const int32_t v = (int32_t) w;
+        const uint32_t a = __float_as_uint((float) ((v << 24) >> 24)), b = __float_as_uint((float) ((v << 16) >> 24)),
+                       c = __float_as_uint((float) ((v << 8) >> 24)), d = __float_as_uint((float) (v >> 24));
+        return make_uint2((a >> 16) | (b & 0xffff0000u), (c >> 16) | (d & 0xffff0000u));
+    };
+    constexpr int kRowTiles = kSlicedRows / kSlicedTileRows;
+    Codes cur;
+    load((int) blockIdx.x * kSlicedRows, cur);
+#pragma unroll 1
+    for (int row_tile = 0; row_tile < kRowTiles; ++row_tile) {
+        const int row_begin = (int) blockIdx.x * kSlicedRows + row_tile * kSlicedTileRows;
+        v8f32 acc[kM];
+#pragma unroll
+        for (int m = 0; m < kM; ++m) {
+            acc[m] = {0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+            for (int ch = 0; ch < kChunks; ++ch)
+#pragma unroll
+                for (int b = 0; b < 4; ++b) {   // a chunk's four blocks of 32 codes, each as its two nibble planes (i8p.cuh)
+                    const v4u32 h4 = cur.w[m][ch][b], l4 = cur.w[m][ch][4 + b];
+                    i8p::Block blk;
+                    blk.hi4 = make_uint4(h4[0], h4[1], h4[2], h4[3]);
+                    blk.lo4 = make_uint4(l4[0], l4[1], l4[2], l4[3]);
+                    uint32_t q[8];
+                    i8p::codes(blk, q);
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const uint2 lo = widen(half ? q[4 * h + 2] : q[4 * h]), hi = widen(half ? q[4 * h + 3] : q[4 * h + 1]);
+                        const uint4 pack = make_uint4(lo.x, lo.y, hi.x, hi.y);
+                        v8bf16 w;
+                        __builtin_memcpy(&w, &pack, 16);
+                        acc[m] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(x[ch][2 * b + h], w, acc[m]);
+                    }
+                }
+        }
+        if (row_tile + 1 < kRowTiles) load(row_begin + kSlicedTileRows, cur);
+        if (Capacity == 16 || half == 0)
+#pragma unroll
+            for (int m = 0; m < kM; ++m)
+#pragma unroll
+                for (int i = 0; i < 8; ++i) sm.part[warp][m][half * (Capacity - 8) + i][l] = acc[m][i];
+        __syncthreads();
+        for (int p = tid; p < kM * 16 * Capacity; p += blockDim.x) {
+            const int m = p / (16 * Capacity), col = p / 16 % Capacity, rr = p & 15;
+            float v = sm.part[0][m][col][rr];
+#pragma unroll
+            for (int w = 1; w < kWarps; ++w) v += sm.part[w][m][col][rr];
+            const int head = head_row(row_ids, row_begin + 16 * m + rr);
+            sm.scores[16 * m + rr][col] = v * (head >= 0 ? row_scales[head] : 0.0f);
+        }
+        __syncthreads();
+        for (int column = warp; column < columns; column += kWarps) {   // each column keeps its best 16, 16 rows a round
+#pragma unroll
+            for (int m = 0; m < kM; ++m) {
+                uint64_t key[1] = {0};
+                if (lane < kTop) {
+                    const int row = row_begin + 16 * m + lane;
+                    const int head = row < valid_rows ? head_row(row_ids, row) : -1;
+                    if (head >= 0) key[0] = order_key(sm.scores[16 * m + lane][column], head);
+                } else {
+                    key[0] = sm.top[column][lane - kTop];
+                }
+                __syncwarp();
+                PairSort(sm.sort[warp]).Sort(key, Greater{});
+                if (lane < kTop) sm.top[column][lane] = key[0];
+                __syncwarp();
+            }
+        }
+        __syncthreads();
+    }
+    for (int p = tid; p < columns * kTop; p += blockDim.x) {
+        const int column = p / kTop, rank = p - column * kTop;
+        partial_keys[((int64_t) column * producer_groups + blockIdx.x) * kTop + rank] = sm.top[column][rank];
+    }
+#else
+    (void) hidden; (void) map; (void) weight_codes; (void) row_scales; (void) row_ids; (void) valid_rows; (void) partial_keys;
+    (void) producer_groups; (void) columns;
+#endif
+}
+
+bool is_gfx12() {
+    static int cached[64] = {};   // 0: not asked yet, 1: no, 2: yes
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (cached[dev] == 0) {
+        cudaDeviceProp prop{};
+        cached[dev] = cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12 ? 2 : 1;
+    }
+    return cached[dev] == 2;
+}
+#endif
+
 template <int Capacity>
 void launch_sliced(const uint16_t* x, Map map, int columns, const uint8_t* codes, const float* scales, const int32_t* ids,
                    int rows, uint64_t* partial, int producers, cudaStream_t s) {
+#if defined(BASALT_BACKEND_HIP)
+    if constexpr (Capacity <= 16) {
+        if (is_gfx12()) {
+            launch_pdl(topk_stream_gfx12_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s, x, map, codes,
+                       scales, ids, rows, partial, producers, columns);
+            return;
+        }
+    }
+#endif
     launch_pdl(topk_sliced_kernel<Capacity>, dim3((unsigned) producers), dim3(kSlicedWarps * 32), 0, s,
                reinterpret_cast<const __nv_bfloat16*>(x), map, codes, scales, ids, rows,
                partial, producers, columns);
