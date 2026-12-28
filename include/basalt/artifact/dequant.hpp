@@ -331,15 +331,6 @@ inline float e8m0_to_fp32_half(uint8_t x) {
     return f;
 }
 
-inline void dequantize_mxfp8(const uint8_t* block, float* out) {
-    const uint8_t* d = block;
-    const uint8_t* qs = block + 4;
-    for (int s = 0; s < 4; ++s) {
-        const float sc = ue8m0_to_fp32(d[s]);
-        for (int j = 0; j < 32; ++j) out[32 * s + j] = e4m3_to_fp32(qs[32 * s + j]) * sc;
-    }
-}
-
 inline void dequantize_mxfp4(const uint8_t* block, float* out) {
     const float d = e8m0_to_fp32_half(block[0]);
     const uint8_t* qs = block + 1;
