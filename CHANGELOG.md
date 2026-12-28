@@ -39,7 +39,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
 - A native attention kernel for generation at depth. Up to 8 rows share one read of the K/V cache, where a window took one read for every 4 rows and a draft tree one for each row.
-  - One prompt at 235K tokens: 59.4 to 68.6 tokens/s at temperature 0 and 56.0 to 59.1 at 1.0; with `--draft-tree`, 31.2 to 63.9 and 23.7 to 49.9. At 60K: 61.9 to 63.4. Part of the gain at 235K is a draft policy that keeps more tokens a window once windows are cheaper.
+  - One prompt at 235K tokens, two runs each: a round takes 86.0 to 82.4 ms at temperature 0 and 84.7 to 81.8 at 1.0, about 4% less. At 60K it is within the noise (71.4 to 71.7 ms). With `--draft-tree`, 177.7 to 94.4 ms at 235K. Tokens a second are not given: the old kernel alone went from 59.4 to 68.9 between its two runs, because the drafter kept more tokens a round.
   - A global layer at 235K: 2,160 to 1,680 us for 16 rows, 512 to 349 for one row, 10,250 to 1,950 for a tree of 16. Two conversations at 60K: 1,900 to 1,150.
   - Short conversations take the same time as before. Replies have the same bits.
 - Prompts are read in chunks of 2,048 tokens instead of 1,024 where every conversation's whole context and the VRAM reserve still fit beside them, about 250 MiB more. The start logs which one it took. 4K tokens: 802 to 830 tokens/s, 8K: 846 to 877, 16K: 846 to 876, the mean of four runs each. Not with `--kv-pool`, which keeps 1,024.
