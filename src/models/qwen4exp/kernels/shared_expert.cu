@@ -38,6 +38,7 @@
 #include <climits>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -282,14 +283,15 @@ __global__ void __launch_bounds__(128) hip_i8row_swiglu_down_scale_kernel(
     }
 }
 
+__device__ float g_hip_shexp_h[8192];
+
 bool hip_i8row_swiglu_down_scale_ok(const NativeSharedWeights& nw, int n_ff, int n_tok) {
-    if (nw.down_type != kNativeI8Row || n_tok < 1 || n_tok > 8 || n_ff <= 0 || n_ff % 32 != 0 || n_ff > 8192)
+    if (nw.down_type != kNativeI8Row || n_tok < 1 || n_tok > 16 || n_ff <= 0 || n_ff % 32 != 0 || n_ff > 8192)
         return false;
     if (((uintptr_t) nw.down_data & 15u) != 0) return false;
-    return (size_t) n_tok * ((size_t) n_ff / 32) * sizeof(HipShQ81Block) <= 48 * 1024;
+    const size_t bytes = (size_t) n_tok * ((size_t) n_ff / 32) * sizeof(HipShQ81Block);
+    return bytes <= (n_tok > 8 ? sizeof(g_hip_shexp_h) : 48 * 1024);   // past eight tokens only the two launches take it
 }
-
-__device__ float g_hip_shexp_h[8192];
 
 template<int NC>
 __global__ void __launch_bounds__(128) hip_swiglu_q8_kernel(
@@ -424,45 +426,24 @@ __global__ void __launch_bounds__(128, 8) hip_i8row_down_q8_scale_kernel(
     }
 }
 
+template<int... I>
+void launch_swiglu_down_pair(std::integer_sequence<int, I...>, int n_tok, dim3 qgrid, dim3 grid, cudaStream_t cs, const float* gate,
+                             const float* up, const int8_t* w, const float* scales, const float* g, float* out, int n_ff, int n_embd) {
+    (void) ((n_tok == I + 2 && (launch_pdl(hip_swiglu_q8_kernel<I + 2>, qgrid, dim3(128), 0, cs, gate, up, n_ff),
+                                launch_pdl(hip_i8row_down_q8_scale_kernel<I + 2>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd),
+                                true)) || ...);
+}
+
 void launch_hip_i8row_swiglu_down_scale(const NativeSharedWeights& nw, const float* gate, const float* up,
                                         const float* g, float* out, int n_ff, int n_embd, int n_tok, cudaStream_t cs) {
     const auto* w = static_cast<const int8_t*>(nw.down_data);
     const auto* scales = reinterpret_cast<const float*>(w + (size_t) n_embd * n_ff);
     const dim3 grid(unsigned((n_embd + 3) / 4));
     const size_t smem = (size_t) n_tok * ((size_t) n_ff / 32) * sizeof(HipShQ81Block);
-    if (n_tok >= 2 && n_tok <= 8 && smem <= sizeof(g_hip_shexp_h)) {
-        const dim3 qgrid(unsigned((n_tok * (n_ff / 32) + 3) / 4));
-        switch (n_tok) {
-        case 2:
-            launch_pdl(hip_swiglu_q8_kernel<2>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<2>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 3:
-            launch_pdl(hip_swiglu_q8_kernel<3>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<3>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 4:
-            launch_pdl(hip_swiglu_q8_kernel<4>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<4>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 5:
-            launch_pdl(hip_swiglu_q8_kernel<5>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<5>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 6:
-            launch_pdl(hip_swiglu_q8_kernel<6>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<6>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 7:
-            launch_pdl(hip_swiglu_q8_kernel<7>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<7>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        case 8:
-            launch_pdl(hip_swiglu_q8_kernel<8>, qgrid, dim3(128), 0, cs, gate, up, n_ff);
-            launch_pdl(hip_i8row_down_q8_scale_kernel<8>, grid, dim3(128), 0, cs, w, scales, g, out, n_ff, n_embd);
-            return;
-        default: break;
-        }
+    if (n_tok >= 2 && smem <= sizeof(g_hip_shexp_h)) {
+        launch_swiglu_down_pair(std::make_integer_sequence<int, 15>{}, n_tok, dim3(unsigned((n_tok * (n_ff / 32) + 3) / 4)), grid, cs, gate,
+                                up, w, scales, g, out, n_ff, n_embd);
+        return;
     }
     switch (n_tok) {
     case 1: launch_pdl(hip_i8row_swiglu_down_scale_kernel<1>, grid, dim3(128), smem, cs, w, scales, gate, up, g, out, n_ff, n_embd); break;

@@ -31,6 +31,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
   - Output head at 9 tokens: 4.63 to 1.57 ms.
   - Hyper-connection reads take 9 to 16 tokens in one tile: structured text 233 to 240 tokens/s, the mean of two alternating runs each.
   - GDN recurrence for 9 to 16 tokens in one kernel: 1.29 to 0.89 ms of a structured-text window.
+  - Shared expert for 9 to 16 tokens: 65 to 27 us at 9, and 1.69 to 1.21 ms of the average structured-text window. End to end it is within the noise (251.9 to 252.3 tokens/s, the mean of two alternating runs each). A token's bits no longer change past eight tokens; `shared_expert_i8_parity` is new and checks it.
   - DFlash 2 short-list search, 8 rows: 848 to 281 us. Its MLP pair: 199 to 93 us. Draft acceptance is unchanged (62.8% and 63.1%).
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)

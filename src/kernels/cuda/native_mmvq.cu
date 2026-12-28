@@ -45,6 +45,7 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <type_traits>
 #include <string>
 
@@ -3353,13 +3354,21 @@ void native_q8_planes_mmvq_segments(const void* planes, int total_rows, const Q8
     launch_check();
 }
 
+#if defined(BASALT_BACKEND_HIP)
+constexpr int kI8GemvMaxCols = 16;   // a DFlash 2 window
+template<int... I>
+void launch_i8row_gemv(std::integer_sequence<int, I...>, int ncols, int end, const I8Mats& m, const Q81Block* x, int n_in, cudaStream_t s) {
+    (void) ((ncols == I + 1 && (launch_pdl(native_i8row_gemv_kernel<I + 1>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in,
+                                           (const float*) nullptr, (const float*) nullptr), true)) || ...);
+}
+#endif
+
 void native_i8row_mmvq_multi(const I8RowMat* mats, int n, const void* x_q8_1, int n_in, int ncols, void* stream) {
     if (n < 1 || n > 3) throw std::invalid_argument("native_i8row_mmvq_multi takes 1 to 3 matrices");
     validate_planes_shape(n_in, ncols, 32);
     validate_pointer(x_q8_1);
     validate_stream(stream);
 #if defined(BASALT_BACKEND_HIP)
-    constexpr int kI8GemvMaxCols = 8;
     if (ncols > kI8GemvMaxCols) {
 #else
     constexpr int kI8GemvMaxCols = 3;
@@ -3385,20 +3394,16 @@ void native_i8row_mmvq_multi(const I8RowMat* mats, int n, const void* x_q8_1, in
     }
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
+#if defined(BASALT_BACKEND_HIP)
+    launch_i8row_gemv(std::make_integer_sequence<int, kI8GemvMaxCols>{}, ncols, end, m, x, n_in, s);
+#else
     switch (ncols) {
     case 1: launch_pdl(native_i8row_gemv_kernel<1>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
     case 2: launch_pdl(native_i8row_gemv_kernel<2>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
     case 3: launch_pdl(native_i8row_gemv_kernel<3>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-#if defined(BASALT_BACKEND_HIP)
-    case 4: launch_pdl(native_i8row_gemv_kernel<4>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-    case 5: launch_pdl(native_i8row_gemv_kernel<5>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-    case 6: launch_pdl(native_i8row_gemv_kernel<6>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-    case 7: launch_pdl(native_i8row_gemv_kernel<7>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-    default: launch_pdl(native_i8row_gemv_kernel<8>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-#else
     default: launch_pdl(native_i8row_gemv_kernel<3>, dim3(unsigned(end)), dim3(128), 0, s, m, x, n_in, (const float*) nullptr, (const float*) nullptr); break;
-#endif
     }
+#endif
     launch_check();
 }
 
