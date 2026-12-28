@@ -159,6 +159,7 @@ int main(int argc, char** argv) {
     const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();
     model::LoadRequest req;
     req.paths = {pack};
+    req.vram_reserve_mib = 2500, req.vram_reserve_given = true;   // a full card freezes the desktop
     req.max_context = 1024;
     req.sessions = 1;
     model::Started started;

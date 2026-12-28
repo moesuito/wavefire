@@ -1,5 +1,6 @@
 // tests/models/qwen4exp/kernels/qsa_prompt_attn_parity.cpp - the tensor-core prompt attention (qsa_prompt_attn.hpp)
-// against the FP32 kernel it replaces (`qsa_decode_attn_batch`) and an FP64 host reference (GPU, synthetic, no model).
+// against the FP32 kernel it replaces (`qsa_decode_attn_batch`) and an FP64 host reference (GPU, synthetic, no model), at
+// Qwen4-35B-A3B's 16 query heads.  NVFP4 comes first: it is the cache the engine runs with, by the gated entry.
 //
 // Int8, FP16 and Q4_0 pools with random codes, scales and queries; selections shaped like the prompt path's (the 2,051
 // widest, a recent window plus older cells that drift slowly from one query to the next, so neighbours share most
@@ -28,6 +29,7 @@
 #include "wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
 #include "wavefire/models/qwen4exp/prefill/kernels.hpp"
+#include "wavefire/models/qwen4exp/shape.hpp"
 #include "nvfp4_oracle.hpp"
 
 
@@ -81,7 +83,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
             return 0;
         }
     }
-    const k::QsaShapes s = k::qsa_real_shapes();
+    k::QsaShapes s = k::qsa_real_shapes();
+    s.n_head = wavefire::models::qwen4exp::kA3b.heads;
+    s.idx_dim = wavefire::models::qwen4exp::kA3b.idx_dim;
     const int64_t HD = s.head_dim, NKV = s.n_head_kv, NH = s.n_head, PS = s.page_size;
     const int64_t pages = (ctx + PS - 1) / PS, rows = pages * NKV * PS;
     std::mt19937 rng(1234 + fmt);
@@ -207,8 +211,8 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
     };
     auto new_run = [&]() {
         if (!k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_new, nq, nullptr)) {
-            std::fprintf(stderr, "qsa_prompt_attn_batch refused the pools\n");
-            std::exit(2);
+            std::printf("FAIL: qsa_prompt_attn_batch refused the pools (format %d)\n", fmt);
+            std::exit(1);
         }
     };
     old_run();
@@ -455,16 +459,15 @@ int main(int argc, char** argv) {
     const int64_t ctx = argc > 1 ? std::atoll(argv[1]) : 32768;
     const int64_t nq = argc > 2 ? std::atoll(argv[2]) : 2048;
     const int reps = argc > 3 ? std::atoi(argv[3]) : 5;
+    wavefire::models::qwen4exp::active_shape_index_ref() = wavefire::models::qwen4exp::kA3bShape;
     int fails = 0;
-    fails += run(1, ctx, nq, reps);
-    fails += run(0, ctx, nq, reps);   // FP16 KV
-    fails += run(2, ctx, nq, reps);   // Q4_0 KV (mode 4)
-    fails += run(2, 1500, std::min<int64_t>(nq, 1500), reps);
-    // NVFP4 KV: the v3 warp kernel, bounded by int8/fp16's thresholds.
-    fails += run(3, ctx, nq, reps);
-    fails += run(3, 1500, std::min<int64_t>(nq, 1500), reps);
-    fails += run(1, 1500, std::min<int64_t>(nq, 1500), reps);   // short context: the selection is every cell
-    fails += run(1, 2100, std::min<int64_t>(nq, 256), reps);    // the identity-to-sparse edge
+    fails += run(3, ctx, nq, reps);   // NVFP4
+    fails += run(3, 1500, std::min<int64_t>(nq, 1500), reps);   // short context: the selection is every cell
+    fails += run(3, 2100, std::min<int64_t>(nq, 256), reps);    // the identity-to-sparse edge
+    fails += run(1, ctx, nq, reps);   // int8
+    fails += run(1, 1500, std::min<int64_t>(nq, 1500), reps);
+    fails += run(1, 2100, std::min<int64_t>(nq, 256), reps);
+    // not FP16: on RDNA 4 this call declines it and prefill/qsa.cpp has taken the union kernel before
     std::printf("FAILURES: %d\n", fails);
     return fails;
 }

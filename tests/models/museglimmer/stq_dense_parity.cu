@@ -1,6 +1,7 @@
 // tests/models/museglimmer/stq_dense_parity.cu - GPU parity and microbenchmark for Muse Glimmer's dense STQ-Trellis
 // (PAIR1) decode kernels:
-//   - all 21 even rates n = 24..64 against double-precision CPU reference and SIMD CPU reference
+//   - all 21 even rates n = 24..64 at 1 to 17 rows against double-precision CPU reference and SIMD CPU reference, and each row's
+//     bits against the row alone: a rate is an instance of its own of the kernels for 1-8 and for 9-16 rows
 //   - all 5 Muse Glimmer geometries (8704x6656, 6656x4096, 19968x6656, 6656x19968, 4096x6656) at n = 40, 48, 56, 64
 //   - bitwise row identity across T = 1, 2, 4, 5, 8, 9, 16, 17, 32, 33, 64 and neighbor row perturbations
 //   - SwiGLU epilogue (BF16 + FP32) and full fused MLP (gate+up+SwiGLU+down) parity and T-invariance
@@ -136,38 +137,56 @@ std::vector<uint16_t> to_bf16(const std::vector<float>& x, std::vector<float>& r
     return out;
 }
 
+// Every rate through every kernel a decode window takes: up to 8 rows run stq_dense_t8, 9 to 16 stq_dense_ws16, and each rate
+// is an instance of its own with its own unpacking.  A row's bits must be the ones it has alone.
 void test_all_rates(const mg::StqDecodeScratch& sc, cudaStream_t st) {
-    constexpr int rows = 256, K = 256, T = 4;
+    constexpr int rows = 256, K = 256, TM = 17;
     const int type_base = cpu::kStqPairTypeBase;
-    const std::vector<float> x = make_inputs(T, K, 101);
+    const std::vector<float> x = make_inputs(TM, K, 101);
     float *d_x = nullptr, *d_y = nullptr;
     need_cuda(cudaMalloc(&d_x, x.size() * 4), "malloc x");
-    need_cuda(cudaMalloc(&d_y, (size_t) T * rows * 4), "malloc y");
+    need_cuda(cudaMalloc(&d_y, (size_t) TM * rows * 4), "malloc y");
     need_cuda(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x");
-    std::vector<float> y_gpu((size_t) T * rows), y_f64((size_t) T * rows), y_cpu((size_t) T * rows);
+    std::vector<float> y_gpu((size_t) TM * rows), y_f64((size_t) TM * rows), y_cpu((size_t) TM * rows);
+    std::vector<float> alone((size_t) TM * rows);
     double worst_f64 = 0.0, worst_cpu = 0.0;
+    int moved = 0, past = 0;
     for (int n = 24; n <= 64; n += 2) {
         HostStqMat m;
         m.fill_random(rows, K, n, (uint32_t) (200 + n));
         m.upload();
-        mg::stq_dense_gemm(m.dev(), d_x, false, d_y, rows, T, sc, st);
-        need_cuda(cudaStreamSynchronize(st), "sync");
-        need_cuda(cudaMemcpy(y_gpu.data(), d_y, y_gpu.size() * 4, cudaMemcpyDeviceToHost), "copy y");
         const int tid = type_base + (n - 24) / 2;
-        cpu::stq_dense_ref_f64(tid, m.trellis.data(), m.suh.data(), m.svh.data(), K, rows, x.data(), K, T, y_f64.data(), rows);
-        cpu::stq_dense_rows_cpu(cpu::exl3_isa(), tid, m.trellis.data(), m.suh.data(), m.svh.data(), K, rows, x.data(), K, T,
+        cpu::stq_dense_ref_f64(tid, m.trellis.data(), m.suh.data(), m.svh.data(), K, rows, x.data(), K, TM, y_f64.data(), rows);
+        cpu::stq_dense_rows_cpu(cpu::exl3_isa(), tid, m.trellis.data(), m.suh.data(), m.svh.data(), K, rows, x.data(), K, TM,
                                 y_cpu.data(), rows);
-        const ErrorStats e64 = compare_vecs(y_gpu.data(), y_f64.data(), y_gpu.size());
-        const ErrorStats ec = compare_vecs(y_gpu.data(), y_cpu.data(), y_gpu.size());
-        worst_f64 = std::max(worst_f64, e64.agg_rel);
-        worst_cpu = std::max(worst_cpu, ec.agg_rel);
-        if (e64.agg_rel >= 1.0e-3 || ec.agg_rel >= 1.2e-3) {
-            std::printf("  rate n=%d: agg_rel vs f64=%.3e, vs cpu=%.3e (max_abs=%.3e)\n", n, e64.agg_rel, ec.agg_rel, e64.max_abs);
+        for (int t = 0; t < TM; ++t) {
+            mg::stq_dense_gemm(m.dev(), d_x + (size_t) t * K, false, d_y, rows, 1, sc, st);
+            need_cuda(cudaStreamSynchronize(st), "sync alone");
+            need_cuda(cudaMemcpy(alone.data() + (size_t) t * rows, d_y, (size_t) rows * 4, cudaMemcpyDeviceToHost), "copy alone");
+        }
+        for (int T = 1; T <= TM; ++T) {
+            need_cuda(cudaMemset(d_y, 0xff, (size_t) TM * rows * 4), "clear y");
+            mg::stq_dense_gemm(m.dev(), d_x, false, d_y, rows, T, sc, st);
+            need_cuda(cudaStreamSynchronize(st), "sync");
+            need_cuda(cudaMemcpy(y_gpu.data(), d_y, y_gpu.size() * 4, cudaMemcpyDeviceToHost), "copy y");
+            const ErrorStats e64 = compare_vecs(y_gpu.data(), y_f64.data(), (size_t) T * rows);
+            const ErrorStats ec = compare_vecs(y_gpu.data(), y_cpu.data(), (size_t) T * rows);
+            const auto worse = [](double w, double e) { return e <= w ? w : e; };   // a NaN counts as worse
+            worst_f64 = worse(worst_f64, e64.agg_rel);
+            worst_cpu = worse(worst_cpu, ec.agg_rel);
+            const bool same = std::memcmp(y_gpu.data(), alone.data(), (size_t) T * rows * 4) == 0;
+            moved += !same;
+            for (size_t i = (size_t) T * rows; i < y_gpu.size(); ++i) past += !std::isnan(y_gpu[i]);
+            if (!(e64.agg_rel < 1.0e-3) || !(ec.agg_rel < 1.2e-3) || !same)
+                std::printf("  rate n=%d T=%d: agg_rel vs f64=%.3e, vs cpu=%.3e (max_abs=%.3e)%s\n", n, T, e64.agg_rel, ec.agg_rel,
+                            e64.max_abs, same ? "" : ", not the bits of the rows alone");
         }
     }
     check(worst_f64 < 1.0e-3 && worst_cpu < 1.2e-3,
-          "all 21 PAIR1 rates (24..64) match CPU f64 (worst=" + std::to_string(worst_f64) + ") and CPU SIMD (worst=" +
+          "all 21 PAIR1 rates (24..64) at 1 to 17 rows match CPU f64 (worst=" + std::to_string(worst_f64) + ") and CPU SIMD (worst=" +
               std::to_string(worst_cpu) + ")");
+    check(moved == 0, "all 21 rates: a row's bits are the same alone and at 1 to 17 rows (" + std::to_string(moved) + " windows differ)");
+    check(past == 0, "all 21 rates: nothing written past the window (" + std::to_string(past) + " values)");
     cudaFree(d_x);
     cudaFree(d_y);
 }
