@@ -74,27 +74,7 @@ model::Result Session::lend_encoder() {
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the session stream failed"};
     // ENC runs between calls, each of which syncs its stream: nothing reads the prompt path's buffers until they come back
     Shared* sh = sh_.get();
-    const uint64_t spare = m_.card_spare();
-    enc.set_lender({[sh, spare](uint64_t want, std::string& e) {
-                        sh->prompt.park();
-                        size_t free_b = 0, total_b = 0;
-                        cudaMemGetInfo(&free_b, &total_b);
-                        if (free_b >= want + spare) return true;
-                        std::string ue;
-                        if (!sh->prompt.unpark(ue)) wavefire::log::error("wavefire museglimmer", "the prompt path's buffers: %s", ue.c_str());
-                        e = "no device memory for the image encoder (" + std::to_string((unsigned long long) (want >> 20)) +
-                            " MiB beside the card's " + std::to_string((unsigned long long) (spare >> 20)) + " MiB spare; " +
-                            std::to_string((unsigned long long) (free_b >> 20)) + " MiB free with the prompt path's buffers lent)";
-                        return false;
-                    },
-                    [sh] {
-                        std::string e;
-                        if (!sh->prompt.unpark(e)) {   // no prompt may run without them: the card is out of memory it just had
-                            wavefire::log::error("wavefire museglimmer",
-                                               "the prompt path's buffers lent to the image encoder cannot come back: %s", e.c_str());
-                            std::abort();
-                        }
-                    }});
+    enc.set_lender({[sh](uint64_t bytes) { return sh->prompt.lend(bytes); }, [sh] { sh->prompt.take_back(); }});
     return {};
 }
 

@@ -66,8 +66,8 @@ struct ImageEncoder::Impl {
     uint64_t host_bytes = 0;
     float inv_freq[24] = {};
 
-    wavefire::vision::RegionLender lender;
-    bool lent = false;
+    Lender lender;
+    bool lent = false;             // `base` is the lender's
     uint8_t* base = nullptr;       // the open region
     int region_patches = 0;
     cudaStream_t s = nullptr, cs = nullptr;
@@ -145,7 +145,7 @@ struct ImageEncoder::Impl {
         if (!base) return;
         if (s) cudaStreamSynchronize(s);
         if (cs) cudaStreamSynchronize(cs);
-        cudaFree(base);
+        if (!lent) cudaFree(base);
         base = nullptr;
         region_patches = 0;
     }
@@ -154,12 +154,13 @@ struct ImageEncoder::Impl {
         drop();
         const uint64_t bytes = carve(nullptr, n).bytes;
         if (lender.room) {
-            lent = true;
-            if (!lender.room(bytes, err)) return false;
-        }
-        if (cudaMalloc((void**) &base, bytes) != cudaSuccess) {
+            base = lender.room(bytes);
+            lent = base != nullptr;
+        } else if (cudaMalloc((void**) &base, bytes) != cudaSuccess) {
             cudaGetLastError();
             base = nullptr;
+        }
+        if (base == nullptr) {
             err = "no device memory for the image encoder (" + std::to_string((unsigned long long) (bytes >> 20)) + " MiB)";
             return false;
         }
@@ -175,7 +176,7 @@ ImageEncoder::ImageEncoder() = default;
 ImageEncoder::~ImageEncoder() = default;
 
 const Geometry& ImageEncoder::geometry() const { return impl_->g; }
-void ImageEncoder::set_lender(wavefire::vision::RegionLender lender) {
+void ImageEncoder::set_lender(Lender lender) {
     if (impl_) impl_->lender = std::move(lender);
 }
 uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->host_bytes : 0; }

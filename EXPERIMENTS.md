@@ -220,7 +220,7 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 ## Open questions
 
 - **Qwen4 varies between runs:** the same structured text once ran at 161 tokens/s and later at 201. Rows of the n-gram table that the SSD had not served recently are the suspect, not proven.
-- **After VRAM pressure:** when another program takes VRAM and gives it back, about 640 MB of ours stayed in shared memory. Seen once, not repeated.
+- **After VRAM pressure:** when another program takes VRAM and gives it back, about 640 MB of ours stayed in shared memory. Seen once, not repeated. A suspect since: AMD's runtime keeps the blocks a program frees, which did the same to Muse Glimmer's pictures until they stopped being allocated each time.
 
 ## Worked
 

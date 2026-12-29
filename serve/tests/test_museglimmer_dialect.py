@@ -9,6 +9,7 @@ from serve.frontend import TemplateRequestError, openai_to_messages
 from serve.models import dialect_for
 from serve.models.museglimmer import (CALLS, CALLS_END, EOM, EOT, END_TEXT, FRAMING, IMAGE_PAD, M_EOM, M_EOT, M_MESSAGE, M_START, MARK,
                                       MESSAGE, START, VIDEO_PAD, GlimmerParser, MuseGlimmer)
+from serve.service import Service
 from serve.tests.support import merged
 
 TEMPLATE = (Path(__file__).resolve().parent / "fixtures" / "museglimmer_chat_template.jinja").read_text(encoding="utf-8")
@@ -359,6 +360,30 @@ class JsonAnswer(unittest.TestCase):
                               (None, [("reasoning", "Add them."), ("content", 'Adding.{"n": 5}')])):
             parser = MuseGlimmer().reply_parser(True, None, grammar=grammar)
             self.assertEqual(merged(parser.feed(written(reply)) + parser.finish()), want, grammar)
+
+
+class Pictures(unittest.TestCase):
+    """Each picture's rows stand between the model's own markers, so two pictures back to back are two runs."""
+    IDS = {IMAGE_PAD: 7, "<|image_start|>": 8, "<|image_end|>": 9}
+
+    class Tok:
+        def encode(self, text, parse_special=False):
+            return [Pictures.IDS[text]] if parse_special else [100 + ord(c) for c in text]
+
+    def expand(self, ids, counts):
+        service = Service.__new__(Service)
+        service.tok, service.dialect = self.Tok(), MuseGlimmer()
+        return service._expand_images(ids, counts)
+
+    def test_a_picture_stands_between_its_markers(self):
+        self.assertEqual(self.expand([1, 7, 2], [3]), [1, 8, 7, 7, 7, 9, 2])
+
+    def test_two_pictures_back_to_back_stay_two_runs(self):
+        self.assertEqual(self.expand([1, 7, 7, 2], [2, 1]), [1, 8, 7, 7, 9, 8, 7, 9, 2])
+
+    def test_a_missing_picture_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.expand([1, 7, 7, 2], [2])
 
 
 class ForcedCall(unittest.TestCase):

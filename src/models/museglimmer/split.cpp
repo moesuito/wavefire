@@ -124,7 +124,6 @@ model::Result MuseGlimmerModel::split_fit(int64_t want, uint64_t vision_extra) {
     if (flags_.kv_floor != 0 && gran == 0)
         return {model::Status::Error, "museglimmer: --kv-pool " + core::kv_floor_text(flags_.kv_floor) + " needs the driver's virtual memory management"};
     kv_floor_ = flags_.kv_floor;
-    card_spare_ = reserve;
     pool_spares_.clear();
     floor_shapes_.clear();
     std::vector<model::KvFloorAt> at;
@@ -156,7 +155,7 @@ model::Result MuseGlimmerModel::split_fit(int64_t want, uint64_t vision_extra) {
                                           "), " + std::to_string(free_b >> 20) + " MiB available; lower --max-context or set gpu-share")};
         }
         at.push_back({shape, free_b - need, UINT64_MAX, 0, shape.plan.conv(want)});
-        pool_spares_.push_back(spare);
+        pool_spares_.push_back(c == 0 ? reserve : spare);   // the pictures' room is the prompt path's
         floor_shapes_.push_back(shape);
     }
     std::vector<model::KvFloorLaid> laid;
