@@ -44,6 +44,18 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Faster: Qwen4-35B-A3B
 
+- **What 64 GB of RAM give Qwen4 on a 16 GB card.** The test PC went from 2 x 16 GB of DDR4-3800 to 4 x 16 GB of DDR4-2933, whose copy speed is 35 GB/s instead of 46. Through the server, one run with 32 GB and two with 64, seconds:
+
+  | | 32 GB | 64 GB | 64 GB, `--ple-io ram` |
+  | --- | ---: | ---: | ---: |
+  | First token after 16K | 4.9 | 4.8, 5.9 | 4.1, 4.1 |
+  | First token after 31K | 8.6 | 9.0, 9.1 | 6.9, 6.9 |
+  | 500 tokens after 16K | 10.3 | 9.2, 10.4 | 8.5, 8.3 |
+  | 500 tokens after 31K | 15.0 | 13.5, 13.5 | 11.4, 11.2 |
+  | The turn right after 21K, one run | 2.0 | 1.1 | 0.8 |
+
+  - Every expert a prompt displaces has a copy in RAM now, 4,809 of 4,809 where it was 943. They are back in 0.2 s instead of 2 to 5.
+  - Writing is 1 to 4% slower with either setting, from the slower RAM: structured text 307 to 300 tokens/s. Muse Glimmer stays the same.
 - **Structured text is written 6% faster:** 291 to 309 tokens/s, two runs each by turns. Conversation is within the noise, 121.0 to 122.2 tokens/s over five texts (harmonic means): the attention rounds differently, so the texts differ. A window takes 1 to 3% less.
   - The attention over an NVFP4 cache runs on the matrix units, and the four launches after its chunks are one: a call of 9 tokens over 2,051 cells takes 44 us instead of 154. Its error against double stays under 0.001% of the rms.
   - DFlash 2's attention is the kernel described under Muse Glimmer.
