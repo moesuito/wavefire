@@ -8,11 +8,17 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Added
 
+- Thinking that writes the same passage for the third time ends, and the model answers (`--thinking-loop-tokens`, on by default). Replayed over 1,425 saved thinking blocks (3.8 million tokens with copies), it ends 5 of Muse Glimmer and 7 of Qwen4. Eleven of the twelve wrote at most 25 new tokens after that point and the other 492 of 5,274. One loop of 10,751 tokens would have ended at 3,614. Two short Muse Glimmer loops, stopped by hand within 1,700 tokens, are too young for it.
+- The server log says so when an agent makes the same call with the same result three turns in a row.
 - A new web UI: Wavefire's look in dark and light, speed charts, draft acceptance, context, VRAM and RAM always in view, and a chat that opens beside the console with coloured code and each reply's figures.
 - [docs/kernel-audit.md](docs/kernel-audit.md): which kernels an RDNA 4 card really runs, what is wrong with them, and what to rewrite first.
 
 ### Fixed
 
+- Muse Glimmer can make several tool calls in one turn. The grammar ended the reply after the first one, so an agent paid one more round trip for each: asked for two at once, 0 of 16 replies made both calls before and 16 of 16 do now.
+- Muse Glimmer's tool calls: a reply can no longer get stuck inside a parameter whose closing tag lost its colon, a tag that breaks off no longer slips past the grammar, a call quoted in the thinking stays text, and with tools offered every message names its recipient. In Basalt's test the last one ended the loops that followed a message without a recipient, 13 in 256 requests. The grammar module is now Basalt's of December 2026 (e324fdc3f) with our limits against hostile schemas on top, which also brings its fixes to Qwen4's calls.
+- Muse Glimmer thinks before it answers in a JSON format, and `tool_choice: "required"` holds the call from its header on.
+- The thinking limit cuts at the same token whatever the draft window. Muse Glimmer's replies start with a header, so the limit was only checked at the end of a window and moved with it.
 - A lane shuffle could read zeros where its result was used under a condition, in any kernel of either model (one of them the draft tree's search). An empty `asm` in the shared helper keeps it in place. Qwen4's speed is unchanged.
 - Muse Glimmer read a whole conversation again when the date changed, about 5 minutes at 200K tokens, because its template writes the date near the start of the prompt. A conversation keeps the date it started with now, across restarts too, and `chat_template_kwargs.current_date`, which the server ignored, sets another. Tested with the mock engine: the prompt's start stays identical over midnight ([#37](https://github.com/moesuito/wavefire/issues/37), from Basalt).
 - DFlash 2 proposed wrong tokens when five or more conversations drafted at once: past 24 columns the short-list search read the output head in a layout it no longer has. Replies stayed right, only slower. `head_topk_parity` passes now, from 15,360 failures.
