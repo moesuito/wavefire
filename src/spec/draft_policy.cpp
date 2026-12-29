@@ -9,7 +9,7 @@ namespace {
 // The shape of a round's cost by window size, relative to one token, used only below the smallest measured size or
 // while a single size is measured (two measured sizes give the cost of a row; measured round times replace both).
 // `kShape` sits on the CPU-spilled MoE curve; `kResidentRow` is what a row adds where every weight
-// is on the card: a window reads each weight once whatever its rows (Muse Glimmer: 54 ms at 1 row, 57.5 at 16).
+// is on the card: a window reads each weight once whatever its rows (measured on a dense model: 54 ms at 1 row, 57.5 at 16).
 constexpr double kShape[DraftPolicy::kMaxT + 1] = {0.0, 1.0, 1.35, 1.7, 2.05, 2.45, 2.85, 3.25, 3.6,
                                                     3.95, 4.3, 4.65, 5.0, 5.35, 5.7, 6.05, 6.4,
                                                     6.75, 7.1, 7.45, 7.8, 8.15, 8.5, 8.85, 9.2,
