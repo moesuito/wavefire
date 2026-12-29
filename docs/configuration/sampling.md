@@ -135,6 +135,11 @@ generated token.
 
 - **Single-token loops:** when one token repeats 256 times inside the thinking, the server closes the thinking and the model answers
   (`thinking-loop-tokens`, `0` turns it off). Only the thinking is watched. `finish_reason` stays honest.
+- **Repeated passages:** the same switch ends thinking that writes a passage for the third time: at least 90% of the last 1,024 tokens
+  stand at the end of 64 tokens that were already written twice, word for word. A second draft of a file, a long table or a list of
+  similar records does not count. The server log says `thinking repeated a passage word for word, ending it`.
+- **Repeated tool calls** are the agent's to stop: each request on its own is valid, so the server answers it. From the third turn
+  in a row with the same calls and the same results, the server log says so.
 - **Repeated code-block drafts:** `thinking-max-codeblocks` (default `0`, off; e.g. `6` to `8`) closes the thinking once it completes
   that many fenced code blocks (` ``` `), stopping runaway draft-rewrite loops. The counter resets whenever the parser leaves
   the thinking state.

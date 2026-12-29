@@ -6,7 +6,7 @@
 // at load (Q8_0 to Q8 planes, and on to NVFP4 planes) at the Qwen4 DFlash 2 widths, against the BF16 product, and its
 // rounded feed-forward chain (SwiGLU bf16 rows into down) against the double chain.
 // --bench: us per call and GB/s of weights, the weights rotated through copies larger than L2 (--bench-dflash2: the
-// Qwen4 DFlash 2 drafter's products in each format).  Exit 77 without a GPU.
+// Qwen4 DFlash 2 drafter's products in each format, --bench-muse: Muse Glimmer's head and drafter).  Exit 77 without a GPU.
 #include "wavefire/core/loader.hpp"
 #include "wavefire/kernels/dense_ops.hpp"
 #include "wavefire/kernels/nvfp4_planes.hpp"
@@ -817,6 +817,15 @@ int main(int argc, char** argv) {
                 bench_call(nm, fm.f, m.rows, m.K, false);
             }
         bench_call("FP4 gate+up SwiGLU 6144", wg::Format::Nvfp4, 6144, 2048, true);
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--bench-muse") == 0) {   // Muse Glimmer's head and its DFlash 2 drafter
+        bench_call("head", wg::Format::Nvfp4, 201088, 6656, false);
+        bench_call("gate+up SwiGLU", wg::Format::Nvfp4, 19968, 6656, true);
+        bench_call("down", wg::Format::Nvfp4, 6656, 19968, false);
+        bench_call("q", wg::Format::Nvfp4, 4096, 6656, false);
+        bench_call("k", wg::Format::Nvfp4, 1024, 6656, false);
+        bench_call("o", wg::Format::Nvfp4, 6656, 4096, false);
         return 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {

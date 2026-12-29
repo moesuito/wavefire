@@ -1,7 +1,8 @@
-// tests/models/museglimmer/attn_parity.cpp - the prompt attention against a CPU reference in double over the same
-// fp16 queries and fp16 or int8 keys and values: 32 query heads over 2 key/value heads of 128, a sliding-window layer (window 2048, its ring
+// tests/models/museglimmer/attn_parity.cpp - the prompt attention against its method in double on the CPU, with the same
+// roundings to E4M3, over fp16 or int8 keys and values: 32 query heads over 2 key/value heads of 128, a sliding-window layer (window 2048, its ring
 // of 4128 cells) and a global one, rows that start past the window, the output times sigmoid of the gate. Exits 77
 // without a GPU. Cases follow PierpaoloPernici's community port.
+#include "attn_prompt_ref.hpp"
 #include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -31,8 +32,6 @@ void ck(cudaError_t e) {
         std::exit(1);
     }
 }
-
-double fp16(float x) { return (double) __half2float(__float2half_rn(x)); }
 
 // One layer: `rows` positions from pos0 over keys [max(0, p - window + 1), p] (window 0: [0, p]), a cache of `cap` cells.
 void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, double q_std,
@@ -93,29 +92,20 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
     ck(cudaMemcpy(out.data(), dout, out.size() * 4, cudaMemcpyDeviceToHost));
     mg::attn_prompt(a, rows, nullptr);
     ck(cudaMemcpy(again.data(), dout, again.size() * 4, cudaMemcpyDeviceToHost));
-    // the reference on every 7th row (and the last): fp16 q, k, v as the kernel reads them, everything else in double
+    // the reference on every 7th row (and the last): the kernel's method and roundings, in double
+    for (float& x : kf) x = (float) wavefire::tests::e4m3_up(__half2float(__float2half_rn(x)));
+    for (float& x : vf) x = (float) wavefire::tests::e4m3_up(__half2float(__float2half_rn(x)));
     double max_err = 0, sum_sq = 0, ref_sq = 0;
-    std::vector<double> s;
     for (int r = 0; r < rows; r = r + 7 < rows || r == rows - 1 ? r + 7 : rows - 1) {
         const int64_t p = pos0 + r, lo = window > 0 ? std::max<int64_t>(0, p - window + 1) : 0;
         for (int h = 0; h < H; ++h) {
             const int kh = h / G;
-            const float* qr = &q[((size_t) r * H + h) * HD];
-            s.assign((size_t) (p - lo + 1), 0.0);
-            double mx = -1e300;
-            for (int64_t j = lo; j <= p; ++j) {
-                double d = 0;
-                for (int i = 0; i < HD; ++i) d += fp16(qr[i]) * fp16(kf[(size_t) ((j * KV + kh) * HD + i)]);
-                s[(size_t) (j - lo)] = d;
-                mx = std::max(mx, d);
-            }
-            double l = 0;
-            for (double& x : s) l += (x = std::exp(x - mx));
+            const auto row = [&](const std::vector<float>& x, int64_t j) { return &x[(size_t) ((j * KV + kh) * HD)]; };
+            const std::vector<double> ref = wavefire::tests::attn_prompt_ref(
+                &q[((size_t) r * H + h) * HD], HD, lo, p, [&](int64_t j) { return row(kf, j); }, [&](int64_t j) { return row(vf, j); });
             for (int i = 0; i < HD; ++i) {
-                double o = 0;
-                for (int64_t j = lo; j <= p; ++j) o += s[(size_t) (j - lo)] * fp16(vf[(size_t) ((j * KV + kh) * HD + i)]);
                 const size_t at = ((size_t) r * H + h) * HD + i;
-                o = o / l / (1.0 + std::exp(-(double) gate[at]));
+                const double o = ref[(size_t) i] / (1.0 + std::exp(-(double) gate[at]));
                 const double e = std::fabs(o - out[at]);
                 max_err = std::max(max_err, e);
                 sum_sq += e * e, ref_sq += o * o;
@@ -125,7 +115,8 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
     }
     const double rel = std::sqrt(sum_sq / std::max(ref_sq, 1e-300));
     std::printf("%s: max abs error %.3g, relative rms %.3g\n", name, max_err, rel);
-    check(rel < 2e-3 && max_err < 2e-2, name);
+    // a probability at the edge of two E4M3 numbers may take the other one here: an eighth of it, times a value
+    check(rel < 2e-3 && max_err < 0.25, name);
     check(std::equal(out.begin(), out.end(), again.begin(), [](float x, float y) { return std::memcmp(&x, &y, 4) == 0; }),
           "the same bits on a second call");
     // Recompute the last position alone with the same prefix and ring contents.

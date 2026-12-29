@@ -5,7 +5,7 @@
 
 namespace wavefire::models::museglimmer {
 
-// A prompt read in pieces of the canonical grid (each ends at the next multiple of kChunk of the absolute position): a
+// A prompt read in pieces of the canonical grid (each ends at the next multiple of the chunk of the absolute position): a
 // piece that reaches past its chunk's first decode window of rows runs the prompt path, one within them decode windows,
 // so a prompt's rows take the same arithmetic in one call, one call a piece, or calls cut past a chunk's first window
 // (the server's turn checkpoint). A piece read beside batch windows (r.beside, on a worker thread)
@@ -27,8 +27,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
-        const int n = (int) std::min<int64_t>(r.n_tokens - t0, (at / kChunk + 1) * kChunk - at);
-        if ((at + n - 1) % kChunk >= kRows) {   // the prompt path
+        const int n = (int) std::min<int64_t>(r.n_tokens - t0, (at / g_.chunk + 1) * g_.chunk - at);
+        if ((at + n - 1) % g_.chunk >= kRows) {   // the prompt path
             try {
                 if (m_.cut().split()) split_prompt(r.tokens + t0, nullptr, n, at);
                 else sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ps, r.beside);
@@ -151,7 +151,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     const int E = g_.n_embd;
     for (int t0 = 0; t0 < n_rows;) {   // pieces of the canonical grid, as prefill_chunk reads a prompt
         const int64_t at = pos + t0;
-        const int n = (int) std::min<int64_t>(n_rows - t0, (at / kChunk + 1) * kChunk - at);
+        const int n = (int) std::min<int64_t>(n_rows - t0, (at / g_.chunk + 1) * g_.chunk - at);
         try {
             if (m_.cut().split()) split_prompt(nullptr, rows + (size_t) t0 * E, n, at);
             else sh_->prompt.picture(rows + (size_t) t0 * E, n, at, caches_, stream_);

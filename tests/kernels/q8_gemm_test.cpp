@@ -281,7 +281,7 @@ void test_invariance_and_segmented(std::mt19937& rng) {
 // The int8-row products (the shared expert's gate/up and down at the Qwen4 shapes) at wide windows: every column's rows are
 // bitwise the one-column launch's (native_i8row_mmvq's one-column path is the gemv kernel), for windows up to the
 // column cap.
-void test_i8row_window_invariance(std::mt19937& rng) {
+bool test_i8row_window_invariance(std::mt19937& rng) {
     namespace bk = wavefire::kernels;
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "stream");
@@ -290,6 +290,7 @@ void test_i8row_window_invariance(std::mt19937& rng) {
     struct Sh { const char* name; int M, K; };
     const Sh shs[] = {{"shared gate [512x2048]", 512, 2048}, {"shared down [2048x512]", 2048, 512}};
     constexpr int TMAX = 320;
+    bool ok = true;
     for (const auto& s : shs) {
         std::vector<uint8_t> w((size_t) s.M * s.K + (size_t) s.M * 4);
         for (size_t i = 0; i < (size_t) s.M * s.K; ++i) w[i] = (uint8_t) (int8_t) code(rng);
@@ -319,14 +320,17 @@ void test_i8row_window_invariance(std::mt19937& rng) {
             ck(cudaMemcpyAsync(got.data(), y1, (size_t) T * s.M * 4, cudaMemcpyDeviceToHost, st), "i8 got");
             ck(cudaStreamSynchronize(st), "i8 sync");
             if (std::memcmp(ref.data(), got.data(), (size_t) T * s.M * 4) != 0) {
-                std::printf("FAIL native_i8row_mmvq %s T=%d: not bitwise the one-column launches\n", s.name, T);
-                std::exit(1);
+                double off = 0;
+                for (size_t i = 0; i < (size_t) T * s.M; ++i) off = std::max(off, (double) std::fabs(got[i] - ref[i]));
+                std::printf("FAIL native_i8row_mmvq %s T=%d: not bitwise the one-column launches (off by %.3g at most)\n", s.name, T, off);
+                ok = false;
             }
         }
-        std::printf("PASS native_i8row_mmvq %s T up to %d: bitwise one column each\n", s.name, TMAX);
+        if (ok) std::printf("PASS native_i8row_mmvq %s T up to %d: bitwise one column each\n", s.name, TMAX);
         cudaFree(dw); cudaFree(dxq); cudaFree(dx); cudaFree(y1);
     }
     cudaStreamDestroy(st);
+    return ok;
 }
 
 void test_q8_planes_mmvq_parity(std::mt19937& rng) {
@@ -782,13 +786,13 @@ int main(int argc, char** argv) {
     test_case(rng, 257, 6552, 2304, false);
     test_invariance_and_segmented(rng);
     test_q8_planes_mmvq_parity(rng);
-    test_i8row_window_invariance(rng);
+    const bool i8row = test_i8row_window_invariance(rng);   // reported at the end: what follows runs either way
     test_native_entry(rng);
     test_store_bf16(rng);
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) run_bench(rng);
         if (std::strcmp(argv[i], "--bench-planes") == 0) run_bench_planes(rng);
     }
-    std::printf("ALL Q8 GEMM TESTS PASSED\n");
-    return 0;
+    std::printf(i8row ? "ALL Q8 GEMM TESTS PASSED\n" : "FAILED\n");
+    return i8row ? 0 : 1;
 }

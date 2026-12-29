@@ -5,6 +5,7 @@
 // still decode. Needs a Muse Glimmer pack (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either; the
 // drafter's checks need a pack that carries it. The cases follow PierpaoloPernici's community port (its kv_state_test).
 #include "models/museglimmer/adapter.hpp"
+#include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/model.hpp"
 
 #include "wavefire/core/checkpoint_transfer.hpp"
@@ -79,6 +80,7 @@ void run(const std::string& pack, const char* kv, bool drafter) {
     constexpr int kContext = 8192, kPrompt = 6600;   // past a window layer's ring of 4128 cells: the prompt wraps it
     model::LoadRequest req;
     req.paths = {pack};
+    req.vram_reserve_mib = 2500, req.vram_reserve_given = true;   // a full card freezes the desktop
     req.max_context = kContext;
     req.sessions = 1;
     req.kv = kv;
@@ -179,6 +181,7 @@ void run(const std::string& pack, const char* kv, bool drafter) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    models::museglimmer::draft_trees() = true;   // a solo block offers its tree
     const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;

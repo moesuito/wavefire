@@ -668,8 +668,13 @@ add_library(trace_recorder STATIC src/core/trace_recorder.cpp)
 target_include_directories(trace_recorder PUBLIC include)
 target_link_libraries(trace_recorder PRIVATE warnings platform Threads::Threads)
 # the GBNF grammar engine and the JSON-schema and tool-call grammar builders (CPU only, no engine dependency)
-add_library(grammar STATIC src/program/grammar/grammar.cpp src/program/grammar/schema.cpp src/program/grammar/json_schema.cpp
-            src/program/grammar/schema_convert.cpp src/program/grammar/guard.cpp src/program/script_guard.cpp)
+add_library(grammar STATIC src/program/grammar/grammar.cpp src/program/grammar/grammar_mask.cpp src/program/grammar/grammar_parse.cpp
+            src/program/grammar/schema.cpp src/program/grammar/schema_tools.cpp src/program/grammar/schema_tool_params.cpp
+            src/program/grammar/schema_free_text.cpp src/program/grammar/json_schema.cpp
+            src/program/grammar/schema_convert.cpp src/program/grammar/schema_convert_rules.cpp
+            src/program/grammar/schema_convert_pattern.cpp src/program/grammar/schema_convert_charset.cpp
+            src/program/grammar/schema_convert_visit.cpp
+            src/program/grammar/guard.cpp src/program/script_guard.cpp)
 target_include_directories(grammar PUBLIC include)
 target_link_libraries(grammar PRIVATE warnings)
 
@@ -1190,17 +1195,32 @@ set_tests_properties(auto_plan_test PROPERTIES TIMEOUT 60)
 add_executable(grammar_tests
   tests/program/grammar_suite_main.cpp
   tests/program/grammar_test.cpp
+  tests/program/grammar_lazy_test.cpp
   tests/program/grammar_guard_test.cpp
+  tests/program/grammar_guard_forms_test.cpp
+  tests/program/grammar_guard_drafts_test.cpp
+  tests/program/grammar_guard_calls_test.cpp
+  tests/program/grammar_guard_replies_test.cpp
   tests/program/grammar_schema_test.cpp
+  tests/program/grammar_schema_forms_test.cpp
+  tests/program/grammar_schema_pattern_test.cpp
   tests/program/grammar_llama_parser_test.cpp
   tests/program/grammar_llama_state_test.cpp
   tests/program/grammar_llama_accept_test.cpp
-  tests/program/grammar_llama_schema_test.cpp)
+  tests/program/grammar_llama_accept_schema_test.cpp
+  tests/program/grammar_llama_schema_test.cpp
+  tests/program/grammar_llama_schema_cases_a.cpp
+  tests/program/grammar_llama_schema_cases_b.cpp
+  tests/program/grammar_llama_schema_cases_c.cpp)
 target_include_directories(grammar_tests PRIVATE src/program/grammar)
+target_compile_definitions(grammar_tests PRIVATE WAVEFIRE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 target_link_libraries(grammar_tests PRIVATE grammar warnings)
 wavefire_embed_manifest(grammar_tests)
 wavefire_cpu_test(NAME grammar_tests COMMAND grammar_tests)
 set_tests_properties(grammar_tests PROPERTIES TIMEOUT 300)
+# The llama_schema cases check that unsupported patterns fall back to a string. Also check the diagnostic.
+wavefire_cpu_test(NAME grammar_pattern_warning COMMAND grammar_tests --filter llama_schema)
+set_tests_properties(grammar_pattern_warning PROPERTIES PASS_REGULAR_EXPRESSION "wavefire grammar: warning: unsupported JSON Schema pattern")
 
 add_executable(script_guard_test tests/program/script_guard_test.cpp)
 target_link_libraries(script_guard_test PRIVATE grammar warnings)
@@ -1696,10 +1716,6 @@ if(BUILD_TESTING)
     wavefire_gpu_test(NAME dec_moe_parity_nvfp4 COMMAND dec_moe_parity --nvfp4)
     wavefire_gpu_test(NAME dec_moe_parity_a3b COMMAND dec_moe_parity --a3b)
 
-    add_executable(moe_ffn_parity tests/kernels/moe_ffn_parity.cpp)
-    target_include_directories(moe_ffn_parity PRIVATE ${_gpu_include_directories})
-    target_link_libraries(moe_ffn_parity PRIVATE kernels ${_gpu_runtime_target})
-    wavefire_gpu_test(NAME moe_ffn_parity COMMAND moe_ffn_parity)
 
     add_executable(window_gemm_parity tests/kernels/window_gemm_parity.cpp)
     target_include_directories(window_gemm_parity PRIVATE ${_gpu_include_directories})
@@ -1721,10 +1737,6 @@ if(BUILD_TESTING)
     target_link_libraries(route_window_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
     wavefire_gpu_test(NAME route_window_parity COMMAND route_window_parity)
 
-    add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)
-    target_include_directories(hc8_parity PRIVATE ${_gpu_include_directories})
-    target_link_libraries(hc8_parity PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
-    wavefire_gpu_test(NAME hc8_parity COMMAND hc8_parity)
 
     add_executable(gr_parity tests/models/qwen4exp/kernels/gr_parity.cpp)
     target_include_directories(gr_parity PRIVATE ${_gpu_include_directories})
@@ -1760,6 +1772,23 @@ if(BUILD_TESTING)
     target_include_directories(qsa_verify_attn_parity PRIVATE ${_gpu_include_directories})
     target_link_libraries(qsa_verify_attn_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
     wavefire_gpu_test(NAME qsa_verify_attn_parity COMMAND qsa_verify_attn_parity 0)
+    add_executable(moe_ffn_parity tests/kernels/moe_ffn_parity.cpp)
+    target_include_directories(moe_ffn_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(moe_ffn_parity PRIVATE kernels ${_gpu_runtime_target})
+    wavefire_gpu_test(NAME moe_ffn_parity COMMAND moe_ffn_parity)
+    add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)
+    target_include_directories(hc8_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(hc8_parity PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
+    wavefire_gpu_test(NAME hc8_parity COMMAND hc8_parity)
+    add_executable(hc_fused_parity tests/models/qwen4exp/kernels/hc_fused_parity.cpp)
+    target_include_directories(hc_fused_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(hc_fused_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+    wavefire_gpu_test(NAME hc_fused_parity COMMAND hc_fused_parity 20 1 8 --check-only --stress 200)
+    add_executable(qsa_window_attn_parity tests/models/qwen4exp/kernels/qsa_window_attn_parity.cpp)
+    target_include_directories(qsa_window_attn_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(qsa_window_attn_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+    wavefire_gpu_test(NAME qsa_window_attn_parity COMMAND qsa_window_attn_parity)
+    set_tests_properties(qsa_window_attn_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
     add_executable(ple_win_parity tests/models/qwen4exp/kernels/ple_win_parity.cpp)
     target_include_directories(ple_win_parity PRIVATE ${_gpu_include_directories})
@@ -1854,10 +1883,6 @@ if(BUILD_TESTING)
     wavefire_gpu_test(NAME qsa_mid_parity COMMAND qsa_mid_parity)
     set_tests_properties(qsa_mid_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
-    add_executable(hc_fused_parity tests/models/qwen4exp/kernels/hc_fused_parity.cpp)
-    target_include_directories(hc_fused_parity PRIVATE ${_gpu_include_directories})
-    target_link_libraries(hc_fused_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
-    wavefire_gpu_test(NAME hc_fused_parity COMMAND hc_fused_parity 20 1 8 --check-only --stress 200)
 
     add_executable(router_top10_parity tests/models/qwen4exp/kernels/router_top10_parity.cpp)
     target_include_directories(router_top10_parity PRIVATE ${_gpu_include_directories})
@@ -1867,7 +1892,8 @@ if(BUILD_TESTING)
     add_executable(ple_parity tests/models/qwen4exp/kernels/ple_parity.cpp)
     target_include_directories(ple_parity PRIVATE ${_gpu_include_directories})
     target_link_libraries(ple_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
-    wavefire_gpu_test(NAME ple_parity COMMAND ple_parity --selftest)
+    # the hash and the history; the table and the block need Flash-Next's files (--selftest, by hand)
+    wavefire_gpu_test(NAME ple_parity COMMAND ple_parity)
 
   endif()
 endif()

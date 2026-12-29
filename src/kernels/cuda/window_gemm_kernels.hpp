@@ -11,8 +11,9 @@ namespace wavefire::kernels::wgemm::detail {
 const Kernel& f8(int kw, int nt);
 const Kernel& bf16(int nt);
 const Kernel& q8(int nt);
-const Kernel& nvfp4(int nt);
-const Kernel& nvfp4_swiglu(int nt);
+/// The whole call against NVFP4 matrices, SwiGLU pairs too: its own kernel, no workspace (window_gemm_nvfp4.cu).
+void nvfp4_gemm(const Call& c, const void* act, int T, void* stream);
+constexpr int kNvfp4Chunk = 256;   // K is a multiple: a row's 128-byte line of codes
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW, int CS = 1> Kernel make_kernel() {
     using C = Cfg<F, RS, NM, CH, ST>;

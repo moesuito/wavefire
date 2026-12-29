@@ -46,7 +46,7 @@ These come from Basalt and Caldera, and we keep them because they catch real mis
 | A new default or limit | A measurement on an RDNA 4 card that justifies it |
 | Documentation | That the commands you wrote work |
 
-**Parity.** A kernel of the decode window or the prompt path is compared with a double-precision reference on the CPU, on random data and at the model's real sizes. The kernel it replaces can be a second reference, never the only one: both may be wrong. The test Which test covers which kernel is in [docs/kernel-tests.md](docs/kernel-tests.md): update it with the kernel.
+**Parity.** A kernel of the decode window or the prompt path is compared with a double-precision reference on the CPU, on random data and at the model's real sizes. The kernel it replaces can be a second reference, never the only one: both may be wrong. The test Which test covers which kernel is in [docs/kernel-tests.md](tests/kernels.md): update it with the kernel.
 
 - calls the function the engine calls, with the arguments that lead to the same kernel on RDNA 4. Trace the dispatch: two tests carried a kernel's name while running another one;
 - covers every width the engine can send it, and one past each limit where the kernel changes;
@@ -103,7 +103,7 @@ A pull request that only adds a well-measured failed experiment is a good pull r
 
 - **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
 - **Native kernels.** A new or rewritten kernel meets [the definition above](#what-a-native-kernel-is).
-- **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
+- **Guard matrix products and lane shuffles.** They read other lanes. When a result is used only under a condition that differs between lanes, the compiler may move the instruction into that branch: a matrix product then reads garbage from the lanes outside it, and a shuffle reads 0. An empty `asm` on the result keeps it where it is. It happened to int8 products and to the draft tree's search.
 - **Decode comes first.** A faster prompt must not slow down generation.
 - **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.
 - **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).

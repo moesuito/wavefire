@@ -3187,6 +3187,7 @@ class ThinkingBudget(unittest.TestCase):
         self.tok = ByteTokenizer()
         self.engine = ThinkingEngine(self.tok)
         self.svc = Service(self.engine, self.tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.svc.thinking_loop_tokens = 0       # the mock thinks one sentence over and over
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 
@@ -3282,6 +3283,7 @@ class ThinkingBudget(unittest.TestCase):
 
     def test_a_token_repeated_in_the_thinking_ends_it(self):
         """256 of one token in a row inside the thinking: the thinking is ended and the model answers."""
+        self.svc.thinking_loop_tokens = 256
         from serve.service import REASONING_CLOSE
         self.engine.THOUGHT = "Let me see. " + "0" * 400
         code, b = self.openai(max_tokens=2000)

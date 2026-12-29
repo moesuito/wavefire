@@ -23,6 +23,7 @@ from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBu
 from serve.live import LiveRequests
 from serve.parking import ModelCache
 from serve.service import Outcome, available_ram_mib
+from serve.session_dates import SessionDates
 from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING
 
 WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
@@ -74,10 +75,12 @@ def load_failure(name: str, e: Exception) -> Exception:
 
 
 class Router:
-    def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None):
+    def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None,
+                 session_dates_path=None, opening_dates_path=None):
         """`cache_mib` is the model cache's budget (0: off); `ram_floor_mib` the available RAM under which the least
         recently used parked model is ended. With a `registry` the services come later, one `add_service` each, while
-        `shared` (the settings every model shares) is all the router has; without one the first service holds them."""
+        `shared` (the settings every model shares) is all the router has; without one the first service holds them.
+        The two paths keep the pinned dates across a restart (serve.session_dates); without them, in memory only."""
         self.services = list(services)
         self.pools = pools or {}
         self.engines = [r for s in self.services for r in self.replicas_for(s)]
@@ -105,6 +108,9 @@ class Router:
         self.stopping = False
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
+        # the date each conversation started with: by its session, and by its opening when the client names none
+        self.session_dates = SessionDates(POOL_SESSION_LIMIT, session_dates_path)
+        self.opening_dates = SessionDates(POOL_SESSION_LIMIT, opening_dates_path)
 
     def replicas_for(self, svc):
         return self.pools.get(svc, (svc,))

@@ -1,4 +1,4 @@
-// src/models/museglimmer/kernels/attn_split.cuh - how the decode attention splits a row's keys (attn.cu, attn_mma.cu): in
+// src/models/museglimmer/kernels/attn_split.cuh - how the decode attention splits a row's keys (attn.cu, attn_rows.cu): in
 // chunks by the row's own key count, so a row's bits do not depend on the other rows of its call; each chunk's
 // unnormalized output per query head goes to the scratch [row][head][chunk][hd], its (max, sum) after those of every row of
 // the call ([row][head][chunk][2] at part_ml), merged by attn.cu. A warp's stores fill whole 32-byte sectors.
@@ -42,7 +42,8 @@ __device__ __forceinline__ Split split_of(int pos, int window) {
     return s;
 }
 
-// The chunks of every row (`a.max_keys` bounds the grid) into a.scratch, on the tensor cores (attn_mma.cu).
+// The chunks of every row (`a.max_keys` bounds the grid) into a.scratch, on RDNA 4's matrix units: one read of the keys and values for
+// up to 8 rows, a tree's too (attn_rows.cu).
 void attn_chunks(const Attn& a, int rows, cudaStream_t st);
 
 }  // namespace wavefire::models::museglimmer

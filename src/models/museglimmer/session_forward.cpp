@@ -136,14 +136,40 @@ void Session::body(int rows, int head, int64_t full_keys, float* logits, bool tr
 // layer's
 constexpr int64_t kWarmKeys = 8192;
 
+// The MLP's output into the residual, and the next layer's attention input or the final norm.
+void Session::end_layer(Shared& x, int l, int rows, cudaStream_t st) {
+    const int E = g_.n_embd;
+    const LayerWeights& w = m_.layer(l);
+    FfnEnd fe;
+    fe.x = x.x, fe.mlp = x.mlp, fe.n_post = w.post_ffw, fe.eps_post = g_.post_eps, fe.eps = g_.rms_eps;
+    if (l + 1 < g_.n_layers) {   // the next layer's attention input, or the final norm
+        fe.next_w = m_.layer(l + 1).attn_norm, fe.act = x.act;
+    } else {
+        fe.next_w = m_.output_norm(), fe.xn = x.xn;
+    }
+    ffn_end(fe, rows, E, st);
+}
+
+// The drafter's view of layer l's residual, where it takes one.
+void Session::tap_layer(Shared& x, int l, int rows, cudaStream_t st) {
+    const int E = g_.n_embd;
+    for (int j = 0; j < kTaps; ++j) {
+        if (kTapLayers[j] != l) continue;
+        if (m_.card_of(l) == 0) drafter_tap(j, x.x, rows);
+        else if (sh_->split->tap[(size_t) j]) bk::copy_from_mapped(sh_->split->tap[(size_t) j], x.x, (int64_t) rows * E, st);   // [split]
+    }
+}
+
 void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cudaStream_t st, bool tree) {
     const int E = g_.n_embd;
     const int64_t qd = (int64_t) g_.n_head * g_.hd, kd = (int64_t) g_.n_kv * g_.hd, QG = 2 * qd + 2 * kd;
     const int32_t* pos = x.io + x.R;
+    bool carried = false;   // an STQ layer's input is in the products' scratch already, past its Hadamard
     for (int l = l0; l < l1; ++l) {   // a layer starts with its attention's input in x.act
         const LayerWeights& w = m_.layer(l);
         const LayerShape& s = w.sh;
-        if (w.stq_qgkv.blob) stq_dense_gemm(dense_of(w.stq_qgkv), x.act, true, x.qg, QG, rows, x.stq, st);
+        if (carried) stq_dense_gemm_prepped(dense_of(w.stq_qgkv), x.qg, QG, rows, x.stq, st);
+        else if (w.stq_qgkv.blob) stq_dense_gemm(dense_of(w.stq_qgkv), x.act, true, x.qg, QG, rows, x.stq, st);
         else product(x, w.qgkv, x.qg, QG, rows, x.act, st);
         Prep p;
         p.q = x.qg, p.k = x.qg + 2 * qd, p.v = x.qg + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG;
@@ -171,6 +197,25 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
             a.stq_T = rows;
         }
         attn_rows(a, qd, rows, st);
+        carried = false;
+        if (w.stq_o.blob && w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {   // the products hand their rows on
+            const StqDenseMat up = dense_of(w.stq_up);
+            stq_dense_rows(dense_of(w.stq_o), rows, x.stq, st);
+            stq_dense_carry(dense_of(w.stq_o), x.x, w.post_attn, g_.post_eps, w.ffn_norm, g_.rms_eps, dense_of(w.stq_gate), &up, rows,
+                            x.stq, st);
+            stq_dense_mlp_rows(dense_of(w.stq_gate), up, dense_of(w.stq_down), rows, x.stq, st);
+            if (l + 1 < l1 && m_.layer(l + 1).stq_qgkv.blob) {
+                const LayerWeights& next = m_.layer(l + 1);
+                stq_dense_carry(dense_of(w.stq_down), x.x, w.post_ffw, g_.post_eps, next.attn_norm, g_.rms_eps, dense_of(next.stq_qgkv),
+                                nullptr, rows, x.stq, st);
+                carried = true;
+            } else {
+                stq_dense_out(dense_of(w.stq_down), x.mlp, E, rows, x.stq, st);
+                end_layer(x, l, rows, st);
+            }
+            tap_layer(x, l, rows, st);
+            continue;
+        }
         if (w.stq_o.blob) stq_dense_gemm_prepped(dense_of(w.stq_o), x.tmp, E, rows, x.stq, st);
         else product(x, w.o, x.tmp, E, rows, x.act, st);
         // the post-attention norm and residual, then the MLP's input
@@ -196,19 +241,8 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
             if (w.stq_down.blob) stq_dense_gemm(dense_of(w.stq_down), x.act_h, true, x.mlp, E, rows, x.stq, st);
             else product(x, w.down, x.mlp, E, rows, x.act_h, st);
         }
-        FfnEnd fe;
-        fe.x = x.x, fe.mlp = x.mlp, fe.n_post = w.post_ffw, fe.eps_post = g_.post_eps, fe.eps = g_.rms_eps;
-        if (l + 1 < g_.n_layers) {   // the next layer's attention input, or the final norm
-            fe.next_w = m_.layer(l + 1).attn_norm, fe.act = x.act;
-        } else {
-            fe.next_w = m_.output_norm(), fe.xn = x.xn;
-        }
-        ffn_end(fe, rows, E, st);
-        for (int j = 0; j < kTaps; ++j) {
-            if (kTapLayers[j] != l) continue;
-            if (m_.card_of(l) == 0) drafter_tap(j, x.x, rows);
-            else if (sh_->split->tap[(size_t) j]) bk::copy_from_mapped(sh_->split->tap[(size_t) j], x.x, (int64_t) rows * E, st);   // [split]
-        }
+        end_layer(x, l, rows, st);
+        tap_layer(x, l, rows, st);
     }
 }
 

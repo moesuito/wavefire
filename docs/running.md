@@ -59,6 +59,15 @@ session and its parallel subagents (Claude Code's `x-claude-code-session-id`, Op
 name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots
 takes an unowned one first; with every slot owned, the session's own least recently used one comes before another session's.
 
+### The date in Muse Glimmer's prompt
+
+Muse Glimmer's template writes the current date near the start of the prompt. A conversation keeps the date of its first answered
+request, so its cache survives midnight; a new conversation gets the new date. `"chat_template_kwargs": {"current_date": "2026-01-02"}` in a
+request sets another date, and later requests of the conversation keep it. A conversation is known by its session (above) or, when
+the client names none, by a hash of the messages before the first reply: two such conversations that open with the same words share
+the later one's date. The last 1,024 of each kind are kept in `session-dates.json` and `opening-dates.json` in the model cache folder (`~/.cache/wavefire`),
+hashes and dates only, so a restart keeps them; two servers on one PC overwrite each other's files.
+
 ### Prompts beside decoding slots
 
 A prompt of up to 16,384 tokens is read at once, and the slots wait a few seconds. A longer one is read beside them, on its own thread,

@@ -44,6 +44,7 @@ from serve.security import host_allowed, host_names_for, key_matches, origin_all
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.router import POOL_PREFIX_CHARS, Router
+from serve.session_dates import session_date_kw
 from serve.startup import RETRY_AFTER_S
 from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
 from serve.api.structured import anthropic_format, check_format
@@ -363,6 +364,11 @@ def make_handler(target: Service | Router):
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
             return (self.headers.get("x-session-conversations") or "").strip() == "1"
+
+        def _session_date_kw(self, kw, req, messages, *, pin: bool = True):
+            """Template kwargs with the conversation's date, and the call that pins it (see serve.session_dates)."""
+            return session_date_kw(router.session_dates, self.svc.dialect, kw, req, self._session_id(req),
+                                   openings=router.opening_dates, messages=messages, pin=pin)
 
         def log_message(self, fmt, *args):
             pass
@@ -1405,6 +1411,7 @@ def make_handler(target: Service | Router):
             self._take_turn(bool(req.get("stream")), messages=messages)
             self.svc.load()
             req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
+            kw, commit_date = self._session_date_kw(kw, req, messages)
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                  image_access=self._image_access())
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
@@ -1412,7 +1419,7 @@ def make_handler(target: Service | Router):
             chunks = primed(self.svc.monitor.capture(
                 openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
                               session=self._session_id(req), live=self.live, include_usage=include_usage,
-                              pin_session=self._pin_session()), "openai"), ids)
+                              pin_session=self._pin_session(), on_taken=commit_date), "openai"), ids)
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()
@@ -1437,7 +1444,7 @@ def make_handler(target: Service | Router):
         def _responses(self, req):
             """POST /v1/responses (serve/api/responses.py); after the stream starts, errors are response.failed."""
             try:
-                ids, thinking, tools, max_new, asm, req, force = self._responses_prepare(req)
+                ids, thinking, tools, max_new, asm, req, force, commit_date = self._responses_prepare(req)
             except ResponsesError as e:
                 return self._json(e.status, e.body())
             except ModelBusy as e:
@@ -1451,7 +1458,7 @@ def make_handler(target: Service | Router):
                 done = None
                 with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
                                           session=self._session_id(req), live=self.live,
-                                          pin_session=self._pin_session())) as inference:
+                                          pin_session=self._pin_session(), on_taken=commit_date)) as inference:
                     for kind, x in inference:
                         if kind == "ping":
                             yield None
@@ -1595,6 +1602,10 @@ def make_handler(target: Service | Router):
             self._take_turn(bool(req.get("stream")), messages=messages)
             self.svc.load()
             try:
+                kw, commit_date = self._session_date_kw(kw, req, messages)
+            except ValueError as e:
+                raise ResponsesError(str(e), "chat_template_kwargs") from None
+            try:
                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
                                                      image_access=self._image_access())
             except ResponsesError:
@@ -1606,7 +1617,7 @@ def make_handler(target: Service | Router):
             include = req.get("include") if isinstance(req.get("include"), list) else []
             asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
                                           "reasoning.encrypted_content" in include, rid=self.live.id)
-            return ids, thinking, tools, max_new, asm, req, force
+            return ids, thinking, tools, max_new, asm, req, force, commit_date
 
         def _request_grammar(self, req) -> dict | None:
             """The request's own `grammar` (GBNF text) or `grammar_schema` (a JSON schema) as the engine's grammar
@@ -1883,6 +1894,7 @@ def make_handler(target: Service | Router):
             `reasoning_effort`, `chat_template_kwargs`, etc.) without generating or taking a slot."""
             messages, tools, kw = openai_to_messages(req)
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)
+            kw, _ = self._session_date_kw(kw, req, messages, pin=False)
             prompt = self.svc.render_text(messages, tools, self.svc.thinking_kwargs(kw))[0]
             self._json(200, {"prompt": prompt})
 
@@ -1891,6 +1903,7 @@ def make_handler(target: Service | Router):
             messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # same 400 as the request itself ("none": no tools)
             stop_strings(req)                                 # same 400 as the request itself
+            kw, _ = self._session_date_kw(kw, req, messages, pin=False)
             self._json(200, {"input_tokens": len(self.svc.encode_prompt(messages, tools, kw))})
 
         def _anthropic(self, req):
@@ -1912,6 +1925,7 @@ def make_handler(target: Service | Router):
             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
             self._take_turn(bool(req.get("stream")), messages=messages)
             self.svc.load()
+            kw, commit_date = self._session_date_kw(kw, req, messages)
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                  image_access=self._image_access())
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
@@ -1919,7 +1933,7 @@ def make_handler(target: Service | Router):
             events = primed(self.svc.monitor.capture(
                 anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
                                   session=self._session_id(req), live=self.live,
-                                  pin_session=self._pin_session()), "anthropic"), ids)
+                                  pin_session=self._pin_session(), on_taken=commit_date), "anthropic"), ids)
             if not req.get("stream"):
                 return self._json(200, anthropic_collect(events))
             self._sse()

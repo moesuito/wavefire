@@ -21,12 +21,17 @@ struct DraftGeometry {
     std::vector<int> targets;   ///< the target layers whose outputs it reads, in its fc's order
 };
 
+/// Rows of a prompt chunk (prompt.hpp): a window layer's ring holds its window and a chunk.  A wide chunk reads a prompt about 3%
+/// faster for some 250 MiB more on the card.
+constexpr int kChunk = 1024, kWideChunk = 2048;
+
 struct Geometry {
     int n_layers = 0, n_embd = 0, n_vocab = 0, n_ff = 0;
     int n_head = 0, n_kv = 0, hd = 0, window = 0;
     float rms_eps = 1e-5f, post_eps = 1e-8f, q_scale = 1.f, rope_base = 5e5f, out_mult = 1.f, softcap = 0.f;
     int image_token = -1;
     int64_t context_length = 0;
+    int chunk = kChunk;                           ///< rows of a prompt chunk: kChunk, or kWideChunk where the start finds the room
     std::vector<bool> swa;                        ///< per layer: a sliding-window layer (else global, no rotary positions)
     DraftGeometry draft;                          ///< the pack's drafter (draft.layers 0: none)
 
