@@ -10,6 +10,7 @@
 #include "wavefire/models/museglimmer/kernels.hpp"
 #include "wavefire/program/options.hpp"
 #include "models/museglimmer/adapter.hpp"
+#include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/meta.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/split.hpp"

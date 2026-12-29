@@ -6,6 +6,7 @@
 // alone (draft_begin) offers the solo window's tree: its nodes marked by the chance 2, the first the path's first draft.
 // Needs a Muse Glimmer pack with its drafter (argument or WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either.
 #include "models/museglimmer/adapter.hpp"
+#include "models/museglimmer/drafter.hpp"
 
 #include "wavefire/core/start_refusal.hpp"
 #include "wavefire/program/options.hpp"
@@ -41,6 +42,7 @@ constexpr int kSlots = 4, kDrafts = 15, kWindow = 3;
 }  // namespace
 
 int main(int argc, char** argv) {
+    models::museglimmer::draft_trees() = true;   // a solo block offers its tree
     const char* env = std::getenv("WAVEFIRE_MUSEGLIMMER_PACK");
     const std::string pack = argc > 1 ? argv[1] : env ? env : "";
     int devices = 0;

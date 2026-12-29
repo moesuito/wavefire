@@ -163,7 +163,7 @@ public:
 
     // ---- conversations: the global layers' cells by position (save_cells / restore_cells), the window rings by checkpoint
     // (running_state). A checkpoint at `pos` holds a ring's cells of the window's positions before `pos`, the only ones a
-    // row at `pos` or later reads; the ring holds them while the session has not run more than kChunk rows past `pos`.
+    // row at `pos` or later reads; the ring holds them while the session has not run more than a chunk's rows past `pos`.
     // session_state.cpp
     size_t running_bytes() const override;
     model::Result running_state(int64_t pos, bool save, core::RunningState& st) override;
@@ -182,7 +182,7 @@ public:
     void kv_trim(int64_t positions) override;
     std::string kv_pool_line() const override;
     // a split reads its prompts between the windows (its prompt chunks cross the cards on their streams)
-    int prefill_window_rows() const override { return m_.cut().split() ? 0 : kChunk; }
+    int prefill_window_rows() const override { return m_.cut().split() ? 0 : g_.chunk; }
     int prefill_beside_rows() const override { return 1; }
 
 private:
@@ -205,6 +205,8 @@ private:
     // layers l0 .. l1 - 1 on the rows in x (x.act holds layer l0's attention input; after the last layer x.xn holds the
     // final norm's output, else x.act the next layer's attention input), on stream st
     void layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cudaStream_t st, bool tree = false);
+    void end_layer(Shared& x, int l, int rows, cudaStream_t st);
+    void tap_layer(Shared& x, int l, int rows, cudaStream_t st);
     // session_decode.cpp: a solo window over the drafter's tree (the request's leading tree nodes); false when the window
     // is not one (the caller runs it as a path)
     bool tree_window(const model::DecodeRequest& r, model::Result& res);

@@ -351,6 +351,9 @@ class MuseGlimmer(Dialect):
         out.pop("preserve_reasoning", None)    # the template keeps every message's reasoning_content
         return out
 
+    def session_date(self):
+        return ("current_date", datetime.now().strftime("%Y-%m-%d"))
+
     def format_kwargs(self, response_format):
         """A json_schema format goes to the template, which states its schema in the system message."""
         kind = response_format.get("type") if isinstance(response_format, dict) else None

@@ -2,11 +2,12 @@
 // weights, after "The capital of France is" and its pick (Paris). A block drafted in a shared pass (draft_batch, two
 // sessions on the same prompt) offers the path through its candidates: the reference's 15 draft ids exactly, their
 // confidences within 0.018, and the same block for both sessions bit for bit. A block drafted alone (draft_begin) offers
-// the candidates' best-first tree for a solo window instead: 15 nodes marked by the chance 2, the first the path's first
-// draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its drafter (argument or
+// the same path; a lone block then offers the candidates' best-first tree instead: 15 nodes marked by the chance 2, the first the
+// path's first draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its drafter (argument or
 // WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's community port (its
 // reference's first draft after this anchor).
 #include "models/museglimmer/adapter.hpp"
+#include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/pack.hpp"
 
 #include "wavefire/program/options.hpp"
@@ -115,7 +116,16 @@ int main(int argc, char** argv) {
     }
     check(n[1] == n[0] && std::memcmp(ids[0], ids[1], sizeof ids[0]) == 0 && std::memcmp(conf[0], conf[1], sizeof conf[0]) == 0,
           "both sessions' paths are the same bit for bit");
-    // the tree: one session's block alone, twice
+    // one session's block alone: the same path with its chances, then the tree, twice
+    models::museglimmer::draft_trees() = false;
+    int32_t solo[16] = {};
+    float solo_conf[16] = {};
+    int solo_n = 0;
+    need(ss[0]->draft_begin(next[0], 5, 15), "draft_begin");
+    need(ss[0]->draft_end(solo, solo_conf, 15, solo_n, {}), "draft_end");
+    check(solo_n == n[0] && std::memcmp(solo, ids[0], sizeof solo) == 0 && std::memcmp(solo_conf, conf[0], sizeof solo_conf) == 0,
+          "a lone block offers its path with the path's chances");
+    models::museglimmer::draft_trees() = true;
     int32_t tids[2][16] = {};
     float tconf[2][16] = {};
     int tn[2] = {};

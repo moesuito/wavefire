@@ -55,4 +55,15 @@ __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code
     return make_uint4(pair(0x040c000cu), pair(0x050c010cu), pair(0x060c020cu), pair(0x070c030cu));
 }
 
+/// The same eight channels as E4M3, in order: a scale's byte moved by each magnitude's exponent, looked up. Only 1.5, 3 and 6
+/// times a scale round (to nearest even). A scale outside [2^-6, 80] is taken as the nearest one inside.
+__device__ __forceinline__ uint2 kv4_decode8_fp8(uint32_t codes, uint32_t scale_code) {
+    const uint32_t sc = min(max(scale_code & 0x7fu, 8u), 106u);
+    const uint32_t up = (0x44555554u >> (4 * (sc & 7u))) & 7u;   // from a scale's code to 1.5 times the scale's
+    const uint32_t lo = sc * 0x01010100u - 0x0800u + (up << 24), hi = sc * 0x01010101u + 0x10100808u + up * 0x01000100u;
+    const uint32_t even = __builtin_amdgcn_perm(hi, lo, codes & 0x07070707u) | ((codes << 4) & 0x80808080u);
+    const uint32_t odd = __builtin_amdgcn_perm(hi, lo, (codes >> 4) & 0x07070707u) | (codes & 0x80808080u);
+    return make_uint2(__builtin_amdgcn_perm(odd, even, 0x05010400u), __builtin_amdgcn_perm(odd, even, 0x07030602u));
+}
+
 }  // namespace wavefire::models::museglimmer

@@ -1,5 +1,5 @@
-// src/models/museglimmer/kernels/stq_dense_internal.cuh - internal declarations shared between stq_dense.cu
-// (T = 1..8 decode + input/output/SwiGLU stages) and stq_dense_ws.cu (T = 9..64 weight-stationary decode).
+// src/models/museglimmer/kernels/stq_dense_internal.cuh - what generation's stages (stq_dense.cu) and its product
+// (stq_decode.cu) share.
 #pragma once
 
 #include "stq_pair_common.cuh"
@@ -13,8 +13,6 @@
 namespace wavefire::models::museglimmer::stq_detail {
 
 constexpr int kDecodeWarps = 4;
-// the trellis halves a warp stages: one on RDNA 4, whose next half waits in registers
-constexpr int kDecodeStages = 1;
 
 /// Cached SM count of the current CUDA device (lock-free, safe inside CUDA Graph capture).
 inline int current_device_sm_count() {
@@ -34,6 +32,7 @@ inline int current_device_sm_count() {
     return n;
 }
 
+/// The product's operands: one matrix, or two of one shape and rate side by side.
 struct DenseRowsArgs {
     const uint32_t* w0;
     const uint32_t* w1;
@@ -41,19 +40,9 @@ struct DenseRowsArgs {
     const float* inv;
     float* out;
     int K, rows, T, n, n_mat;
-    uint32_t mult, mask0, mask1;
-    // The second matrix's rate (a lone launch or a same-rate dual carries m0's): a mixed-rate dual decodes each
-    // matrix at its own rate. Appended last so w0/w1 keep their parameter offsets.
-    int n1;
-    uint32_t mult1, mask0_1, mask1_1;
 };
 
-/// One matrix's PAIR1 decode parameters (a mixed-rate dual's two matrices differ).
-struct PairParams {
-    uint32_t mult, mask0, mask1;
-};
-
-/// Launches the T = 9..64 weight-stationary dense STQ decode kernels (implemented in stq_dense_ws.cu).
-void launch_dense_ws(const DenseRowsArgs& a, cudaStream_t st);
+/// The product for T = 1..64 (stq_decode.cu).
+void launch_decode(const DenseRowsArgs& a, cudaStream_t st);
 
 }  // namespace wavefire::models::museglimmer::stq_detail

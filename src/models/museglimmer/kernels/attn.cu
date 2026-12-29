@@ -1,5 +1,5 @@
 // src/models/museglimmer/kernels/attn.cu - the attention's preparation, the rotary tables and the decode attention's merge
-// with the output gate (wavefire/models/museglimmer/kernels.hpp; the chunks in attn_mma.cu).
+// with the output gate (wavefire/models/museglimmer/kernels.hpp; the chunks in attn_rows.cu).
 //
 // A warp holds one head row of 128: lane L the dims [4L, 4L + 4), so dim i and its rotary partner i + 64 sit in lanes L and
 // L + 16. A rotation's cos and sin come from the rotary tables (RopeTab).
@@ -183,7 +183,7 @@ __global__ void __launch_bounds__(128) prep_kernel(Prep p, int rows) {
     }
 }
 
-// ---- decode attention: the chunks on the tensor cores (attn_mma.cu), then their merge
+// ---- decode attention: the chunks on the matrix units (attn_rows.cu), then their merge
 
 // grid (row * n_head), a thread per dim: the row's chunks merged in chunk order, each chunk's weight exp(max - M) computed
 // once; the output times sigmoid(gate), as the next product's bf16 rows.  Every value is read in one pass after the wait;

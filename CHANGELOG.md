@@ -13,6 +13,8 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Fixed
 
+- A lane shuffle could read zeros where its result was used under a condition, in any kernel of either model (one of them the draft tree's search). An empty `asm` in the shared helper keeps it in place. Qwen4's speed is unchanged.
+- Muse Glimmer read a whole conversation again when the date changed, about 5 minutes at 200K tokens, because its template writes the date near the start of the prompt. A conversation keeps the date it started with now, across restarts too, and `chat_template_kwargs.current_date`, which the server ignored, sets another. Tested with the mock engine: the prompt's start stays identical over midnight ([#37](https://github.com/moesuito/wavefire/issues/37), from Basalt).
 - DFlash 2 proposed wrong tokens when five or more conversations drafted at once: past 24 columns the short-list search read the output head in a layout it no longer has. Replies stayed right, only slower. `head_topk_parity` passes now, from 15,360 failures.
 - Qwen4: a token's stored state could differ in its last bits with the size of the window it ran in. The kernel had no parity test on Radeon; it has one now (`gdn_dec_hip_parity`).
 - **Muse Glimmer answered garbage on RDNA 4** from the first public commit (d7370b663) until this fix. A change for RDNA 3, merged from Caldera, altered a kernel both generations shared. The parity test catches it; it had not been run after that merge.
@@ -26,6 +28,11 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Qwen4-35B-A3B
 
+- **Prompts with an NVFP4 cache are read up to twice as fast.** One run each on 32 GB of RAM, from the request to the first token: 8K 1,409 to 1,699 tokens/s, 16K 1,785 to 2,717, 33K 1,848 to 2,949. Without the experts' return from the SSD at the end, 16K goes from 2,519 to 4,893.
+  - The sparse attention took 4.3 of the 6.5 seconds of a 16K prompt. With this cache every query read its keys alone. Eight queries now share a read, as they did with int8 and FP16 caches: a call of 2,048 queries over 32K cells takes 13 ms instead of 53. The error against double is the old kernel's.
+  - What is left is mostly memory. A prompt borrows VRAM from the experts, and those that have no copy in RAM come back from the SSD: 1.7 s after 16K tokens and 3.8 after 33K on the test machine.
+- Generation: a window takes 1.2 to 1.3 ms less at the same length, 5 to 6% in conversation and prose, because each of its 81 hyper-connection reads is one launch shorter. Same bits.
+- DFlash 2 keeps slightly longer windows. Over four texts each, harmonic means: conversation 112.5 to 116.5 tokens/s, prose 93.9 to 98.9. A single text can still go either way by 5%.
 - Projections, output head and drafter kernels past eight tokens. Structured text went from 201 to 240-247 tokens/s, and eight conversation and prose replies together from 94 to 98 before the output head's change.
   - int8 projections at 9 tokens: 324 to 52 us.
   - Output head at 9 tokens: 4.63 to 1.57 ms.
@@ -33,10 +40,34 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
   - GDN recurrence for 9 to 16 tokens in one kernel: 1.29 to 0.89 ms of a structured-text window.
   - Shared expert for 9 to 16 tokens: 65 to 27 us at 9, and 1.69 to 1.21 ms of the average structured-text window. End to end it is within the noise (251.9 to 252.3 tokens/s, the mean of two alternating runs each). A token's bits no longer change past eight tokens; `shared_expert_i8_parity` is new and checks it.
   - Router: a native product reads each weight and each activation once. 20.5 to 9.8 us a layer at 8 tokens, 42 to 14 at 9, 153 to 40 at 64; the router's stage goes from 3.00 to 2.50 ms of a structured-text window. Structured text went from 257.8 to 263.6 tokens/s and conversation from 101.6 to 102.5, the mean of two alternating runs each; the conversation figure is within the noise.
+  - The router's product no longer uses scratch memory: 9.8 to 7.9 us at 8 tokens, 14.2 to 11.6 at 9. Kernel only, not measured in the engine.
   - DFlash 2 short-list search, 8 rows: 848 to 281 us. Its MLP pair: 199 to 93 us. Draft acceptance is unchanged (62.8% and 63.1%).
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- **Replies are written 17 to 49% faster:** conversation 48.0 to 71.6 tokens/s, prose 37.1 to 52.5, structured text 235 to 276. Two runs each, by turns. At 100K tokens of context, one run each, 48.6 to 53.5 and 42.0 to 44.8 from the tree alone.
+  - DFlash 2 verifies a tree of drafts again, now that the tree is right. The compiler had moved a lane shuffle into a branch, and the search took wrong nodes. The fixed tree keeps 3.97 tokens a window in conversation, where the likeliest path keeps 3.02. `--draft-tree` is gone, a lone conversation always takes the tree.
+  - The product of the STQ weights is a new kernel. The weights go from memory straight to registers, and a slow 32-bit multiplication became two fast ones. The 52 layers' products take 35 ms a window instead of 49.
+  - Four small steps between two products run in one launch, twice a layer, and the drafter's convolutions are NVFP4: a window goes from 54.7 to 53.2 ms.
+  - Replies are the same, to the last bit of every token's probability, with the tree, with the path and without drafts (2,181 drawn tokens).
+- **Prompts are read 26 to 33% faster:** 1,206 to 1,516 tokens/s at 4K, 1,238 to 1,600 at 8K, 1,229 to 1,628 at 16K, two runs each by turns. One run each: 1,507 at 64K, 1,341 at 128K and 1,129 at 232K.
+  - The Hadamard transforms around each product run inside one wave, with no barrier. A sublayer's output is added, normed and transformed as the next product reads it.
+  - The product works in blocks of 128 tokens by 256 rows, so what it writes to shared memory serves twice the work.
+  - The drafter's context takes the 8-bit product too. Its weights were decoded once for every 64 tokens.
+  - Quality is where it was. With an NVFP4 cache, 960 next tokens against the FP16 prompt path: KLD 0.0093 +- 0.0008, from 0.0095 +- 0.0009; perplexity 5.005, from 5.033, and 4.998 for the FP16 path.
+- Long prompts are read faster still: 1,064 to 1,207 tokens/s at 64K and 885 to 1,095 at 128K, one run each.
+  - The prompt attention is a new kernel for RDNA 4. It works in E4M3 on the 8-bit matrix instruction, and 16 positions share one read of the K/V cache where 4 did. A global layer at 61K keys, 2,048 rows: 62.2 to 29.4 ms.
+  - Queries, keys, values and probabilities are rounded to 8 bits. With an NVFP4 cache, 960 next tokens of docs and code against the FP16 prompt path: KLD 0.0090 +- 0.0006, from 0.0095 +- 0.0009; perplexity 5.011, from 5.033, and 4.998 for the FP16 path. With an FP16 cache the KLD goes from 0.0022 to 0.0049 +- 0.0012 at the same perplexity.
+- Prompts are read about 40% faster: 863 to 1,218 tokens/s at 4K, 884 to 1,244 at 8K, 884 to 1,232 at 16K, two runs each by turns. 64K went from 788 to 1,064, one run each, and 128K is read at 885.
+  - The product of weights and activations spent more instructions on scales than on the matrix unit. The weights now share one scale, which changes no bit and gave 15%. The activations have one scale a token instead of one every 32 values, which gave another 21%.
+  - The second change moves the last bits of the sums. Against the FP16 prompt path, over 960 next tokens of docs and code: KLD 0.00215 +- 0.00030, from 0.00229 +- 0.00038. Perplexity 4.985, from 4.994, and 4.998 for the FP16 path.
+- Replies are written about 8% faster: conversation 44.5 to 48.2 tokens/s, structured text 218.9 to 235.6, prose 34.6 to 37.7. Two runs each, by turns.
+  - The drafter's NVFP4 matrices and the output head go through a kernel written for RDNA 4. A window takes about 5 ms less (63.7 to 58.6 ms in conversation). Qwen4's drafter shares it and stays at the same speed.
+- A native attention kernel for generation at depth. Up to 8 rows share one read of the K/V cache, where a window took one read for every 4 rows and a draft tree one for each row.
+  - One prompt at 235K tokens, two runs each: a round takes 86.0 to 82.4 ms at temperature 0 and 84.7 to 81.8 at 1.0, about 4% less. At 60K it is within the noise (71.4 to 71.7 ms). With a draft tree, 177.7 to 94.4 ms at 235K. Tokens a second are not given: the old kernel alone went from 59.4 to 68.9 between its two runs, because the drafter kept more tokens a round.
+  - A global layer at 235K: 2,160 to 1,680 us for 16 rows, 512 to 349 for one row, 10,250 to 1,950 for a tree of 16. Two conversations at 60K: 1,900 to 1,150.
+  - The translated kernel is gone. Below 12,000 keys, or 24,000 with 2 to 4 rows, it was up to 9 us a global layer faster on a window's rows, about 0.1 ms of a 64 ms window. Replies have the same bits.
+- Prompts are read in chunks of 2,048 tokens instead of 1,024 where every conversation's whole context and the VRAM reserve still fit beside them, about 250 MiB more. The start logs which one it took. 4K tokens: 802 to 830 tokens/s, 8K: 846 to 877, 16K: 846 to 876, the mean of four runs each. Not with `--kv-pool`, which keeps 1,024.
 - Prompt at 16K tokens: 595 to 855 tokens/s. Generation: conversation 41 to 48, structured text 188 to 219, prose 29.5 to 34. Replies are word for word the same. Merged into Caldera too.
 
 ### Project

@@ -302,11 +302,20 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         err = "prefill: " + v.name("attn_output.weight") + ": the union attention did not run on the BF16 rows";
         return false;
     }
-    const bool rows_i8 = (m.qsa_bf16 && plane != nullptr) || (!m.qsa_bf16 && !st.kv_rot && !st.kv_hybrid && plane != nullptr &&
+    // NVFP4: the union kernel takes q turned as the stored keys are; the transform is its own inverse
+    bool fused_union = false;
+    if (fused) {
+        wavefire::kernels::fwht256_inplace_cuda(m.q, T * NH, m.cs);
+        fused_union = wavefire::kernels::qsa_prompt_attn_union(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, nullptr, m.Qf, m.attn_h, T,
+                                                             m.attn, tp_bytes, m.cs, (int8_t*) plane,
+                                                             plane != nullptr ? i8::plane_scales(plane, T, ZV) : nullptr);
+        if (!fused_union) wavefire::kernels::fwht256_inplace_cuda(m.q, T * NH, m.cs);
+    }
+    const bool rows_i8 = ((m.qsa_bf16 || fused_union) && plane != nullptr) || (!m.qsa_bf16 && !st.kv_rot && !st.kv_hybrid && plane != nullptr &&
                          wavefire::kernels::qsa_prompt_attn_union(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, nullptr,
                                                                 m.Qf, m.attn_h, T, m.attn, tp_bytes, m.cs,
                                                                 (int8_t*) plane, i8::plane_scales(plane, T, ZV)));
-    const bool gated = m.qsa_bf16 || rows_i8 ||
+    const bool gated = m.qsa_bf16 || fused_union || rows_i8 ||
                        (fused && wavefire::kernels::qsa_prompt_attn_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                         m.Qf, m.attn_h, T, m.cs)) ||
                        (!st.kv_rot && !st.kv_hybrid &&
