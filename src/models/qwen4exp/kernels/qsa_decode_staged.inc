@@ -1,5 +1,5 @@
-// qsa_decode_staged.inc - a chunk of the decode attention for eight query heads a key head, int8 and NVFP4 caches (included
-// by qsa_decode_attn_body.inc). The same sums in the same order as attn_chunk_kernel, so the same bits, without its waits:
+// qsa_decode_staged.inc - a chunk of the decode attention for eight query heads a key head over an int8 cache (included by
+// qsa_decode_attn_body.inc). The same sums in the same order as attn_chunk_kernel, so the same bits, without its waits:
 // a wave asks for all its cells before it computes, and the lane sums of eight heads are folded together.
 
 // eight heads' lane sums at once: lanes swap halves, so 7 exchanges stand for 24; then lanes 4h .. 4h+3 hold head h.
@@ -14,15 +14,13 @@ __device__ __forceinline__ float qsa_staged_heads(const float* s, int lane) {
     return qsa_staged_swap(qsa_staged_swap(a, c, 8, lane), qsa_staged_swap(b, d, 8, lane), 4, lane);
 }
 
-template <int KV_MODE>
 __global__ void __launch_bounds__(THREADS) qsa_staged_chunk_kernel(const float* __restrict__ q, QsaAttnPools p,
                                                             const int32_t* __restrict__ ids, const int32_t* __restrict__ step,
                                                             int n_kv_heads, int page_size, float scale,
                                                             float* __restrict__ part_acc, float* __restrict__ part_m,
                                                             float* __restrict__ part_l, int n_chunks, int cap,
                                                             long long scratch_stride) {
-    static_assert(G == 8 && (KV_MODE == 1 || KV_MODE == 4));
-    constexpr int FB = (HD / QK4_0) * (int) sizeof(block_q4_0);   // a head's nvfp4 row
+    static_assert(G == 8);
     q += (size_t) blockIdx.z * (size_t) (n_kv_heads * G) * HD;
     ids += (size_t) blockIdx.z * (size_t) cap;
     step += (size_t) blockIdx.z * kStepCount;
@@ -67,32 +65,16 @@ __global__ void __launch_bounds__(THREADS) qsa_staged_chunk_kernel(const float* 
 #pragma unroll
         for (int k = 0; k < 8; ++k) {
             const uint32_t r = (uint32_t) max(row[k], 0);
-            if constexpr (KV_MODE == 1) {
-                raw[k] = *reinterpret_cast<const uint2*>(p.k_q + (r * (uint32_t) HD + (uint32_t) lane * 8u));
-                sb[k] = p.k_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (lane / (KV_Q8_GROUP / 8))];
-            } else {
-                const uint8_t* b = p.k_q4 + (r * (uint32_t) FB + (uint32_t) (lane >> 2) * (uint32_t) sizeof(block_q4_0));
-                sb[k] = *reinterpret_cast<const uint16_t*>(b);
-                memcpy(&raw[k], b + 2 + (lane & 1) * 8, 8);
-            }
+            raw[k] = *reinterpret_cast<const uint2*>(p.k_q + (r * (uint32_t) HD + (uint32_t) lane * 8u));
+            sb[k] = p.k_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (lane / (KV_Q8_GROUP / 8))];
         }
         float at[8];
 #pragma unroll
         for (int k = 0; k < 8; ++k) {
             float k8[8];
-            if constexpr (KV_MODE == 1) {
-                const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k])), sc = isfinite(sc0) ? sc0 : 0.0f;
+            const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k])), sc = isfinite(sc0) ? sc0 : 0.0f;
 #pragma unroll
-                for (int j = 0; j < 8; ++j) k8[j] = (float) packed_s8(j < 4 ? raw[k].x : raw[k].y, j & 3) * sc;
-            } else {
-                const int hi = (lane >> 1) & 1;
-                const float d = kv4_e4m3_value(hi ? (sb[k] >> 8) : (sb[k] & 0xffu)) * 16384.0f;
-#pragma unroll
-                for (int j = 0; j < 8; ++j) {
-                    const uint32_t by = ((j < 4 ? raw[k].x : raw[k].y) >> (8 * (j & 3) + 4 * hi)) & 15u;
-                    k8[j] = kv4_e2m1_value14(by) * d;
-                }
-            }
+            for (int j = 0; j < 8; ++j) k8[j] = (float) packed_s8(j < 4 ? raw[k].x : raw[k].y, j & 3) * sc;
             float s[G];
 #pragma unroll
             for (int h = 0; h < G; ++h)
@@ -134,25 +116,15 @@ __global__ void __launch_bounds__(THREADS) qsa_staged_chunk_kernel(const float* 
 #pragma unroll
         for (int k = 0; k < B; ++k) {
             const uint32_t r = (uint32_t) (c + k < n_here ? max(row[k], 0) : 0);
-            if constexpr (KV_MODE == 1) {
-                code[k] = p.v_q[r * (uint32_t) HD + (uint32_t) t];
-                sb[k] = p.v_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (t / KV_Q8_GROUP)];
-            } else {
-                const uint8_t* b = p.v_q4 + (r * (uint32_t) FB + (uint32_t) warp * (uint32_t) sizeof(block_q4_0));
-                sb[k] = b[lane >> 4];
-                code[k] = b[2 + (lane & 15)];
-            }
+            code[k] = p.v_q[r * (uint32_t) HD + (uint32_t) t];
+            sb[k] = p.v_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (t / KV_Q8_GROUP)];
         }
 #pragma unroll
         for (int k = 0; k < B; ++k) {
             const bool ok = c + k < n_here && row[k] >= 0;
             float v;
-            if constexpr (KV_MODE == 1) {
-                const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k]));
-                v = (float) code[k] * (isfinite(sc0) ? sc0 : 0.0f);
-            } else {
-                v = kv4_e2m1_value14(((uint32_t) code[k] >> (lane < 16 ? 0 : 4)) & 15u) * (kv4_e4m3_value(sb[k]) * 16384.0f);
-            }
+            const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k]));
+            v = (float) code[k] * (isfinite(sc0) ? sc0 : 0.0f);
 #pragma unroll
             for (int h = 0; h < G; ++h) {
                 const float w = sp[h][c + k], n = fmaf(w, v, acc[h]);

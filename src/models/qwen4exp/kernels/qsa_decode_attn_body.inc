@@ -313,8 +313,9 @@ __global__ void __launch_bounds__(THREADS) attn_merge_kernel(const float* __rest
     }
 }
 
-#if Q4_STAGED
+#if Q4_EIGHT
 #include "qsa_decode_staged.inc"
+#include "qsa_decode_matrix.inc"
 #endif
 #define ATTN_CHUNK(M) attn_chunk_kernel<M>
 
@@ -347,13 +348,13 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     const float scale = 1.0f / sqrtf((float) HD);
     const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     cudaStream_t st = (cudaStream_t) stream;
-#if Q4_STAGED
+#if Q4_EIGHT
     if (kv_mode == 1)
-        qsa_staged_chunk_kernel<1><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+        qsa_staged_chunk_kernel<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
                                                              part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     else if (kv_mode == 4)
-        qsa_staged_chunk_kernel<4><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
-                                                             part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+        attn_matrix_chunk_kernel<<<grid, 64, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m,
+                                                      part_l, n_chunks, (int) cap, stride);
     else
 #endif
     if (kv_mode == 7)
