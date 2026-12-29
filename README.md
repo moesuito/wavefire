@@ -26,10 +26,10 @@ Tokens per second on an RX 9060 XT 16 GB:
 
 | Model | Reading a prompt | Code | Conversation | Structured text |
 | --- | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B, NVFP4 | 7,600 | 176 to 181 | 119 to 127 | 305 |
-| Muse Glimmer 1.5 30B, 3-bit | 1,600 | 133 to 146 | 73 | 294 |
+| Qwen4-35B-A3B, NVFP4 | 7,600 | 179 | 124 | 305 |
+| Muse Glimmer 1.5 30B, 3-bit | 1,600 | 138 | 75 | 294 |
 
-Windows 11, memory at 2,800 MHz (about 2,500 stock), 29 December 2026. The prompt has 16K tokens, timed to the first token of the reply; Qwen4's with 64 GB of RAM and `--ple-io ram`. Code is a web page in one HTML file, the first 4,096 tokens. Structured text is a JSON list of 200 numbered items, the best case for drafting. Code and conversation depend on the text. How each number was measured is in the [changelog](CHANGELOG.md).
+Windows 11, memory at 2,800 MHz (about 2,500 stock), 29 December 2026. The prompt has 16K tokens, timed to the first token of the reply; Qwen4's with 64 GB of RAM and `--ple-io ram`. Code is a web page in one HTML file, the first 4,096 tokens. Structured text is a JSON list of 200 numbered items, the best case for drafting. Code and conversation are the mean of three runs. How each number was measured is in the [changelog](CHANGELOG.md).
 
 ## Requirements
 
