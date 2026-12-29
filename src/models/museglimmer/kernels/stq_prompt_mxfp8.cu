@@ -398,6 +398,7 @@ union G12Lds {
     float4 swap[256][4];   // the epilogue's
 };
 
+template <bool HALF>
 __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmArgs a) {
     using v4i32 = int32_t __attribute__((ext_vector_type(4)));
     using wavefire::gpu::wmma_v2i32;
@@ -503,7 +504,7 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
     float sv[4];
 #pragma unroll
     for (int j = 0; j < 4; ++j) sv[j] = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + row + j * 16])) * last : 1.f;
-    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y + (size_t) row;
+    const size_t om = (size_t) m * (size_t) a.M * (size_t) a.ld_y + (size_t) row;
     const int tok = block_m * 128 + wm * 32 + 8 * l_h;
 #pragma unroll 1
     for (int q = 0; q < 4; ++q) {   // four tokens of a lane at a time, as many as the shared memory swaps
@@ -546,7 +547,12 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
             if (t >= a.M) continue;
             const float f = *reinterpret_cast<const float*>(asc + (size_t) t * (size_t) (a.K >> 5));
 #pragma unroll
-            for (int j = 0; j < 4; ++j) om[(size_t) t * (size_t) a.ld_y + (size_t) (j * 16)] = v[r][j] * sv[j] * f;
+            for (int j = 0; j < 4; ++j) {
+                const size_t to = om + (size_t) t * (size_t) a.ld_y + (size_t) (j * 16);
+                const float y = v[r][j] * sv[j] * f;
+                if constexpr (HALF) reinterpret_cast<uint16_t*>(a.out)[to] = __half_as_ushort(__float2half_rn(fminf(fmaxf(y, -65504.f), 65504.f)));
+                else a.out[to] = y;
+            }
         }
     }
 }
@@ -554,7 +560,7 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
 // ---- Stage 3: SwiGLU (inputs already Hadamard*svh from GEMM epilogue) + fused down Hadamard-128 + MXFP8 quant --------
 
 // A token's strip a block, a Hadamard block a wave and turn; a scale each 32 codes (stq_prompt_token_scale_kernel follows).
-__global__ void __launch_bounds__(256) stq_prompt_swiglu_strip_kernel(const float* g_in, const float* u_in, int row0,
+__global__ void __launch_bounds__(256) stq_prompt_swiglu_strip_kernel(const uint16_t* g_in, const uint16_t* u_in, int row0,
                                                                       int strip_rows, int total_rows, const uint16_t* down_suh,
                                                                       uint8_t* down_codes, uint8_t* down_scales) {
     const int t = (int) blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -562,7 +568,12 @@ __global__ void __launch_bounds__(256) stq_prompt_swiglu_strip_kernel(const floa
 #pragma unroll 1
     for (int b = warp; b < strip_rows / kHad; b += 8) {
         const size_t i = (size_t) b * kHad + (size_t) (4 * lane), s = (size_t) t * (size_t) strip_rows + i, r = (size_t) row0 + i;
-        const float4 g4 = *reinterpret_cast<const float4*>(g_in + s), u4 = *reinterpret_cast<const float4*>(u_in + s);
+        const auto halves = [](const uint16_t* p) {
+            const uint2 b = *reinterpret_cast<const uint2*>(p);
+            const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&b.x)), y = __half22float2(*reinterpret_cast<const __half2*>(&b.y));
+            return make_float4(x.x, x.y, y.x, y.y);
+        };
+        const float4 g4 = halves(g_in + s), u4 = halves(u_in + s);
         const uint2 h4 = *reinterpret_cast<const uint2*>(down_suh + r);
         const float2 lo = __half22float2(*reinterpret_cast<const __half2*>(&h4.x)), hi = __half22float2(*reinterpret_cast<const __half2*>(&h4.y));
         const float g[4] = {g4.x, g4.y, g4.z, g4.w}, u[4] = {u4.x, u4.y, u4.z, u4.w}, sv[4] = {lo.x, lo.y, hi.x, hi.y};
@@ -632,11 +643,12 @@ void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_cod
 
 void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8_t* w_codes,
                     const uint16_t* svh0, const uint16_t* svh1, float* out, int64_t ld_y,
-                    int K, int M, int row0, int strip_rows, int n_mat, cudaStream_t st) {
+                    int K, int M, int row0, int strip_rows, int n_mat, cudaStream_t st, bool half = false) {
     MxGemmArgs a{a_codes, a_scales, w_codes, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
     const dim3 grd((unsigned) (n_mat * (strip_rows / kMxBR)), (unsigned) ((M + kMxBT - 1) / kMxBT));
     const dim3 blk(kMxThreads);
-    bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel, grd, blk, 0, st, a);
+    if (half) bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel<true>, grd, blk, 0, st, a);
+    else bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel<false>, grd, blk, 0, st, a);
     check_cuda_mx("stq_mxfp8_gemm_gfx12");
 }
 
@@ -689,19 +701,19 @@ void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const
     const int F = (int) gate.rows;
     for (int f0 = 0; f0 < F; f0 += strip_max) {
         const int strip = std::min(strip_max, F - f0);
-        float* g_out = sc.u_gu;
-        float* u_out = sc.u_gu + (size_t) M * (size_t) strip;
+        uint16_t* g_out = reinterpret_cast<uint16_t*>(sc.u_gu);   // FP16
+        uint16_t* u_out = g_out + (size_t) M * (size_t) strip;
         if (n_mat == 2) {
             uint8_t* w_codes = w_pool;
             launch_dequant(gate, &up, w_codes, f0, strip, st);
-            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, up.svh, sc.u_gu, strip, K, M, f0, strip, 2, st);
+            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, up.svh, sc.u_gu, strip, K, M, f0, strip, 2, st, true);
         } else {
             uint8_t* w_codes = w_pool;
             launch_dequant(gate, nullptr, w_codes, f0, strip, st);
-            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, nullptr, g_out, strip, K, M, f0, strip, 1, st);
+            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, nullptr, reinterpret_cast<float*>(g_out), strip, K, M, f0, strip, 1, st, true);
             launch_dequant(up, nullptr, w_codes, f0, strip, st);
             launch_mx_gemm(a_codes + (size_t) M * (size_t) K, a_scales + (size_t) M * (size_t) (K >> 5),
-                           w_codes, up.svh, nullptr, u_out, strip, K, M, f0, strip, 1, st);
+                           w_codes, up.svh, nullptr, reinterpret_cast<float*>(u_out), strip, K, M, f0, strip, 1, st, true);
         }
         bk::launch_pdl(stq_prompt_swiglu_strip_kernel, dim3((unsigned) M), dim3(256), 0, st, g_out, u_out, f0, strip, F, down_suh,
                        down_codes, down_scales);
