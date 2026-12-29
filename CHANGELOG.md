@@ -27,6 +27,10 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Fixed
 
+- **Muse Glimmer: large pictures no longer crawl after several others.** A 2048 x 2048 picture as the seventh in a row took 40 s, now 6.5 ([#54](https://github.com/moesuito/wavefire/issues/54)).
+  - For each request the engine gave back the prompt path's buffers and allocated a block of another size for the picture. AMD's runtime keeps blocks it is given back, so they piled up until Windows moved about 0.7 GB of ours to shared memory. With the runtime's cache off (`GPU_RESOURCE_CACHE_SIZE=0`) the old engine took 6.7 s.
+  - Prompts and pictures share one allocation now, made at the start. The card stays at 13.2 GB through the seven pictures, where it reached 14.5. That room was left free before, so the context does not shrink.
+- **Muse Glimmer: pictures stand between the model's own markers,** `<|image_start|>` and `<|image_end|>`. The server had left them out since the dialect was brought over, so the model saw only a picture's rows. Two pictures with no text between them were refused with an error 500, and now work.
 - Muse Glimmer can make several tool calls in one turn. The grammar ended the reply after the first one, so an agent paid one more round trip for each: asked for two at once, 0 of 16 replies made both calls before and 16 of 16 do now.
 - Muse Glimmer's tool calls: a reply can no longer get stuck inside a parameter whose closing tag lost its colon, a tag that breaks off no longer slips past the grammar, a call quoted in the thinking stays text, and with tools offered every message names its recipient. In Basalt's test the last one ended the loops that followed a message without a recipient, 13 in 256 requests. The grammar module is now Basalt's of December 2026 (e324fdc3f) with our limits against hostile schemas on top, which also brings its fixes to Qwen4's calls.
 - Muse Glimmer thinks before it answers in a JSON format, and `tool_choice: "required"` holds the call from its header on.

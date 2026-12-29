@@ -422,9 +422,8 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     }
     load_dev_ = device_;
 
-    // [vision] the tower's weights staged in page-locked RAM; it keeps none of the card: a request's pictures borrow their
-    // region from the prompt path's buffers (Session::encode_image) and give it back; only what those do not cover of the
-    // region stays free beside the caches
+    // [vision] the tower's weights staged in page-locked RAM. A request's pictures are read in the prompt path's buffers
+    // (Session::encode_image), which are made as large as the largest picture's region: vision_extra more
     uint64_t vision_extra = 0;
     if (req.vision) {
         vision::Geometry vg;
@@ -438,10 +437,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         };
         if (!vis_.stage(vg, fd_, find, err)) return fail("vision: " + err);
         vision_extra = vision_room(pack_, true, has_drafter());
-        wavefire::log::info("wavefire museglimmer", "image encoder: %.2f GiB staged in page-locked RAM, a request's pictures take %.2f GiB "
-                          "of the card while they are read, %.2f GiB of it lent by the prompt path's buffers",
-                          (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB,
-                          (double) PromptPath::bytes(g, has_drafter(), pack_.has_stq) / (double) kGiB);
+        wavefire::log::info("wavefire museglimmer", "image encoder: %.2f GiB staged in page-locked RAM; pictures are read in the prompt "
+                          "path's buffers, %.2f GiB larger for it",
+                          (double) vis_.weights_bytes() / (double) kGiB, (double) vision_extra / (double) kGiB);
     }
 
     // the context: what the weights leave, less the card's spare
@@ -457,8 +455,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     program::log_vram_reserve("wavefire museglimmer", reserve);
     const uint64_t spare = (uint64_t) reserve.mib * kMiB;
     const uint64_t n_sess = (uint64_t) std::max(req.sessions, 1);
-    card_spare_ = spare;
-    pool_spares_ = {spare + vision_extra};
+    pool_spares_ = {spare};
     // wide prompt chunks where every session's whole context, the reserve and the window graphs still fit beside them
     if (req.kv_floor == 0) {
         Geometry w = g;

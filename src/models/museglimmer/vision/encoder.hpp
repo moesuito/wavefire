@@ -1,7 +1,6 @@
 // src/models/museglimmer/vision/encoder.hpp - the Muse Glimmer image encoder on the model's card, as the session drives it.
 #pragma once
 
-#include "wavefire/vision/encoder_region.hpp"
 #include "models/museglimmer/vision/vision.hpp"
 
 #include <cstddef>
@@ -16,10 +15,17 @@ namespace wavefire::models::museglimmer::vision {
 /// A pack tensor's type id, absolute file offset and bytes; false when the pack has none of that name.
 using TensorFind = std::function<bool(const std::string& name, int& type, uint64_t& offset, uint64_t& bytes)>;
 
-/// --vision dynamic: the tower's weights (v.*) staged once in page-locked RAM; it holds no VRAM at rest. A request's pictures
+/// Where a region's memory comes from: `room` gives at least `bytes` of the card (null: it has less), `give_back` takes it again after
+/// the last picture of a request.
+struct Lender {
+    std::function<uint8_t*(uint64_t bytes)> room;
+    std::function<void()> give_back;
+};
+
+/// --vision dynamic: the tower's weights (v.*) staged once in page-locked RAM; it holds no VRAM of its own. A request's pictures
 /// open one device region (the tower's global weights, two layers streamed through it, the fc1 weights widened to BF16 for
-/// the layer in hand, and the work buffers for the largest picture), its room lent by the model (set_lender); `release`
-/// gives the region back and the lender its room. The MXFP8 products run on the FP8 block-scaled tensor cores with the rows
+/// the layer in hand, and the work buffers for the largest picture), its memory lent by the model (set_lender), or allocated
+/// without a lender; `release` gives it back. The MXFP8 products run on the FP8 block-scaled tensor cores with the rows
 /// rounded to MXFP8 per 32 values (W8A8, as the release is served), fc1 with BF16 rows (W4A16), the adapter and projection
 /// on BF16 weights and rows; the residual stream is fp32.
 class ImageEncoder {
@@ -33,7 +39,7 @@ public:
     bool stage(const Geometry& g, int fd, const TensorFind& find, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     const Geometry& geometry() const;
-    void set_lender(wavefire::vision::RegionLender lender);
+    void set_lender(Lender lender);
     uint64_t weights_bytes() const;
     /// The device bytes of the region for a picture of `cells` cells (default the largest picture).
     uint64_t region_bytes(int cells = 0) const;
@@ -50,7 +56,7 @@ public:
     /// geometry's video_pool: `group(rows, n)` takes each group's rows (false: stop). `per_group` the rows of a group.
     bool encode_frames(const std::vector<uint8_t>& frames, int n, int w, int h,
                        const std::function<bool(const std::vector<float>&, int)>& group, int& per_group, std::string& err);
-    /// The region goes back to the driver and its room to the lender.
+    /// The region goes back to the lender, or to the driver without one.
     void release();
 
     struct Impl;

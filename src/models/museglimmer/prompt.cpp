@@ -110,7 +110,7 @@ PromptPath::~PromptPath() {
     if (base_) cudaFree(base_);
 }
 
-bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
+bool PromptPath::init(const MuseGlimmerModel& m, std::string& err, uint64_t hold) {
     m_ = &m;
     const bool use_draft = m.has_drafter();
     if (cudaMallocHost((void**) &io_h_, 2 * (size_t) m.geo().chunk * 4) != cudaSuccess ||
@@ -155,33 +155,30 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
         cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
         cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
     }
-    return unpark(err);
-}
-
-
-void PromptPath::park() {
-    if (!base_) return;
-    cudaDeviceSynchronize();   // every chunk's stream has finished with them
-    cudaFree(base_);
-    base_ = nullptr;
-}
-
-bool PromptPath::unpark(std::string& err) {
-    if (base_) return true;
-    const bool use_draft = m_->has_drafter();
-    const bool has_stq = m_->pack().has_stq;
+    const bool has_stq = m.pack().has_stq;
     Carve c;
-    layout(c, m_->geo(), use_draft, has_stq, need_blas_);
-    if (cudaMalloc(&base_, c.at) != cudaSuccess) {
+    layout(c, m.geo(), use_draft, has_stq, need_blas_);
+    held_ = std::max<uint64_t>(c.at, hold);
+    if (cudaMalloc(&base_, held_) != cudaSuccess) {
         cudaGetLastError();
         base_ = nullptr;
         err = "out of memory for the prompt path's buffers";
         return false;
     }
     c = Carve{static_cast<uint8_t*>(base_)};
-    layout(c, m_->geo(), use_draft, has_stq, need_blas_);
-    if (zero_) cudaMemset(zero_, 0, sizeof(float));
+    layout(c, m.geo(), use_draft, has_stq, need_blas_);
+    take_back();
     return true;
+}
+
+uint8_t* PromptPath::lend(uint64_t bytes) {
+    if (bytes > held_) return nullptr;
+    cudaDeviceSynchronize();   // every chunk's stream has finished with them
+    return static_cast<uint8_t*>(base_);
+}
+
+void PromptPath::take_back() {
+    if (zero_) cudaMemset(zero_, 0, sizeof(float));   // the one value a chunk does not write before it reads it
 }
 
 const int32_t* PromptPath::positions(int rows, int64_t pos0, cudaStream_t st) {

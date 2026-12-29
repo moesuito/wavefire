@@ -29,7 +29,8 @@ struct Mat;
 class PromptPath {
 public:
     ~PromptPath();
-    bool init(const MuseGlimmerModel& m, std::string& err);
+    /// `hold`: at least this many bytes, for a picture's region (lend).
+    bool init(const MuseGlimmerModel& m, std::string& err, uint64_t hold = 0);
     /// The device bytes init takes for a model of geometry `g` (with `drafter` when the drafter runs, plus STQ prompt scratch when `has_stq`).
     static uint64_t bytes(const Geometry& g, bool drafter, bool has_stq = false);
     /// One chunk: `rows` (at most a chunk) tokens at positions pos0.. through every layer, their keys and values written to
@@ -44,10 +45,11 @@ public:
     void picture(const float* rows, int n, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, int l1 = -1);
     /// The positions pos0 .. pos0 + rows - 1 on the card for forward() (staged before the call returns), queued on `st`.
     const int32_t* positions(int rows, int64_t pos0, cudaStream_t st);
-    /// [vision] The buffers go back to the driver while a request's pictures are encoded (park) and come back after
-    /// (unpark: false when the card no longer has their room). Nothing may run a chunk between the two.
-    void park();
-    bool unpark(std::string& err);
+    /// [vision] The buffers' memory while a request's pictures are encoded (null: they hold less than `bytes`), and its return.
+    /// Nothing may run a chunk between the two. It stays one allocation: the runtime keeps a block it is given back, so a
+    /// block of another size for every picture filled the card until Windows moved memory of ours off it.
+    uint8_t* lend(uint64_t bytes);
+    void take_back();
     /// The stream a chunk read beside decode windows runs on (the greatest priority: the windows take what it leaves).
     cudaStream_t beside_stream() const { return beside_; }
     /// The drafter's view of a chunk: tap j is the residual after layer kTapLayers[j] (Session::drafter_tap), through its
@@ -79,6 +81,7 @@ private:
 
     const MuseGlimmerModel* m_ = nullptr;
     void* base_ = nullptr;
+    uint64_t held_ = 0;
     int32_t* io_h_ = nullptr;          // pinned: tokens [chunk], positions [chunk]
     cudaEvent_t staged_ = nullptr;     // the last chunk's staging read
     int32_t* io_ = nullptr;            // device: the same

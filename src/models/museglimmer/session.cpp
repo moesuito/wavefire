@@ -120,7 +120,7 @@ bool Shared::init(const MuseGlimmerModel& m, int rows, bool main, std::string& e
         return false;
     }
     if (!main) return true;
-    if (!prompt.init(m, err)) return false;
+    if (!prompt.init(m, err, m.encoder().staged() ? m.encoder().region_bytes() : 0)) return false;
     if (m.sessions() > 1) {   // a slot's short prompt chunk beside the batch windows
         side = std::make_unique<Shared>();
         if (!side->init(m, kRows, false, err)) return false;
