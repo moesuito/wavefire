@@ -111,6 +111,19 @@ void stq_dense_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDens
 void stq_dense_gemm_prepped(const StqDenseMat& m, float* y, int64_t ld_y, int T, const StqDecodeScratch& sc,
                             void* stream);
 
+/// The pieces of a layer whose products hand their rows on without leaving the scratch, T in 1..64. The product of rows a producer
+/// left in sc.act_hi / sc.act_inv, before its output Hadamard, in sc.inner_u:
+void stq_dense_rows(const StqDenseMat& m, int T, const StqDecodeScratch& sc, void* stream);
+/// stq_dense_mlp from and to the same places.
+void stq_dense_mlp_rows(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, int T, const StqDecodeScratch& sc,
+                        void* stream);
+/// The output Hadamard and svh of what sc.inner_u holds: y[t * ld_y + r].
+void stq_dense_out(const StqDenseMat& m, float* y, int64_t ld_y, int T, const StqDecodeScratch& sc, void* stream);
+/// The same, then x += rms(y) post in place, and rms(x) norm through the input Hadamard of `to` (and of `also`) for its product:
+/// four steps in one launch.
+void stq_dense_carry(const StqDenseMat& from, float* x, const float* post, float eps_post, const float* norm, float eps,
+                     const StqDenseMat& to, const StqDenseMat* also, int T, const StqDecodeScratch& sc, void* stream);
+
 // ---- Prompt kernels (M = 1..kChunk, fused on-the-fly PAIR1 decode + row-invariant FP16 tensor-core GEMM) -------------
 
 /// Row-wise RMS norm in FP32 (same 1024-thread reduction order as ffn_end): out[r][i] = rms(x[r]) * w[i].
