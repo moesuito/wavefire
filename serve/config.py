@@ -764,7 +764,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "max_tokens")
     ap.add_argument("--thinking-loop-tokens", type=budget_count, default=256, metavar="N",
                     help="end the thinking and let the model answer when it repeats one token this many times in a "
-                         "row inside the thinking (0 = never)")
+                         "row, or writes a passage for the third time (0 = never)")
     ap.add_argument("--thinking-max-codeblocks", type=budget_count, default=0, metavar="N",
                     help="end the thinking and let the model answer once it completes N fenced code blocks inside the "
                          "thinking (0 = off; e.g. 6-8 stops runaway draft-rewrite loops)")
