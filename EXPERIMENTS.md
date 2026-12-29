@@ -30,13 +30,21 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** at 16 rows the arithmetic takes the time, not the reads: some 1.2 TFLOP a window at 235,000 tokens. What helped was more tiles between two waits, and exactly as much shared memory as a call needs.
 - **Try again if:** the queries' second fp16 term can go, which is a third of the products. That changes the output's bits and needs the quality suite.
 
-### Draft trees for Muse Glimmer on RDNA 4
-- **Result:** works, not worth it
-- **Idea:** DFlash 2 can verify a tree of drafts instead of the likeliest path, which should keep more tokens a window. It was the default until December 2026.
-- **Test:** the server with trees and with paths by turns, same prompts and seeds: five short prompts at temperature 0 and 1.0, then three prompts each at 60K and 125K.
-- **Numbers:** short prompts keep 3.48 tokens a window with a tree and 3.30 without, but a window takes 70.2 ms against 64.3. At 125K a window takes 129 to 142 ms against 72 to 76.
-- **Why it failed:** a tree marks every draft with the placeholder chance 2, so the policy always takes all 16 nodes. A path carries real chances and is cut to about 7 to 10 rows. The attention also read the K/V cache once for each row of a tree, 16 times a window. The native attention (`attn_rows.cu`) no longer does, and paths still win: a window takes 78 ms against 71.4 at 60K, 94.4 to 96 against 82 at 235K. One prompt, two runs.
-- **Try again if:** the tree's nodes carry their real chances (`DraftTree::edge_p`), and `candidate_tree` picks the best nodes: it was found to pick wrong ones on this card, which weakened the trees in this test.
+### A softer or sharper draft tree for Muse Glimmer
+- **Result:** no gain
+- **Idea:** the temperature over the tree's scores was picked while a compiler fault made the tree take wrong nodes, so another value might fit the right ones.
+- **Test:** conversation and prose of the benchmark at 1.0, 1.3, 1.67 (today's) and 2.2, one run each, same seed.
+- **Numbers:** conversation 3.82, 3.89, 3.97 and 3.82 tokens a window; prose 2.78, 2.84, 2.90 and 2.82.
+- **Why it failed:** 1.67 is at the top of the curve already.
+- **Try again if:** the drafter changes.
+
+### Other shapes of Muse Glimmer's generation product
+- **Result:** slower, or no gain
+- **Idea:** with the weights read straight to registers, fewer registers would let more waves share a SIMD, a ring of tiles would read later, and whole-number products take half the cycles of FP16 ones.
+- **Test:** the kernel alone at 3 bits a weight and 16 rows, the 52 layers' products in ms, same bits required. Today's: 35 to 36.
+- **Numbers:** 192 registers 45 to 47, 168 registers 49.7, 136 registers 56.8. A ring of 2 or 4 tiles 60. Reads 2 tiles ahead 49.6, 8 ahead 56.7. INT8 products 36.9 against 38.0 in FP16, before the common factor left the loop, which gave more. Weights always from the cache: 37 to 38, so memory does not hold the kernel back.
+- **Why it failed:** the loop is arithmetic: about 610 vector instructions and 16 matrix products of 16 cycles for 4,096 weights. An order that puts an instruction right behind the one it needs costs up to 30%, and tighter registers lead the compiler to such orders. INT8 gives its cycles back to rounding and packing.
+- **Try again if:** waves of 64 lanes are worth a rewrite: only the FP16 sums, 128 of the 610, ran in half the time there.
 
 ### Nontemporal loads for gfx1200 in the GDN recurrence
 - **Result:** no gain
@@ -92,6 +100,38 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Numbers:** TFLOP/s of the product, gate then down: today's loop 98 to 106 and 101 to 105. Shared memory in two halves with one barrier a step: 111 and 107. 64 tokens by 256 rows with the weights read straight into registers: 102 and 104. The same with nontemporal loads: 83 and 77. Strips of 512 and 256 rows instead of 2,048: 6 to 40% slower.
 - **Why it failed:** the card is at its power limit in all of them, about 182 W, and its clock falls from 2,984 MHz in a loop of matrix instructions alone to 2,601. Reading the same tiles from cache all the time changes nothing, so memory bandwidth is not the limit. The matrix instruction alone reaches 180 to 194 TFLOP/s.
 - **Try again if:** a loop moves clearly fewer bytes for each product, such as 4-bit weights, or the power limit changes.
+
+### More shapes of Muse Glimmer's prompt product
+- **Result:** slower, or no gain
+- **Idea:** writing operands to shared memory takes a fifth of the product's time, so larger blocks, longer steps or fewer registers might win more than 128 tokens by 256 rows does.
+- **Test:** the product alone, the 52 layers in ms for 2,048 tokens, best of four interleaved rounds. Today's, 128 x 256 with 32 x 128 a wave: 859 to 877. Before it, 128 x 128: 974 to 1,032.
+- **Numbers:** 256 x 256: 1,065. The same without the output's Hadamard at its end: 820. 256 x 128: 891 to 900. Steps of 128 of K instead of 64: 958. A limit of 216 registers 924, of 192 registers 1,780. In the engine, 256 x 256 with 64 x 64 a wave: 1,462 tokens/s where 128 x 128 gave 1,520.
+- **Why it failed:** a block of 16 waves leaves room for one block a processor, which idles while the block waits at its end. Below 220 registers the loop spills.
+- **Try again if:** the end of the product moves to a kernel of its own at no cost in traffic.
+
+### A flat prior for the cost of a row in the window rule
+- **Result:** works, not worth it
+- **Idea:** the rule guesses that a row adds 14% to a window where every weight is on the card. On this card it adds 0.5%, so windows might be too short.
+- **Test:** Muse Glimmer verifying paths, conversation and prose, one run each with the same text; then `spec_tests`.
+- **Numbers:** 55.0 to 55.9 and 41.9 to 42.1 tokens/s.
+- **Why it failed:** with a flat guess the rule never tries a shorter window where rows are dear, which two of its tests check. A lone conversation takes the tree and all 16 rows anyway.
+- **Try again if:** a model that verifies paths with every weight on the card needs it, together with a way to try shorter windows.
+
+### Skipping runs of keys with no weight in Muse Glimmer's prompt attention
+- **Result:** no gain
+- **Idea:** where all 64 keys of a run are under 2^-14 of a row's best, the probabilities are 0 and half the products can go, with the same bits.
+- **Test:** the engine at 8K and 64K of real text, one run each.
+- **Numbers:** 1,618 and 1,618 tokens/s at 8K; 1,504 and 1,505 at 64K.
+- **Why it failed:** a wave holds 16 rows, and one of them nearly always gives some key of the run a little weight.
+- **Try again if:** rows with the same taste in keys can share a wave.
+
+### Wider or narrower strips of Muse Glimmer's gate and up
+- **Result:** no gain
+- **Idea:** 4,096 rows a strip halve the launches, 1,024 fit the cache better than 2,048.
+- **Test:** the engine at 8K and 16K, by turns.
+- **Numbers:** at 16K 1,525 with 4,096 rows, 1,521 with 2,048 and 1,484 with 1,024.
+- **Why it failed:** 2,048 rows already stay in the cache with FP16 outputs, and narrower strips add launches.
+- **Try again if:** the card's cache or the scratch changes.
 
 ### Scaling STQ weights at the end of the sum
 - **Result:** wrong output

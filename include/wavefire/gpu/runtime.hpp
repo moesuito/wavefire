@@ -496,7 +496,13 @@ __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     else if (laneMask == 2)  r = __builtin_amdgcn_update_dpp(x, x, 0x4e, 0xf, 0xf, true);
     else if (laneMask == 4)  r = __builtin_amdgcn_update_dpp(x, x, 0x164, 0xf, 0xf, true);
     else if (laneMask == 8)  r = __builtin_amdgcn_update_dpp(x, x, 0x168, 0xf, 0xf, true);
-    else                     r = __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, false, true);
+    else {
+        r = __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, false, true);
+        // Where the result is used only under a condition that differs between lanes, the compiler (HIP SDK 7.2) moves this
+        // instruction into that branch, and a lane whose partner is outside it reads 0.  It never moves an asm into a branch,
+        // so the result stays ready here.  It leaves the other shuffles (dpp, ds_bpermute) where they are written.
+        asm("" : "+v"(r));
+    }
     return static_cast<uint32_t>(r);
 }
 template <typename T>

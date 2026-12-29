@@ -81,7 +81,7 @@ A pull request that only adds a well-measured failed experiment is a good pull r
 
 - **One fast path.** A change that wins replaces the old path. One that does not win is not merged. No tuning flags for users and no alternative kernels picked by hand.
 - **Native kernels.** Write for RDNA 4's 16 x 16 x 16 products and its LDS banks, not around another vendor's shapes. [ROADMAP.md](ROADMAP.md#what-a-native-kernel-is) shows the difference.
-- **Guard matrix products.** They read all 32 lanes. Keep the compiler from sinking one into a branch, or the lanes outside it feed it garbage.
+- **Guard matrix products and lane shuffles.** They read other lanes. When a result is used only under a condition that differs between lanes, the compiler may move the instruction into that branch: a matrix product then reads garbage from the lanes outside it, and a shuffle reads 0. An empty `asm` on the result keeps it where it is. It happened to int8 products and to the draft tree's search.
 - **Decode comes first.** A faster prompt must not slow down generation.
 - **Test after every merge.** Code merged from another engine gets the full parity set of every model it touches before it reaches `main`. Skipping that once shipped a broken model.
 - **Shared code knows no model.** A model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed alone. See [adding a model](docs/architecture/adding-a-model.md).

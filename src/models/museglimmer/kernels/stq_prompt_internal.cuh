@@ -12,13 +12,12 @@
 namespace wavefire::models::museglimmer::stq_detail {
 
 /// Single-matrix MXFP8 prompt GEMM: y[M][ld_y] = (W * x)^T with fused output Hadamard-128 * svh epilogue.
-void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y, int64_t ld_y, int M,
+void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const StqPromptRows& in, float* y, int64_t ld_y, int M,
                            const StqPromptScratch& sc, cudaStream_t st);
 
-/// Fused dense STQ prompt MLP using MXFP8 (mxf8f6f4). When `norm_w` is non-null, fuses FP32 RMS norm directly into
-/// gate+up input Hadamard + MXFP8 quantization without materializing [M][E] normed FP32 activations.
-void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x,
-                          bool x_bf16, const float* norm_w, float eps, float* y, int64_t ld_y, int M,
+/// Fused dense STQ prompt MLP using MXFP8 (mxf8f6f4).
+void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down,
+                          const StqPromptRows& in, float* y, int64_t ld_y, int M,
                           const StqPromptScratch& sc, cudaStream_t st);
 
 }  // namespace wavefire::models::museglimmer::stq_detail

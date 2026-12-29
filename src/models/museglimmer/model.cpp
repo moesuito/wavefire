@@ -493,6 +493,17 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
 
 model::Result MuseGlimmerModel::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     const int cards = cut_.cards();
+    // the weights are on the cards now: their words in the order the kernels read
+    for (int l = 0; l < (int) layers_.size(); ++l) {
+        const core::OnDevice on(device_of(card_of(l)));
+        const LayerWeights& w = layers_[(size_t) l];
+        for (const StqMat* m : {&w.stq_qgkv, &w.stq_o, &w.stq_gate, &w.stq_up, &w.stq_down})
+            if (m->blob) stq_order_for_card(const_cast<uint8_t*>(m->trellis()), m->rows, m->K, m->rate_n, nullptr);
+    }
+    for (int c = 0; c < cards; ++c) {
+        const core::OnDevice on(device_of(c));
+        if (cudaDeviceSynchronize() != cudaSuccess) return {model::Status::Error, "museglimmer: ordering the weights failed"};
+    }
     clear_streams_.assign((size_t) cards, nullptr);
     for (int c = 0; c < cards; ++c) {
         const core::OnDevice on(device_of(c));

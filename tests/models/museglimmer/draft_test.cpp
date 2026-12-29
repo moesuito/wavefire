@@ -2,7 +2,7 @@
 // weights, after "The capital of France is" and its pick (Paris). A block drafted in a shared pass (draft_batch, two
 // sessions on the same prompt) offers the path through its candidates: the reference's 15 draft ids exactly, their
 // confidences within 0.018, and the same block for both sessions bit for bit. A block drafted alone (draft_begin) offers
-// the same path; with --draft-tree the candidates' best-first tree instead: 15 nodes marked by the chance 2, the first the
+// the same path; a lone block then offers the candidates' best-first tree instead: 15 nodes marked by the chance 2, the first the
 // path's first draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its drafter (argument or
 // WAVEFIRE_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's community port (its
 // reference's first draft after this anchor).
@@ -115,7 +115,8 @@ int main(int argc, char** argv) {
     }
     check(n[1] == n[0] && std::memcmp(ids[0], ids[1], sizeof ids[0]) == 0 && std::memcmp(conf[0], conf[1], sizeof conf[0]) == 0,
           "both sessions' paths are the same bit for bit");
-    // one session's block alone: the same path with its chances, then (--draft-tree) the tree, twice
+    // one session's block alone: the same path with its chances, then the tree, twice
+    models::museglimmer::draft_trees() = false;
     int32_t solo[16] = {};
     float solo_conf[16] = {};
     int solo_n = 0;

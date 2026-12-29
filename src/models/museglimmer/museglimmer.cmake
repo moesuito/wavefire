@@ -6,7 +6,7 @@ target_link_libraries(museglimmer_stq_mxfp8 PUBLIC ${_gpu_runtime_target})
 set(_museglimmer_kernel_cu_srcs src/models/museglimmer/kernels/attn.cu src/models/museglimmer/kernels/attn_rows.cu
   src/models/museglimmer/kernels/attn_prompt.cu
   src/models/museglimmer/kernels/glue.cu
-  src/models/museglimmer/kernels/stq_dense.cu src/models/museglimmer/kernels/stq_dense_ws.cu
+  src/models/museglimmer/kernels/stq_dense.cu src/models/museglimmer/kernels/stq_decode.cu
   src/models/museglimmer/kernels/stq_prompt.cu)
 wavefire_mark_hip_sources(${_museglimmer_kernel_cu_srcs})
 add_library(museglimmer_kernels STATIC ${_museglimmer_kernel_cu_srcs})

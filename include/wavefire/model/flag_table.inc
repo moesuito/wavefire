@@ -46,7 +46,6 @@ WAVEFIRE_FLAG(diag_tier_ram, "--diag-tier-ram", Int, true, false, 0x0, 0x0, 0, "
 WAVEFIRE_FLAG(diag_tier_vram, "--diag-tier-vram", Int, true, false, 0x0, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(dmtp_weights, "--dmtp-weights", Choice, false, false, 0x1, 0x0, 0, "bf16|nvfp4", "--dmtp-weights: bf16 or nvfp4", "wavefire")
 WAVEFIRE_FLAG(draft_log, "--draft-log", String, false, false, 0x3, 0x0, 0, "", "", "wavefire")
-WAVEFIRE_FLAG(draft_tree, "--draft-tree", Switch, false, false, 0x2, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(draft_vocab, "--draft-vocab", String, false, false, 0x1, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(drafter, "--drafter", Choice, false, false, 0x1, 0x0, 0, "mtp|dflash2|dmtp", "--drafter: mtp, dflash2 or dmtp", "wavefire")
 WAVEFIRE_FLAG(dump_final_r, "--dump-final-r", String, false, false, 0x1, 0x0, 0, "", "", "wavefire")

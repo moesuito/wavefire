@@ -9,7 +9,8 @@
 namespace wavefire::models::museglimmer {
 
 /// A dense STQ-Trellis (PAIR1) matrix in device memory: pair-major trellis [rows/32][K/16][2][rate_n] u16,
-/// followed by suh[K] fp16 and svh[rows] fp16. Both rows and K are multiples of 128; rate_n is even in 24..64.
+/// followed by suh[K] fp16 and svh[rows] fp16. Both rows and K are multiples of 128; rate_n is even in 24..64. The trellis
+/// must have been through stq_order_for_card, and 16 bytes after it must be readable (suh, in a pack's blob).
 struct StqDenseMat {
     const uint8_t* trellis = nullptr;
     const uint16_t* suh = nullptr;
@@ -17,6 +18,9 @@ struct StqDenseMat {
     int64_t rows = 0, K = 0;
     int rate_n = 0;
 };
+
+/// Puts a trellis just loaded in the order every kernel here reads: each band of rate_n / 2 words reversed, in place.
+void stq_order_for_card(uint8_t* trellis, int64_t rows, int64_t K, int rate_n, void* stream);
 
 /// Carved device scratch for dense STQ decode calls of up to R rows.
 struct StqDecodeScratch {
@@ -41,6 +45,18 @@ struct StqPromptScratch {
     int64_t max_f = 0;
     size_t attn_pool_bytes = 0;    ///< contiguous bytes available at hi_in during single-matrix attention calls
     size_t mlp_pool_bytes = 0;     ///< contiguous bytes available at hi_in during MLP (gate+up+down) calls
+};
+
+/// The rows a prompt product reads, with what the layer does to them on the way, in one pass: with `add`, x += rms(add) add_norm
+/// in place (a sublayer's output into the residual), then with `norm` the product takes rms(x) norm, else x.
+struct StqPromptRows {
+    const void* x = nullptr;          ///< [M][K] fp32, or bf16 without `add`
+    bool bf16 = false;
+    const float* add = nullptr;       ///< [M][K] fp32
+    const float* add_norm = nullptr;  ///< [K]
+    float add_eps = 0.f;
+    const float* norm = nullptr;      ///< [K]
+    float eps = 0.f;
 };
 
 /// Prompt precision mode for dense STQ-Trellis projections (decode T = 1..64 is always FP16).
@@ -68,6 +84,12 @@ void stq_prompt_scratch_init(StqPromptScratch& s, void* base, int rows, int64_t 
 
 /// Configures kernel attributes on the current CUDA device ahead of any CUDA graph capture. Safe to call repeatedly.
 void stq_dense_prepare_device();
+
+/// y[t * ld_y + r] = scale (W x[t])_r for M rows of a prompt chunk: W's NVFP4 planes and the bf16 rows both in E4M3 on the 8-bit
+/// matrix instruction, as the dense STQ products (the drafter's context, which only its drafts depend on). Uses the MLP's
+/// scratch. False: a shape or a scratch it does not take, nothing launched.
+bool stq_prompt_nvfp4_gemm(const uint8_t* planes, int64_t rows, int64_t K, const float* scale, const void* x, float* y, int64_t ld_y,
+                           int M, const StqPromptScratch& sc, void* stream);
 
 // ---- Decode kernels (T = 1..64, per-128-block scaled FP16 activations, bit-identical across T and position) ----------
 
@@ -104,10 +126,10 @@ void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y,
 void stq_prompt_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x, bool x_bf16,
                     float* y, int64_t ld_y, int M, const StqPromptScratch& sc, void* stream);
 
-/// Fused RMS norm + dense STQ prompt MLP for M in 1..kChunk: avoids materializing the [M][E] normed FP32 buffer
-/// between add_norm and gate/up input Hadamard/quantization.
-void stq_prompt_norm_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const float* x,
-                         const float* norm_w, float eps, float* y, int64_t ld_y, int M, const StqPromptScratch& sc,
-                         void* stream);
+/// stq_prompt_gemm and stq_prompt_mlp over rows that the call adds to and norms itself (the 8-bit mode's only).
+void stq_prompt_rows_gemm(const StqDenseMat& m, const StqPromptRows& in, float* y, int64_t ld_y, int M, const StqPromptScratch& sc,
+                          void* stream);
+void stq_prompt_rows_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const StqPromptRows& in, float* y,
+                         int64_t ld_y, int M, const StqPromptScratch& sc, void* stream);
 
 }  // namespace wavefire::models::museglimmer

@@ -98,8 +98,8 @@ struct StaticPairWin {
             const int e = e0 + (kind == 1 ? pair_step_end(N, 7) : pair_step_end(N, 4 * g + 3));
             const int hi = (e - 1) >> 5, m1 = hi == 0 ? W - 1 : hi - 1;
             sh[g] = ((hi + 1) << 5) - e;
-            idx[2 * g] = hi;
-            idx[2 * g + 1] = m1;
+            idx[2 * g] = W - 1 - hi;   // the card keeps a band's words reversed (stq_order_for_card)
+            idx[2 * g + 1] = W - 1 - m1;
         }
     }
     static __device__ __forceinline__ uint32_t ext16(uint32_t v, int o) {
@@ -166,6 +166,8 @@ struct DynPairWin {
             d[0] = (uint32_t) (e3 - e1);
             d[1] = (uint32_t) (e7 - e5);
         }
+#pragma unroll
+        for (int j = 0; j < NW; ++j) idx[j] = W - 1 - idx[j];   // the card keeps a band's words reversed
     }
     __device__ __forceinline__ void frag(const uint32_t (&w)[NW], uint32_t mult, uint32_t mask0, uint32_t mask1,
                                          uint32_t (&a)[4]) const {
@@ -203,6 +205,35 @@ __device__ __forceinline__ float fwht128(float v, float* sm, int i) {
     }
     return v * 0.08838834764831845f;
 }
+
+// The same transform inside one wave, four values a lane, without shared memory or a barrier.  The partner's value takes
+// the sign, v + s o in place of o + s v: a lane's result is then off by the sign of its number's parity, which no later stage
+// mixes, and `last` puts it right with the norm.  Every sum is fwht128's, in its order, so are the bits.
+struct WaveHadamard {
+    float s1, s2, s4, s8, s16, last;
+    __device__ __forceinline__ explicit WaveHadamard(int lane) {
+        s1 = lane & 1 ? -1.f : 1.f, s2 = lane & 2 ? -1.f : 1.f, s4 = lane & 4 ? -1.f : 1.f, s8 = lane & 8 ? -1.f : 1.f;
+        s16 = lane & 16 ? -1.f : 1.f;
+        last = (__popc((unsigned) lane) & 1 ? -1.f : 1.f) * 0.08838834764831845f;
+    }
+    template<int LEN>
+    static __device__ __forceinline__ float other(float v) { return __shfl_xor_sync(0xffffffffu, v, LEN); }
+    /// Value 4 * lane + r of 128 in v[r]; the result still to be multiplied by `last`.
+    __device__ __forceinline__ void quads(float (&v)[4]) const {
+        const float a = v[0] + v[1], b = v[0] - v[1], c = v[2] + v[3], d = v[2] - v[3];
+        v[0] = a + c, v[1] = b + d, v[2] = a - c, v[3] = b - d;
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<1>(v[r]), s1, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<2>(v[r]), s2, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<4>(v[r]), s4, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<8>(v[r]), s8, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<16>(v[r]), s16, v[r]);
+    }
+};
 
 // Position of input i (0..127) inside a 128-value block stored in mma B-fragment order per 16-input tile.
 __device__ __forceinline__ int frag_pos(int i) {
@@ -266,26 +297,6 @@ __device__ __forceinline__ void split128_hi_t(float v, float* smax, __half* hi, 
 }
 
 using RawWord = uint32_t __attribute__((ext_vector_type(4)));   // 16 trellis bytes in registers
-
-__device__ __forceinline__ void wmma_pack_a_pair_lds_gfx12(const uint32_t (&af0)[4], const uint32_t (&af1)[4],
-                                                           wavefire::gpu::wmma_v8f16& va0, wavefire::gpu::wmma_v8f16& va1,
-                                                           uint32_t (*ap)[32][4], int lane) {
-    const int g = lane >> 2, s = lane & 3;
-    ap[0][g][s] = af0[0];
-    ap[0][g + 8][s] = af0[1];
-    ap[0][g + 16][s] = af0[2];
-    ap[0][g + 24][s] = af0[3];
-    ap[1][g][s] = af1[0];
-    ap[1][g + 8][s] = af1[1];
-    ap[1][g + 16][s] = af1[2];
-    ap[1][g + 24][s] = af1[3];
-    __syncwarp();
-    const uint4 v0 = *reinterpret_cast<const uint4*>(ap[0][lane]);
-    const uint4 v1 = *reinterpret_cast<const uint4*>(ap[1][lane]);
-    __builtin_memcpy(&va0, &v0, 16);
-    __builtin_memcpy(&va1, &v1, 16);
-    __syncwarp();
-}
 
 __device__ __forceinline__ void wmma_accum_gfx12(wavefire::gpu::wmma_v8f32& acc,
                                                  const wavefire::gpu::wmma_v8f16& va,

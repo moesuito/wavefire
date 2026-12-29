@@ -202,7 +202,6 @@ void usage() {
                  "                       most once a minute (serve path)\n"
                  "  --decode-timing      decode windows, host phases and adaptive swap bytes (serve path)\n"
                  "  --draft-log FILE     one line per decode window for draft-policy study\n"
-                 "  --draft-tree         verify DFlash 2's drafts as a tree, not the likeliest path (block drafters)\n"
                  "  --reproducible       decisions use fixed costs instead of measured times, so greedy requests replayed\n"
                  "                       one at a time repeat their text and expert placement (benchmarks)\n"
                  "  --force-zero-doorbell  TEST: every decode window on the zero-doorbell graph; the routed\n"
