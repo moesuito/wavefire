@@ -55,34 +55,61 @@ struct LaneCodes {
     }
 };
 
-/// A code's two weights in FP16, over kWeightScale.
+// Eight codes abreast, one step after another: no operation waits for the one before it, which the compiler's own order
+// does not keep (the same operations took 4 to 30% longer in the orders it chose).
+#define WF_STEP8(op) op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7)
+#define WF_HIGH(q) "v_pk_mul_lo_u16 %[w" #q "], %[c" #q "], %[high] op_sel_hi:[0,1]\n"
+#define WF_PRODUCT(q) "v_mad_u32_u16 %[w" #q "], %[c" #q "], %[mult], %[w" #q "]\n"
+#define WF_TURN(q) "v_alignbit_b32 %[c" #q "], %[w" #q "], %[w" #q "], 29\n"
+#define WF_MASK0(q) "v_and_b32_e32 %[w" #q "], %[mask0], %[w" #q "]\n"
+#define WF_MASK1(q) "v_and_b32_e32 %[c" #q "], %[mask1], %[c" #q "]\n"
+#define WF_SUM0(q) "v_fma_mixlo_f16 %[w" #q "], %[w" #q "], 1.0, %[w" #q "] op_sel:[0,0,1] op_sel_hi:[1,0,1]\n"
+#define WF_SUM1(q) "v_fma_mixhi_f16 %[w" #q "], %[c" #q "], 1.0, %[c" #q "] op_sel:[0,0,1] op_sel_hi:[1,0,1]\n"
+#define WF_OUT(q) [w##q] "=&v"(w[q])
+#define WF_IN(q) [c##q] "+v"(c[q])
+
+/// Two weights in FP16, over kWeightScale, from each of eight codes: the code times the rate's factor, its bits and the same
+/// bits turned by three under the rate's masks, each the sum of two FP16 halves.
 template<int N>
-__device__ __forceinline__ uint32_t code_weights(uint32_t code) {
+__device__ __forceinline__ void code_weights(uint32_t (&c)[8], uint32_t (&w)[8]) {
     constexpr PairRow row = pair_row(N);
-    constexpr uint32_t mask1 = pair_mask1_rot3(row);
-    uint32_t high, p, w;
-    asm("v_pk_mul_lo_u16 %0, %1, %2 op_sel_hi:[0,1]" : "=v"(high) : "v"(code), "s"(row.mult & 0xffff0000u));
-    asm("v_mad_u32_u16 %0, %1, %2, %3" : "=v"(p) : "v"(code), "s"(row.mult), "v"(high));
-    const uint32_t h0 = p & row.mask0, h1 = __builtin_amdgcn_alignbit(p, p, 29) & mask1;
-    asm("v_fma_mixlo_f16 %0, %1, 1.0, %1 op_sel:[0,0,1] op_sel_hi:[1,0,1]" : "=v"(w) : "v"(h0));
-    asm("v_fma_mixhi_f16 %0, %1, 1.0, %1 op_sel:[0,0,1] op_sel_hi:[1,0,1]" : "+v"(w) : "v"(h1));
-    return w;
+    asm(WF_STEP8(WF_HIGH) WF_STEP8(WF_PRODUCT) WF_STEP8(WF_TURN) WF_STEP8(WF_MASK0) WF_STEP8(WF_MASK1) WF_STEP8(WF_SUM0)
+            WF_STEP8(WF_SUM1)
+        : WF_OUT(0), WF_OUT(1), WF_OUT(2), WF_OUT(3), WF_OUT(4), WF_OUT(5), WF_OUT(6), WF_OUT(7), WF_IN(0), WF_IN(1),
+          WF_IN(2), WF_IN(3), WF_IN(4), WF_IN(5), WF_IN(6), WF_IN(7)
+        : [high] "s"(row.mult & 0xffff0000u), [mult] "s"(row.mult), [mask0] "s"(row.mask0), [mask1] "s"(pair_mask1_rot3(row)));
 }
 
-/// A band's operand from the lane's 16 bytes. The code that crosses the band's top goes on at its end, in the last lane's
-/// first word.
+#undef WF_STEP8
+#undef WF_HIGH
+#undef WF_PRODUCT
+#undef WF_TURN
+#undef WF_MASK0
+#undef WF_MASK1
+#undef WF_SUM0
+#undef WF_SUM1
+#undef WF_OUT
+#undef WF_IN
+
+/// A tile's two operands from the lane's 16 bytes of each band. The code that crosses a band's top goes on at its end, in the
+/// last lane's first word.
 template<int N>
-__device__ __forceinline__ wavefire::gpu::wmma_v8f16 band_operand(const LaneCodes<N>& at, const RawWord& r) {
-    const uint32_t last = __builtin_amdgcn_readlane(r[0], 31);
-    uint32_t c0, c1 = at.template code<2>(r);
-    asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(c0) : "v"(at.keep), "v"(at.template code<3>(r)), "v"(last << at.up));
-    if constexpr (LaneCodes<N>::kSecondWraps)
-        asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(c1) : "v"(at.keep2), "v"(c1), "v"(last << at.up2));
-    const uint32_t w[4] = {code_weights<N>(c0), code_weights<N>(c1), code_weights<N>(at.template code<1>(r)),
-                           code_weights<N>(at.template code<0>(r))};
-    wavefire::gpu::wmma_v8f16 o;
-    __builtin_memcpy(&o, w, 16);
-    return o;
+__device__ __forceinline__ void tile_operands(const LaneCodes<N>& at, const RawWord (&r)[2],
+                                              wavefire::gpu::wmma_v8f16 (&o)[2]) {
+    uint32_t c[8], w[8];
+#pragma unroll
+    for (int b = 0; b < 2; ++b) {
+        const uint32_t last = __builtin_amdgcn_readlane(r[b][0], 31);
+        asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(c[4 * b]) : "v"(at.keep), "v"(at.template code<3>(r[b])), "v"(last << at.up));
+        c[4 * b + 1] = at.template code<2>(r[b]);
+        if constexpr (LaneCodes<N>::kSecondWraps)
+            asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(c[4 * b + 1]) : "v"(at.keep2), "v"(c[4 * b + 1]), "v"(last << at.up2));
+        c[4 * b + 2] = at.template code<1>(r[b]);
+        c[4 * b + 3] = at.template code<0>(r[b]);
+    }
+    code_weights<N>(c, w);
+    __builtin_memcpy(&o[0], w, 16);
+    __builtin_memcpy(&o[1], w + 4, 16);
 }
 
 /// 32 outputs a block, NG x 16 rows, a quarter of the inputs a wave.
@@ -152,12 +179,12 @@ __global__ void __launch_bounds__(32 * kDecodeWarps, 6) stq_decode_kernel(DenseR
                 __builtin_amdgcn_sched_barrier(0);   // the reads leave before the products, not between them
 #pragma unroll
                 for (int i = 0; i < kAhead; ++i) {
-                    const auto o0 = band_operand(at, cur_w[i][0]);
+                    wavefire::gpu::wmma_v8f16 o[2];
+                    tile_operands(at, cur_w[i], o);
 #pragma unroll
-                    for (int g = 0; g < NG; ++g) wmma_accum_gfx12(dh0[g], o0, cur_x[i][g]);
-                    const auto o1 = band_operand(at, cur_w[i][1]);
+                    for (int g = 0; g < NG; ++g) wmma_accum_gfx12(dh0[g], o[0], cur_x[i][g]);
 #pragma unroll
-                    for (int g = 0; g < NG; ++g) wmma_accum_gfx12(dh1[g], o1, cur_x[i][g]);
+                    for (int g = 0; g < NG; ++g) wmma_accum_gfx12(dh1[g], o[1], cur_x[i][g]);
                 }
             }
             const float* inv_b = inv_m + (size_t) b * (size_t) a.T;
