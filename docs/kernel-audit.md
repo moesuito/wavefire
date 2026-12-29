@@ -154,7 +154,7 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 
 | Family | What gfx1200 runs | Verdict | Reason and evidence | Sure |
 | --- | --- | --- | --- | --- |
-| Experts, NVFP4 (`moe_fp4.cu`) | `batch_gate_up_wmma_128_gfx12`, `quantize_tiled_batch_bf16`, `batch_down_wmma_128_gfx12` | keep | native FP8, no scratch | high |
+| Experts, NVFP4 (`moe_fp4_batch.cu`) | `batch_gate_up`, `batch_down`, `batch_tokens` | native | rewritten in December 2026: 62 TFLOP/s, 31 before | high |
 | Experts, grouped (`moe_fp4.cu:4067`) | `moe_fp4_run_wmma_128_gfx12`, `_wide` | keep | native, no scratch | high |
 | int8 products (`i8_gemm.cu`) | up to 16 tokens `16x64`; big `128x128_gfx12`; else `64x64` | keep | native, no scratch | high |
 | FP16 / BF16 products (`prefill/gemm.cu:1151`) | `f16_wmma_gfx11_kernel` despite the name | adapt | rename; drop the `!is12` branches | high |

@@ -38,8 +38,7 @@ void quantize_f16(const uint16_t* x, const int32_t* bounds, const int32_t* tile_
 
 /// The plan of a layer's experts all at once (n <= 1024, rows grouped by expert, bounds on the device): tile_off as
 /// plan() gives it, and blk_off[0..n] the first GEMM block (two tiles, 128 rows) of each expert and the total.
-///  With blk_gate (n + 1 entries), also the first gate/up block of each expert in the TMA kernels' wider blocks.
-void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* blk_gate = nullptr);
+void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream);
 /// The most GEMM blocks plan_blocks can give for `rows` rows over n experts.
 inline int64_t max_blocks(int64_t rows, int n) { return (rows + 2 * kTileTokens - 1) / (2 * kTileTokens) + n; }
 
@@ -129,34 +128,33 @@ int run_group(const Group& g, int64_t row_cap, void* stream);
 /// Experts per host-sync-free flat NVFP4 batch (blob pointers travel in kernel params, 1 KB).
 constexpr int kMaxBatch = 128;
 
-/// GPU-grouped flat NVFP4 batch of up to kMaxBatch consecutive experts [e0, e0 + n):
-/// zero host syncs, zero per-group rebase/plan, packed blk_off grid (zero wasted empty blocks),
-/// BF16 intermediate H (full FP32 dynamic range, 2x less H traffic) with single-pass BF16->FP4 quantization.
+/// Rows of one expert a block of run_batch's kernels computes; plan_blocks counts these.
+constexpr int kBatchBlockRows = 2 * kTileTokens;
+
+/// A layer's rows grouped by expert on the card, up to kMaxBatch consecutive experts a call, without a wait on the host. The
+/// activations are E4M3 under one power of two a row, and the NVFP4 weights take their scales as the kernels read them.
 struct Batch {
     int n = 0;                              ///< experts in this batch (1..kMaxBatch)
-    const uint8_t* blob[kMaxBatch] = {};    ///< device blob pointers for experts [e0, e0 + n)
-    const int32_t* bounds = nullptr;        ///< device bounds + e0 (n + 1 absolute row offsets)
-    const int32_t* tile_off = nullptr;      ///< device tile_off + e0 (n + 1 absolute tile offsets)
-    const int32_t* blk_off = nullptr;       ///< device blk_off + e0 (n + 1 absolute block offsets)
-    const int32_t* blk_gate = nullptr;      ///< device blk_gate + e0 (plan_blocks' blk_gate; the TMA kernels' gate/up blocks)
-    const int32_t* ids = nullptr;           ///< row -> token (for gate/up)
-    const void* a4x = nullptr;              ///< layer's token planes (quantize_tokens)
-    const float* gsx = nullptr;
-    int64_t tokens = 0;                     ///< chunk tokens T
-    int64_t total_rows = 0;                 ///< T * K (upper bound for grid sizing)
-    size_t down_off = 0, tail_off = 0;
-    uint16_t* h_bf16 = nullptr;             ///< [T * K][ff] BF16 intermediate H (absolute rows)
-    void* a4h = nullptr;                    ///< H FP4 planes sized for (T * K, ff, E)
-    float* gsh = nullptr;                   ///< H token scales sized for (T * K, E)
-    float* dm = nullptr;                    ///< [T * K][H] FP32 down output (absolute rows)
-    int n_embd = 0, ff = 0;                 ///< the expert's input and intermediate widths (the caller's; ff 512 or 640 for the BF16 H)
-    /// Widths the TMA kernels take (tma_fits): the down product leaves BF16 rows in dm16 when set, else FP32 rows
-    /// in dm.
-    uint16_t* dm16 = nullptr;
+    const uint8_t* blob[kMaxBatch] = {};    ///< their blobs on the card
+    const int32_t* bounds = nullptr;        ///< n + 1 absolute row bounds, on the card
+    const int32_t* blk_off = nullptr;       ///< n + 1 absolute block offsets (plan_blocks)
+    const int32_t* ids = nullptr;           ///< row -> token
+    const uint8_t* x8 = nullptr;            ///< the layer's tokens (quantize_batch_tokens)
+    const float* x_scale = nullptr;
+    int64_t total_rows = 0;                 ///< the layer's rows, all batches
+    size_t down_off = 0, tail_off = 0;      ///< the down matrix and the 16-byte scale tail inside a blob
+    uint8_t* h8 = nullptr;                  ///< the layer's SwiGLU rows, batch_h_bytes(total_rows, ff)
+    uint8_t* h_exp = nullptr;               ///< set by run_batch: their exponents, behind the codes
+    uint16_t* dm16 = nullptr;               ///< [total_rows][n_embd] BF16, the down product
+    int n_embd = 0, ff = 0;                 ///< the expert's widths
 };
-/// Whether run_batch takes the TMA kernels for these widths.
-bool tma_fits(int n_embd, int ff);
-/// Runs gate/up (SwiGLU -> BF16 H), single-pass BF16->FP4 quantize, and down for the batch on GPU.
+/// Whether run_batch takes experts of these widths.
+bool batch_fits(int n_embd, int ff);
+size_t batch_h_bytes(int64_t rows, int ff);
+/// Rows of `cols` values, next to each other, to E4M3 codes [tokens][cols] and the scales they are multiplied by.
+void quantize_batch_tokens(const float* x, int64_t tokens, int cols, uint8_t* codes, float* scales, void* stream);
+void quantize_batch_tokens_f16(const uint16_t* x, int64_t tokens, int cols, uint8_t* codes, float* scales, void* stream);
+/// Gate, up and SwiGLU, then down.
 void run_batch(const Batch& b, void* stream);
 
 /// Loads this file's kernels now (their first launch otherwise loads them, milliseconds, inside the first prompt).

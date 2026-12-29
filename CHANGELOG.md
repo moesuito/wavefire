@@ -60,6 +60,10 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Faster: Qwen4-35B-A3B
 
+- **The experts of a prompt are read at twice the speed.** 16K tokens: 3.25 to 2.77 s from the request to the first token, 33K: 6.8 to 5.8, two runs each. A layer of 16,739 tokens takes 13.6 ms instead of 26.9 in the kernels' own test, 62 TFLOP/s instead of 31.
+  - NVFP4 has a scale each 16 values, for the weights and, until now, for what they were multiplied by. Applying them took longer than the matrix instruction. The activations are 8-bit now with one scale a row, and the weights take their scales on the way into shared memory.
+  - It is also closer to the exact result: 0.065 of the rms from the same experts without any rounding, where it was 0.165 (synthetic weights). On four pieces of real text, 1,024 tokens scored after a prompt of 3,071, the KL divergence from a run that never used the prompt path went from 0.483, 0.0167, 0.0149 and 0.0132 to 0.470, 0.0145, 0.0141 and 0.0113. The first piece is close to random text.
+  - The replies to a prompt of 2,048 tokens or more change with this, because the numbers do.
 - **Prompts of up to 16K tokens start a reply up to a third sooner.** A prompt sends its experts to the card in thousands of 1.77 MB copies, and the engine put an event after each. Under Windows an event ends a run of the card's copy engine, about 80 us each time, which kept PCIe 4.0 x16 at 12 GB/s of its 28. Up to 16 copies share an event now. 64 GB of RAM, `--ple-io ram`, two runs each, seconds from the request to the first token:
 
   | Prompt | Before | Now |

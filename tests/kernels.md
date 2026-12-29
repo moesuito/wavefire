@@ -87,7 +87,8 @@ Qwen4 drafts at most 10 tokens by default, so one conversation's windows hold 1 
 | Family | Kernel on gfx1200 | Test | Verdict |
 | --- | --- | --- | --- |
 | int8 products | `i8_gemm_wmma_64x64`, `i8_gemm_wmma_128x128_gfx12` | `i8_gemm_epilogue_test` | covered |
-| Experts, NVFP4 | `batch_gate_up_wmma_128_gfx12`, `batch_down_wmma_128_gfx12`, `moe_fp4_run_wmma_wide` | `moe_fp4_tma_test` and `prefill_fp4_test`, not run yet | not covered |
+| Experts, NVFP4 | `batch_gate_up`, `batch_down`, `batch_tokens` | `moe_fp4_batch_test` | covered |
+| Experts, NVFP4, prompts under 2,048 tokens | `moe_fp4_run_wmma_wide`, `moe_fp4_run_wmma_128_gfx12` | `prefill_fp4_test`, which expects another byte order and width | not covered |
 | Hyper-connection read and mix | `hc_read`, `gr_silu_q`, `gr_up_mix_q`, `fp8_a8_gemm_wmma_gfx12` | `prefill_hc_up_mix_test`, not run yet; `fp8_a8_gemm_test` skips itself | not covered |
 | GDN recurrence | `gdn_prepare`, `gdn_chunk_coop_gfx12`, `gdn_conv_hist`, `gdn_out_norm_token` | none traced | not covered |
 | Attention, NVFP4 cache | `union_attn_gfx12`, `split_d` | `qsa_prompt_attn_parity` | covered, against double |
