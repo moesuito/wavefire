@@ -49,6 +49,9 @@ DRAFT_CUM_HD inline bool draft_keep(DraftCumTable t, const float* probs, int j, 
 
 /// The rule's base threshold: what a request starts from and the device graph's default.
 constexpr float kDraftCumBase0 = 0.35f;
+/// DFlash2's share of it: its whole block is drafted before the window is cut, so a longer window costs only its rows, about 6%
+/// of the window each on an RX 9060 XT with half the experts in RAM.
+constexpr float kDraftCumDflash2 = 0.7f;
 
 /// The CPU-served expert bytes per expert slot, in MB, set once when the expert tiers are final.  Each extra verified
 /// token adds distinct experts the CPU must read from RAM, so a pack that leaves more bytes in RAM pays more per extra
@@ -59,7 +62,9 @@ inline float draft_cum_scale() {
     const float t = (draft_cum_cpu_mb() - kLoMb) / (kHiMb - kLoMb);
     return 1.0f + (kMax - 1.0f) * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t);
 }
-inline float draft_cum_base() { return kDraftCumBase0 * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0); }
+inline float draft_cum_base(DraftCumTable t = DraftCumTable::Mtp) {
+    return kDraftCumBase0 * (t == DraftCumTable::Dflash2 ? kDraftCumDflash2 : 1.0f) * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0);
+}
 
 /// Per-request threshold.  The threshold falls from the base toward kLo as the
 /// request's drafts are accepted more often than the bin table predicts: when they run well, longer windows pay.  The
@@ -67,11 +72,11 @@ inline float draft_cum_base() { return kDraftCumBase0 * draft_cum_scale() * (flo
 /// window's value is fixed before its drafts are made and shared by the host rule and the device graph.
 struct DraftCumAdapt {
     DraftCumTable table;             ///< the drafter's bins
-    float base = draft_cum_base();   ///< the threshold while nothing is known
+    float base;                      ///< the threshold while nothing is known
     double obs = 0.0, exp = 0.0;
-    float cur = base;
+    float cur;
 
-    explicit DraftCumAdapt(DraftCumTable t) : table(t) {}
+    explicit DraftCumAdapt(DraftCumTable t) : table(t), base(draft_cum_base(t)), cur(base) {}
     float th() const { return cur; }
     bool keep(const float* probs, int j) const { return draft_keep(table, probs, j, cur); }
 
@@ -85,7 +90,7 @@ struct DraftCumAdapt {
     /// A window in which `e` drafts were expected accepted and `acc` were.
     void observe_expected(double e, int acc) {
         constexpr double kDecay = 0.97, kRlo = 0.9, kRhi = 1.1;
-        const float kLo = 0.25f * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0);
+        const float kLo = base * (0.25f / kDraftCumBase0);
         obs = obs * kDecay + (double) acc;
         exp = exp * kDecay + e;
         if (exp < 0.5) return;

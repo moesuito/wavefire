@@ -32,7 +32,7 @@ namespace wavefire::models::museglimmer {
 
 struct DraftLayer {
     Mat q, k, v, o, gate, up, down;                      ///< NVFP4 planes as released
-    const uint16_t *conv_a = nullptr, *conv_f = nullptr;  ///< BF16 [4 E / group][E]: the convolutions' kernel projections
+    Mat conv_a, conv_f;                                  ///< [4 E / group][E]: the convolutions' kernel projections, rounded from BF16
     const float *attn_norm = nullptr, *ffn_norm = nullptr, *q_norm = nullptr, *k_norm = nullptr;
     const float *base_a = nullptr, *base_f = nullptr;     ///< the convolutions' base kernels [2][2][E]
 };
@@ -142,7 +142,7 @@ inline spec::dflash2::Shape draft_shape(const Geometry& g) {
 }
 
 // The drafter's products on the window gemm (spec/dflash2_block.hpp's Ops): the NVFP4 projections as released against
-// bf16 rows, the convolutions' BF16 kernel projections likewise.
+// bf16 rows.
 struct DraftOps {
     const DraftWeights& w;
     const Geometry& g;
@@ -170,17 +170,11 @@ struct DraftOps {
     void prod(spec::dflash2::Kind k, int l, const void* a, float* y, int R) {
         const DraftLayer& L = w.layers[(size_t) l];
         kernels::wgemm::Call c;
-        if (k == spec::dflash2::Kind::ConvA || k == spec::dflash2::Kind::ConvF) {
-            const int64_t dyn = 4 * (int64_t) g.n_embd / w.g.conv_group;
-            c.fmt = kernels::wgemm::Format::Bf16;
-            c.K = g.n_embd;
-            c.m[0] = {(const uint8_t*) (k == spec::dflash2::Kind::ConvA ? L.conv_a : L.conv_f), dyn, nullptr, y, dyn};
-        } else {
-            const Mat& m = k == spec::dflash2::Kind::O ? L.o : L.down;
-            c.fmt = kernels::wgemm::Format::Nvfp4;
-            c.K = m.K;
-            c.m[0] = mat(m, y, m.rows);
-        }
+        using Kind = spec::dflash2::Kind;
+        const Mat& m = k == Kind::ConvA ? L.conv_a : k == Kind::ConvF ? L.conv_f : k == Kind::O ? L.o : L.down;
+        c.fmt = kernels::wgemm::Format::Nvfp4;
+        c.K = m.K;
+        c.m[0] = mat(m, y, m.rows);
         run(c, a, R);
     }
     void qkv(int l, const float*, const void* a, float* q, float* k, float* v, int R) {

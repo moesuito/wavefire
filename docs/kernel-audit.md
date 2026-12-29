@@ -80,7 +80,7 @@ Savings are **estimates** unless marked measured. The ceilings overlap, so do no
 | 4 | **Qwen4 decode attention (QSA), NVFP4 KV** | ceiling 1.4 ms a wide window, 0.3 narrow | small, then medium | `kv_nvfp4_parity`, `qsa_dec_attn_parity` |
 | 5 | **Qwen4 router:** no spill at 5-8 rows, one weight read from 9 | ceiling 0.9 ms | medium | `mmvf_multi_parity` |
 | 6 | **Qwen4 shared expert past 8 rows** | ceiling 1.1 ms wide | medium | `shared_expert_parity` |
-| 7 | **Qwen4 prompt attention, NVFP4 KV:** native union kernel | not measured | medium | `qsa_prompt_attn_parity` |
+| 7 | **Qwen4 prompt attention, NVFP4 KV:** native union kernel | done: 4.3 of 6.5 s of a 16K prompt, now 0.7 | medium | `qsa_prompt_attn_parity` |
 | 8 | **GDN recurrence past 8 rows** | up to 0.5 ms wide | medium | `dec_gdn_parity` |
 | 9 | **DFlash 2 attention** | part of 0.19-0.80 ms a round | medium | `gqa_window_parity` |
 | 10 | **Qwen4: drop the second int8 copy of the FFN input** | 0.1 ms | small | `shared_expert_parity` |
@@ -152,7 +152,7 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | FP8 products (`fp8_gemm.cu`) | 64+ tokens and rows `fp8_a8_gemm_wmma_gfx12`; less `fp8_a8_gemm_wmma` | keep | the small one has scr 48; short prompts only | medium |
 | Hyper-connection mix (`kernels_body.inc:444`) | `gr_up_mix_kernel`, `gr_up_mix_q_kernel` | adapt | native, but waits for each load | medium |
 | GDN recurrence (`gdn_prompt.cu`) | `gdn_chunk_coop_gfx12_kernel`, stripe 64 | keep | no scratch at 64. Costs in `kStripes` (2076) are the RTX 5090's; by them this card picks 64 | medium |
-| QSA attention, NVFP4 KV | `prompt_attn_warp_kernel<2,1>` | rewrite | item 7 | high |
+| QSA attention, NVFP4 KV | `union_attn_gfx12_kernel`, `split_d_kernel` | keep / adapt | item 7, since December 2026. The fallback for wide unions is still adapted | high |
 | QSA attention, int8 / FP16 KV | `union_attn_gfx12_kernel`, `split_d_kernel` | adapt | item 14 | high |
 
 ### Muse Glimmer 1.5
