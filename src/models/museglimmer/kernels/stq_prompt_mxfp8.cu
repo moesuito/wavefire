@@ -1,6 +1,6 @@
 // src/models/museglimmer/kernels/stq_prompt_mxfp8.cu - Blackwell sm_120 MXFP8 (kind::mxf8f6f4.m16n8k32) prompt path
 // for Muse Glimmer's dense STQ-Trellis (PAIR1) projections:
-//   - PAIR1 -> MXFP8 (E4M3 + UE8M0 per 32 K) strip dequantization into existing aliased prompt scratch (0 B extra VRAM)
+//   - PAIR1 -> FP8 (E4M3 at one fixed scale) strip dequantization into existing aliased prompt scratch (0 B extra VRAM)
 //   - Row-invariant 128x128x128 double-buffered cp.async.cg MXFP8 tensor-core GEMM (FP32 accum, full 4x Blackwell rate)
 //     with fused output Hadamard-128 * svh epilogue reusing dead K-loop SMEM (zero extra global round-trip)
 //   - Fused FP32 RMS norm + gate/up input Hadamard-128 + MXFP8 quantization (zero [M][E] normed FP32 write/read)
@@ -197,13 +197,16 @@ __global__ void __launch_bounds__(kNormMxThreads) stq_prompt_norm_mxfp8_in_kerne
     }
 }
 
-// ---- Stage 2a: PAIR1 -> MXFP8 (E4M3 + UE8M0) strip dequantization ----------------------------------------------------
+// ---- Stage 2a: PAIR1 -> FP8 (E4M3) strip dequantization ---------------------------------------------------------------
+
+// Every PAIR1 weight is 0 or 2^-12 <= |w| < 4, at every rate. Times 2^6 they are E4M3's normal numbers, so one scale for all
+// of them rounds each weight as a scale of its own block would: a power of two moves no mantissa bit.
+constexpr float kWCode = 0x1p6f, kWScale = 0x1p-6f;
 
 struct DequantArgs {
     const uint32_t* w0;
     const uint32_t* w1;
     uint8_t* w_codes;
-    uint8_t* w_scales;
     int K, row0, strip_rows, n, n_mat;
     uint32_t mult, mask0, mask1;
 };
@@ -230,35 +233,16 @@ struct DynDqPolicy {
     }
 };
 
-__device__ __forceinline__ void pack_row_mxfp8(uint32_t h0, uint32_t h1, uint32_t h2, uint32_t h3,
-                                               uint8_t* dst32, uint8_t& sb_out, int tig) {
-    const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&h0));
-    const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&h1));
-    const float2 f2 = __half22float2(*reinterpret_cast<const __half2*>(&h2));
-    const float2 f3 = __half22float2(*reinterpret_cast<const __half2*>(&h3));
-    float amax = fmaxf(fmaxf(fmaxf(fabsf(f0.x), fabsf(f0.y)), fmaxf(fabsf(f1.x), fabsf(f1.y))),
-                       fmaxf(fmaxf(fabsf(f2.x), fabsf(f2.y)), fmaxf(fabsf(f3.x), fabsf(f3.y))));
-    amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1));
-    amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 2));
-    uint8_t sb;
-    float inv;
-    ue8m0_from_amax(amax, sb, inv);
-    *reinterpret_cast<uint16_t*>(dst32 + 2 * tig) =
-        (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(f0.x * inv, f0.y * inv), __NV_SATFINITE, __NV_E4M3);
-    *reinterpret_cast<uint16_t*>(dst32 + 8 + 2 * tig) =
-        (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(f1.x * inv, f1.y * inv), __NV_SATFINITE, __NV_E4M3);
-    *reinterpret_cast<uint16_t*>(dst32 + 16 + 2 * tig) =
-        (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(f2.x * inv, f2.y * inv), __NV_SATFINITE, __NV_E4M3);
-    *reinterpret_cast<uint16_t*>(dst32 + 24 + 2 * tig) =
-        (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(f3.x * inv, f3.y * inv), __NV_SATFINITE, __NV_E4M3);
-    if (tig == 0) sb_out = sb;
+__device__ __forceinline__ void pack_fp8x2(uint32_t h, uint8_t* to) {
+    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h));
+    *reinterpret_cast<uint16_t*>(to) =
+        (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(f.x * kWCode, f.y * kWCode), __NV_SATFINITE, __NV_E4M3);
 }
 
 template<class Policy>
 __global__ void __launch_bounds__(128) stq_dequant_pair1_mxfp8_kernel(DequantArgs a) {
     alignas(16) __shared__ uint8_t smem_w[4][16][32];   // 2 KiB
-    alignas(4) __shared__ uint8_t smem_s[32][4];        // 128 B
-    // Wait for any prior strip's GEMM to finish reading w_pool before overwriting w_codes/w_scales.
+    // Wait for any prior strip's GEMM to finish reading w_pool before overwriting w_codes.
     bk::pdl_wait();
     using LW = typename Policy::LW;
     const int n = Policy::rate_n(a);
@@ -288,20 +272,20 @@ __global__ void __launch_bounds__(128) stq_dequant_pair1_mxfp8_kernel(DequantArg
         for (int j = 0; j < LW::NW; ++j) w0[j] = __ldg(p1 + lw.idx[j]);
         Policy::frag(lw, w0, a, af1);
 
-        pack_row_mxfp8(af0[0], af0[2], af1[0], af1[2], smem_w[warp][gid], smem_s[bd * 16 + gid][warp], tig);
-        pack_row_mxfp8(af0[1], af0[3], af1[1], af1[3], smem_w[warp][gid + 8], smem_s[bd * 16 + gid + 8][warp], tig);
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            uint8_t* row = smem_w[warp][gid + 8 * g] + 2 * tig;
+            pack_fp8x2(af0[g], row);
+            pack_fp8x2(af0[g + 2], row + 8);
+            pack_fp8x2(af1[g], row + 16);
+            pack_fp8x2(af1[g + 2], row + 24);
+        }
         __syncwarp();
         const int rl = lane >> 1, half16 = lane & 1;
         const size_t dst_row = (size_t) m * (size_t) a.strip_rows + (size_t) (32 * pb_local + 16 * bd + rl);
         *reinterpret_cast<uint4*>(a.w_codes + dst_row * (size_t) a.K + (size_t) bk * 32 + (size_t) half16 * 16) =
             *reinterpret_cast<const uint4*>(&smem_w[warp][rl][half16 * 16]);
         __syncwarp();
-    }
-    __syncthreads();
-    if (tx < 32) {
-        const size_t dst_row = (size_t) m * (size_t) a.strip_rows + (size_t) (32 * pb_local + tx);
-        *reinterpret_cast<uint32_t*>(a.w_scales + dst_row * (size_t) (a.K >> 5) + (size_t) blockIdx.y * 4) =
-            *reinterpret_cast<const uint32_t*>(smem_s[tx]);
     }
     bk::pdl_launch_dependents();
 }
@@ -312,7 +296,6 @@ struct MxGemmArgs {
     const uint8_t* a_codes;
     const uint8_t* a_scales;
     const uint8_t* w_codes;
-    const uint8_t* w_scales;
     const uint16_t* svh0;
     const uint16_t* svh1;
     float* out;
@@ -322,13 +305,13 @@ struct MxGemmArgs {
 
 // The same product on RDNA 4: 128 tokens x 128 rows a block, 64 of K a step, 8 warps of 32 tokens x 64 rows (2 x 4 WMMA tiles).
 // The codes lie in 64-byte rows whose halves hold the K halves of a WMMA operand, so one 16-byte read serves two steps, XORed
-// by the row against bank conflicts; the scales are read once a step and kept as floats, a tile's eight side by side. Each 32 of
-// K sums from zero and is scaled into the FP32 total, in the shared kernel's order: the same bits.
+// by the row against bank conflicts; the tokens' scales are read once a step and kept as floats, a tile's eight side by side,
+// with the weights' one scale in them. Each 32 of K sums from zero and is scaled into the FP32 total.
 constexpr int kG12Codes = 128 * 64;
 union G12Lds {
     struct {
         uint8_t a[kG12Codes], w[kG12Codes];
-        float as[2][128], ws[2][128];
+        float as[2][128];
     } k;
     struct {
         float out[32][128];   // the epilogue's tokens, a quarter of the block at a time
@@ -355,7 +338,7 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
     const uint8_t* ac = a.a_codes + (size_t) m * (size_t) a.M * (size_t) a.K;
     const uint8_t* asc = a.a_scales + (size_t) m * (size_t) a.M * (size_t) ks;
 
-    // a thread's part of a step: 16 bytes of K of rows r0 and r0 + 64, and one row's two scales
+    // a thread's part of a step: 16 bytes of K of rows r0 and r0 + 64, and of half of them one token's two scales
     const int r0 = tid >> 2, col = tid & 3;
     const int swz = (r0 >> 1) & 3, sub = (col & 1) << 3;
     const int st0 = (((col >> 1) ^ swz) << 4) + sub, st1 = (((2 + (col >> 1)) ^ swz) << 4) + sub;
@@ -364,10 +347,8 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
     const uint8_t* pa1 = ac + (size_t) t1 * (size_t) a.K + col * 16;
     const uint8_t* pw0 = a.w_codes + (w_row0 + (size_t) r0) * (size_t) a.K + col * 16;
     const uint8_t* pw1 = pw0 + (size_t) 64 * (size_t) a.K;
-    const int sr = tid & 127;
-    const bool of_w = tid >= 128;
-    const uint8_t* ps = of_w ? a.w_scales + (w_row0 + (size_t) sr) * (size_t) ks
-                             : asc + (size_t) min(block_m * 128 + sr, a.M - 1) * (size_t) ks;
+    const bool scales = tid < 128;
+    const uint8_t* ps = asc + (size_t) min(block_m * 128 + (tid & 127), a.M - 1) * (size_t) ks;
 
     const int ar = wm * 32 + l_r, br = wn * 64 + l_r;
     const int a01 = ((l_h * 2) ^ ((ar >> 1) & 3)) << 4, a23 = ((l_h * 2 + 1) ^ ((ar >> 1) & 3)) << 4;
@@ -394,15 +375,13 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
         *reinterpret_cast<uint2*>(&sm.k.w[r0 * 64 + st1]) = make_uint2(w0.z, w0.w);
         *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st0]) = make_uint2(w1.x, w1.y);
         *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st1]) = make_uint2(w1.z, w1.w);
-        float(*to)[128] = of_w ? sm.k.ws : sm.k.as;
-        to[0][sr] = ue8m0_to_f32(sc & 0xFFu);
-        to[1][sr] = ue8m0_to_f32((sc >> 8) & 0xFFu);
+        if (scales) {
+            sm.k.as[0][tid] = ue8m0_to_f32(sc & 0xFFu) * kWScale;
+            sm.k.as[1][tid] = ue8m0_to_f32((sc >> 8) & 0xFFu) * kWScale;
+        }
     };
-    // 32 of K: both WMMA steps of every tile from zero, then into the totals at the block's scales
+    // 32 of K: both WMMA steps of every tile from zero, then into the totals at the tokens' scales
     auto block = [&](int b, const v4i32 (&A)[2], const v4i32 (&B)[4]) {
-        float sb[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) sb[j] = sm.k.ws[b][wn * 64 + j * 16 + l_r];
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
             const float4* sp = reinterpret_cast<const float4*>(&sm.k.as[b][wm * 32 + i * 16 + 8 * l_h]);
@@ -420,7 +399,7 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
 #pragma unroll
             for (int j = 0; j < 4; ++j)
 #pragma unroll
-                for (int r = 0; r < 8; ++r) acc[i][j][r] = fmaf(d[j][r], sa[r] * sb[j], acc[i][j][r]);
+                for (int r = 0; r < 8; ++r) acc[i][j][r] = fmaf(d[j][r], sa[r], acc[i][j][r]);
         }
     };
     auto compute = [&]() {
@@ -439,14 +418,14 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
 
     uint4 a0 = *reinterpret_cast<const uint4*>(pa0), a1 = *reinterpret_cast<const uint4*>(pa1);
     uint4 w0 = *reinterpret_cast<const uint4*>(pw0), w1 = *reinterpret_cast<const uint4*>(pw1);
-    uint32_t sc = *reinterpret_cast<const uint16_t*>(ps);
+    uint32_t sc = scales ? *reinterpret_cast<const uint16_t*>(ps) : 0u;
     store(a0, a1, w0, w1, sc);
     lds_sync();
 #pragma unroll 1
     for (int k = 64; k < a.K; k += 64) {   // the next step's loads run beside this one's products
         a0 = *reinterpret_cast<const uint4*>(pa0 + k), a1 = *reinterpret_cast<const uint4*>(pa1 + k);
         w0 = *reinterpret_cast<const uint4*>(pw0 + k), w1 = *reinterpret_cast<const uint4*>(pw1 + k);
-        sc = *reinterpret_cast<const uint16_t*>(ps + (k >> 5));
+        if (scales) sc = *reinterpret_cast<const uint16_t*>(ps + (k >> 5));
         __builtin_amdgcn_sched_barrier(0);
         compute();
         lds_sync();
@@ -514,14 +493,13 @@ __global__ void __launch_bounds__(kHad) stq_prompt_mxfp8_swiglu_strip_kernel(
 
 size_t align256(size_t n) { return (n + 255u) & ~(size_t) 255u; }
 
-void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_codes, uint8_t* w_scales,
+void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_codes,
                     int row0, int strip_rows, cudaStream_t st) {
     const PairRow pr = pair_row(m0.rate_n);
     DequantArgs a{};
     a.w0 = reinterpret_cast<const uint32_t*>(m0.trellis);
     a.w1 = m1 ? reinterpret_cast<const uint32_t*>(m1->trellis) : nullptr;
     a.w_codes = w_codes;
-    a.w_scales = w_scales;
     a.K = (int) m0.K;
     a.row0 = row0;
     a.strip_rows = strip_rows;
@@ -558,10 +536,10 @@ void launch_dequant(const StqDenseMat& m0, const StqDenseMat* m1, uint8_t* w_cod
     check_cuda_mx("stq_dequant_pair1_mxfp8");
 }
 
-void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8_t* w_codes, const uint8_t* w_scales,
+void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8_t* w_codes,
                     const uint16_t* svh0, const uint16_t* svh1, float* out, int64_t ld_y,
                     int K, int M, int row0, int strip_rows, int n_mat, cudaStream_t st) {
-    MxGemmArgs a{a_codes, a_scales, w_codes, w_scales, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
+    MxGemmArgs a{a_codes, a_scales, w_codes, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
     const dim3 grd((unsigned) (n_mat * (strip_rows / kMxBR)), (unsigned) ((M + kMxBT - 1) / kMxBT));
     const dim3 blk(kMxThreads);
     bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel, grd, blk, 0, st, a);
@@ -569,7 +547,7 @@ void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8
 }
 
 int max_strip_rows_for(size_t free_bytes, int K, int n_mat, int cap_rows) {
-    const size_t row_bytes = (size_t) n_mat * ((size_t) K + (size_t) (K >> 5));
+    const size_t row_bytes = (size_t) n_mat * (size_t) K;
     if (free_bytes <= 512u || row_bytes == 0) return 0;
     const int fit = (int) ((free_bytes - 512u) / row_bytes);
     const int aligned = (fit / 128) * 128;
@@ -584,9 +562,8 @@ void run_single_mxfp8_strips(const StqDenseMat& m, const uint8_t* a_codes, const
     for (int r0 = 0; r0 < total; r0 += strip_max) {
         const int strip = std::min(strip_max, total - r0);
         uint8_t* w_codes = w_pool;
-        uint8_t* w_scales = w_pool + align256((size_t) strip * (size_t) m.K);
-        launch_dequant(m, nullptr, w_codes, w_scales, r0, strip, st);
-        launch_mx_gemm(a_codes, a_scales, w_codes, w_scales, m.svh, nullptr, y + r0, ld_y, (int) m.K, M, r0, strip, 1, st);
+        launch_dequant(m, nullptr, w_codes, r0, strip, st);
+        launch_mx_gemm(a_codes, a_scales, w_codes, m.svh, nullptr, y + r0, ld_y, (int) m.K, M, r0, strip, 1, st);
     }
 }
 
@@ -615,17 +592,15 @@ void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const
         float* u_out = sc.u_gu + (size_t) M * (size_t) strip;
         if (n_mat == 2) {
             uint8_t* w_codes = w_pool;
-            uint8_t* w_scales = w_pool + align256(2u * (size_t) strip * (size_t) K);
-            launch_dequant(gate, &up, w_codes, w_scales, f0, strip, st);
-            launch_mx_gemm(a_codes, a_scales, w_codes, w_scales, gate.svh, up.svh, sc.u_gu, strip, K, M, f0, strip, 2, st);
+            launch_dequant(gate, &up, w_codes, f0, strip, st);
+            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, up.svh, sc.u_gu, strip, K, M, f0, strip, 2, st);
         } else {
             uint8_t* w_codes = w_pool;
-            uint8_t* w_scales = w_pool + align256((size_t) strip * (size_t) K);
-            launch_dequant(gate, nullptr, w_codes, w_scales, f0, strip, st);
-            launch_mx_gemm(a_codes, a_scales, w_codes, w_scales, gate.svh, nullptr, g_out, strip, K, M, f0, strip, 1, st);
-            launch_dequant(up, nullptr, w_codes, w_scales, f0, strip, st);
+            launch_dequant(gate, nullptr, w_codes, f0, strip, st);
+            launch_mx_gemm(a_codes, a_scales, w_codes, gate.svh, nullptr, g_out, strip, K, M, f0, strip, 1, st);
+            launch_dequant(up, nullptr, w_codes, f0, strip, st);
             launch_mx_gemm(a_codes + (size_t) M * (size_t) K, a_scales + (size_t) M * (size_t) (K >> 5),
-                           w_codes, w_scales, up.svh, nullptr, u_out, strip, K, M, f0, strip, 1, st);
+                           w_codes, up.svh, nullptr, u_out, strip, K, M, f0, strip, 1, st);
         }
         bk::launch_pdl(stq_prompt_mxfp8_swiglu_strip_kernel, dim3((unsigned) (strip / kHad), (unsigned) M), dim3(kHad),
                        0, st, g_out, u_out, f0, strip, F, M, y_f32, act_h, down_suh, down_codes, down_scales);
