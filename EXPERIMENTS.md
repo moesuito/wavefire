@@ -44,7 +44,23 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Test:** the kernel alone at 3 bits a weight and 16 rows, the 52 layers' products in ms, same bits required. Today's: 35 to 36.
 - **Numbers:** 192 registers 45 to 47, 168 registers 49.7, 136 registers 56.8. A ring of 2 or 4 tiles 60. Reads 2 tiles ahead 49.6, 8 ahead 56.7. INT8 products 36.9 against 38.0 in FP16, before the common factor left the loop, which gave more. Weights always from the cache: 37 to 38, so memory does not hold the kernel back.
 - **Why it failed:** the loop is arithmetic: about 610 vector instructions and 16 matrix products of 16 cycles for 4,096 weights. An order that puts an instruction right behind the one it needs costs up to 30%, and tighter registers lead the compiler to such orders. INT8 gives its cycles back to rounding and packing.
-- **Try again if:** waves of 64 lanes are worth a rewrite: only the FP16 sums, 128 of the 610, ran in half the time there.
+- **Try again if:** the instructions change. Waves of 64 lanes were tried, see below.
+
+### Measured round costs for Qwen4's DFlash 2 windows
+- **Result:** slower
+- **Idea:** Qwen4 cuts a window where the drafts' joint chance falls under a fixed threshold. The rule that weighs measured costs, which other models use, should do better.
+- **Test:** conversation, prose and structured text, one run each.
+- **Numbers:** 98.3, 91.1 and 270.7 tokens/s, against 111.6, 98.0 and about 279 with the threshold. Windows grew from 3.3 to 6.9 tokens in conversation.
+- **Why it failed:** not looked into. The rule took far more drafts than were accepted.
+- **Try again if:** its calibration of the drafter's stated chances is checked on Qwen4.
+
+### Waves of 64 lanes for Muse Glimmer's generation product
+- **Result:** no gain
+- **Idea:** the FP16 sums of the weights run in half the time in a wave of 64 lanes, which is 128 of the loop's 610 vector instructions.
+- **Test:** the product alone at 3 bits a weight and 16 rows, the 52 layers in ms, two rounds by turns. The 64-lane version did the same work but its output was not made to match.
+- **Numbers:** 36.6 and 36.6 against 35.0 to 35.2.
+- **Why it failed:** not looked into. The other instructions take as long per lane, and a lane holds half as many weights.
+- **Try again if:** a later compiler or driver treats these waves differently.
 
 ### Nontemporal loads for gfx1200 in the GDN recurrence
 - **Result:** no gain

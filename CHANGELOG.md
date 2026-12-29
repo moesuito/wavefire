@@ -28,6 +28,11 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Qwen4-35B-A3B
 
+- **Prompts with an NVFP4 cache are read up to twice as fast.** One run each on 32 GB of RAM, from the request to the first token: 8K 1,409 to 1,699 tokens/s, 16K 1,785 to 2,717, 33K 1,848 to 2,949. Without the experts' return from the SSD at the end, 16K goes from 2,519 to 4,893.
+  - The sparse attention took 4.3 of the 6.5 seconds of a 16K prompt. With this cache every query read its keys alone. Eight queries now share a read, as they did with int8 and FP16 caches: a call of 2,048 queries over 32K cells takes 13 ms instead of 53. The error against double is the old kernel's.
+  - What is left is mostly memory. A prompt borrows VRAM from the experts, and those that have no copy in RAM come back from the SSD: 1.7 s after 16K tokens and 3.8 after 33K on the test machine.
+- Generation: a window takes 1.2 to 1.3 ms less at the same length, 5 to 6% in conversation and prose, because each of its 81 hyper-connection reads is one launch shorter. Same bits.
+- DFlash 2 keeps slightly longer windows. Over four texts each, harmonic means: conversation 112.5 to 116.5 tokens/s, prose 93.9 to 98.9. A single text can still go either way by 5%.
 - Projections, output head and drafter kernels past eight tokens. Structured text went from 201 to 240-247 tokens/s, and eight conversation and prose replies together from 94 to 98 before the output head's change.
   - int8 projections at 9 tokens: 324 to 52 us.
   - Output head at 9 tokens: 4.63 to 1.57 ms.
@@ -43,6 +48,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 - **Replies are written 17 to 49% faster:** conversation 48.0 to 71.6 tokens/s, prose 37.1 to 52.5, structured text 235 to 276. Two runs each, by turns. At 100K tokens of context, one run each, 48.6 to 53.5 and 42.0 to 44.8 from the tree alone.
   - DFlash 2 verifies a tree of drafts again, now that the tree is right. The compiler had moved a lane shuffle into a branch, and the search took wrong nodes. The fixed tree keeps 3.97 tokens a window in conversation, where the likeliest path keeps 3.02. `--draft-tree` is gone, a lone conversation always takes the tree.
   - The product of the STQ weights is a new kernel. The weights go from memory straight to registers, and a slow 32-bit multiplication became two fast ones. The 52 layers' products take 35 ms a window instead of 49.
+  - Four small steps between two products run in one launch, twice a layer, and the drafter's convolutions are NVFP4: a window goes from 54.7 to 53.2 ms.
   - Replies are the same, to the last bit of every token's probability, with the tree, with the path and without drafts (2,181 drawn tokens).
 - **Prompts are read 26 to 33% faster:** 1,206 to 1,516 tokens/s at 4K, 1,238 to 1,600 at 8K, 1,229 to 1,628 at 16K, two runs each by turns. One run each: 1,507 at 64K, 1,341 at 128K and 1,129 at 232K.
   - The Hadamard transforms around each product run inside one wave, with no barrier. A sublayer's output is added, normed and transformed as the next product reads it.
