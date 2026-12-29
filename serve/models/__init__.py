@@ -65,6 +65,10 @@ class Dialect:
             raise ValueError(f"unknown reasoning effort {level!r}: use none, low, medium, high or max")
         return "xhigh" if level in ("high", "max") else level
 
+    def session_date(self) -> tuple[str, str] | None:
+        """(kwarg name, today's date) when the template writes the clock's date into the prompt, else None."""
+        return None
+
     def supported_efforts(self) -> list[str]:
         """The reasoning effort tiers a client may name for this model, as /v1/models lists them in
         `reasoning.supported_efforts`: the frontend tiers the template takes a level for, highest first as

@@ -13,6 +13,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Fixed
 
+- Muse Glimmer read a whole conversation again when the date changed, about 5 minutes at 200K tokens, because its template writes the date near the start of the prompt. A conversation keeps the date it started with now, across restarts too, and `chat_template_kwargs.current_date`, which the server ignored, sets another. Tested with the mock engine: the prompt's start stays identical over midnight ([#37](https://github.com/moesuito/wavefire/issues/37), from Basalt).
 - DFlash 2 proposed wrong tokens when five or more conversations drafted at once: past 24 columns the short-list search read the output head in a layout it no longer has. Replies stayed right, only slower. `head_topk_parity` passes now, from 15,360 failures.
 - Qwen4: a token's stored state could differ in its last bits with the size of the window it ran in. The kernel had no parity test on Radeon; it has one now (`gdn_dec_hip_parity`).
 - **Muse Glimmer answered garbage on RDNA 4** from the first public commit (d7370b663) until this fix. A change for RDNA 3, merged from Caldera, altered a kernel both generations shared. The parity test catches it; it had not been run after that merge.
