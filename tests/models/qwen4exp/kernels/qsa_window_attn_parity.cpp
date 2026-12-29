@@ -8,6 +8,7 @@
 #include "wavefire/kernels/f16_bits.hpp"
 #include "wavefire/kernels/native_mmvq.hpp"
 #include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"
+#include "wavefire/kernels/native_mmvq.hpp"
 #include "wavefire/models/qwen4exp/kernels/native_qsa.hpp"
 #include "wavefire/models/qwen4exp/kernels/qsa.hpp"
 #include "wavefire/models/qwen4exp/kernels/qsa_dec_attn.hpp"
@@ -195,6 +196,9 @@ int main(int argc, char** argv) {
         k::fwht256_inplace_cuda(attn, (int64_t) T * NH, cs);
         k::native_qsa_gate_apply(attn, qfull + r0 * kRow * 2, gated, T * NH, HD, cs);
     };
+    const auto merged = [&](int T, float* to, uint8_t* rows8) {   // the same in the merge's own launch, as a window runs it
+        k::qsa_decode_attn_batch(q, pools[0], ids, steps, cap, s, scr, attn, T, cs, qfull, to, rows8, true);
+    };
     const auto together = [&](int R) {
         const k::QsaSegTable t{d_slots, d_rows, d_segs, R, R};
         k::qsa_dec_attn_seg(q, t, 6, ids, steps, cap, s, scr, attn, R, cs, qfull, gated, xq, true);
@@ -223,6 +227,7 @@ int main(int argc, char** argv) {
         };
         fill({TM}, 5000);
         for (const int T : {1, 2, 4, 8, 9, 12, 16}) time("one conversation, 2,051 cells", T, [&] { solo(0, T, 0); });
+        for (const int T : {1, 2, 4, 8, 9, 12, 16}) time("the same, all in the merge", T, [&] { merged(T, gated, xq); });
         for (const auto& len : {std::vector<int>{8, 8}, std::vector<int>{8, 8, 8, 8}}) {
             const int R = fill(len, 5000);
             time("several conversations, 2,051 cells", R, [&] { together(R); });
@@ -240,7 +245,7 @@ int main(int argc, char** argv) {
             std::copy(o.begin(), o.end(), alone.begin() + r * kRow);
         }
         double e = 0;
-        long moved = 0, past = 0;
+        long moved = 0, past = 0, apart = 0, apart8 = 0;
         for (int T = 1; T <= R; ++T) {
             clear();
             solo(0, T, 0);
@@ -248,10 +253,22 @@ int main(int argc, char** argv) {
             const auto o = down(gated, (RM + 1) * kRow);
             e = std::max(e, error(o, T));
             moved += std::memcmp(o.data(), alone.data(), T * kRow * 4) != 0;
+            k::native_quantize_q8_1(gated, xq, (int) kRow, T, cs);
+            ck(cudaStreamSynchronize(cs), "a window's q8_1 rows");
+            const auto o8 = down(xq, (size_t) T * kRow / 32 * 36);
+            clear();
+            merged(T, gated, xq);
+            ck(cudaStreamSynchronize(cs), "a window, all in the merge");
+            const auto m = down(gated, (RM + 1) * kRow);
+            const auto m8 = down(xq, (size_t) T * kRow / 32 * 36);
+            apart += std::memcmp(o.data(), m.data(), o.size() * 4) != 0;
+            apart8 += std::memcmp(o8.data(), m8.data(), o8.size()) != 0;
             for (size_t i = T * kRow; i < o.size(); ++i) past += !std::isnan(o[i]);
         }
         report(e < 1e-5, tag + "one conversation against double, worst error over the rms", e);
         report(moved == 0, tag + "windows of 1 to 17 rows that are not the bits of the rows alone", (double) moved);
+        report(apart == 0, tag + "windows whose merge does not give the bits of the launches after it", (double) apart);
+        report(apart8 == 0, tag + "windows whose merge does not give the q8_1 rows of their launch", (double) apart8);
         report(past == 0, tag + "values written past the window", (double) past);
 
         const int RB = fill({4, 1, 8, 2, 3, 8}, ctx);
