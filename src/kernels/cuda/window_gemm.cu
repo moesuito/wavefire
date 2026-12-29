@@ -262,17 +262,16 @@ int f8_warps(const Call& c) {
 }
 
 const Kernel& kernel_for(const Call& c, int nt) {
-    const bool swiglu = c.epi == Epilogue::SwiGLU;
-    if (c.fmt != Format::Nvfp4 && swiglu) refuse("an FP8 or BF16 SwiGLU pair", c);
+    if (c.epi == Epilogue::SwiGLU) refuse("an FP8 or BF16 SwiGLU pair", c);
     if (c.fmt == Format::F8) return detail::f8(f8_warps(c), nt);
     if (c.fmt == Format::Bf16) return detail::bf16(nt);
-    if (c.fmt == Format::Q8) return detail::q8(nt);
-    return swiglu ? detail::nvfp4_swiglu(nt) : detail::nvfp4(nt);
+    return detail::q8(nt);
 }
 
 }  // namespace
 
 int k_chunk(Format f) {
+    if (f == Format::Nvfp4) return detail::kNvfp4Chunk;
     if (f == Format::F8) return detail::f8(2, 1).ch;   // the fewest warps, the narrowest K an F8 call can take
     Call c{};
     c.fmt = f;
@@ -299,7 +298,7 @@ Plan plan_for(const Call& c, int groups = 1) {
         return p;
     }
     const int64_t R = resident(*p.k);
-    const int cb = c.fmt == Format::Q8 ? p.k->ch : c.fmt == Format::Bf16 ? 2 * p.k->ch : p.k->ch / 2;   // weight bytes per row per chunk
+    const int cb = c.fmt == Format::Q8 ? p.k->ch : 2 * p.k->ch;   // weight bytes per row per chunk
     const double sums = 1.0 + 64.0 / cb;   // an item's fixed cost in chunks: its pipeline turn and its slice's sums
     if (groups > 1) {   // one group's slices: a row's sums do not depend on the rows beside it
         Plan one = plan_for(c);
@@ -394,6 +393,8 @@ void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, v
 void plan_device(int device) { plan_dev.store(device, std::memory_order_relaxed); }
 
 void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tickets) {
+    partial_floats = tickets = 0;
+    if (c.fmt == Format::Nvfp4) return;   // its slices meet in shared memory
     const Plan p = plan_for(c);
     partial_floats = p.ks > 1 ? (size_t) p.ks * kRows * part_rows(c) : 0;
     tickets = p.ks > 1 ? (size_t) p.tiles : 0;
@@ -413,16 +414,22 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
         }
         return;
     }
-    const Plan p = plan_for(c, groups);
     if (c.n < 1 || c.n > kMaxMatrices || (c.epi == Epilogue::SwiGLU && (c.n != 2 || c.m[1].rows != c.m[0].rows)))
         refuse("matrices", c);
     if (c.act_out && c.epi != Epilogue::SwiGLU) refuse("bf16 rows out of a product other than SwiGLU", c);
-    if (c.K % p.k->ch != 0) refuse("K is not a multiple of the chunk", c);
     for (int i = 0; i < c.n; ++i) {
         if (((uintptr_t) c.m[i].w & 15) != 0) refuse("unaligned matrix", c);
         if (c.fmt == Format::Nvfp4 && c.m[i].rows % 128 != 0) refuse("NVFP4 rows not a multiple of 128", c);
         if (c.m[i].row_scales && c.fmt != Format::F8) refuse("a scale per row on a matrix other than F8", c);
     }
+    if (c.fmt == Format::Nvfp4) {
+        if (c.K % detail::kNvfp4Chunk != 0) refuse("K is not a multiple of the chunk", c);
+        detail::nvfp4_gemm(c, act, T, stream);
+        check("window gemm: NVFP4");
+        return;
+    }
+    const Plan p = plan_for(c, groups);
+    if (c.K % p.k->ch != 0) refuse("K is not a multiple of the chunk", c);
     const int64_t pr = part_rows(c);
     if (p.ks > 1 && ((size_t) groups * p.ks * kRows * pr > ws.partial_floats || (size_t) groups * p.tiles > ws.tickets_n))
         refuse("workspace too small", c);
