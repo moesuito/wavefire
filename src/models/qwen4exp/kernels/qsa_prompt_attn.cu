@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/qsa_prompt_attn.cu - see include/wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
 #include <cstdlib>
+#include "wavefire/kernels/sigmoid.cuh"
 #include "wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "wavefire/models/qwen4exp/kernels/kv_q8.hpp"
 #include "wavefire/models/qwen4exp/kernels/kv_q4.hpp"

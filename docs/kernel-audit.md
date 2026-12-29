@@ -159,8 +159,8 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | int8 products (`i8_gemm.cu`) | up to 16 tokens `16x64`; big `128x128_gfx12`; else `64x64` | keep | native, no scratch | high |
 | FP16 / BF16 products (`prefill/gemm.cu:1151`) | `f16_wmma_gfx11_kernel` despite the name | adapt | rename; drop the `!is12` branches | high |
 | FP8 products (`fp8_gemm.cu`) | 64+ tokens and rows `fp8_a8_gemm_wmma_gfx12`; less `fp8_a8_gemm_wmma` | keep | the small one has scr 48; short prompts only | medium |
-| Hyper-connection mix (`kernels_body.inc:444`) | `gr_up_mix_kernel`, `gr_up_mix_q_kernel` | adapt | native, but waits for each load | medium |
-| GDN recurrence (`gdn_prompt.cu`) | `gdn_chunk_coop_gfx12_kernel`, stripe 64 | keep | no scratch at 64. Costs in `kStripes` (2076) are the RTX 5090's; by them this card picks 64 | medium |
+| Hyper-connection products (`hc_products.cu`) | `hc_down_q_kernel`, `hc_up_mix_q_kernel` | native | December 2026, for a bottleneck of 256. The engine waits for the memory there | high |
+| GDN recurrence (`gdn_prompt.cu`) | `gdn_chunk_kernel` | native | rewritten in December 2026: 268 to 160 ms of a 16K prompt | high |
 | QSA attention, NVFP4 KV | `union_attn_nvfp4_kernel`, `split_d_kernel` | native / adapt | item 7, in E4M3 since 29 December 2026. The fallback for wide unions is still adapted | high |
 | QSA attention, int8 / FP16 KV | `union_attn_kernel`, `split_d_kernel` | native / adapt | item 14 is done: no scratch. The fallback is still adapted | high |
 

@@ -6,6 +6,7 @@
 // Q S (TF32 / BF16 MMA), the residual through the solve, the output, and S = decay S + K^T diag(suffix) Delta.
 // Adapted from Infernix (Ian Ranson and contributors), src/ops/linear_attention/gated_delta_net/chunked/,
 // Apache-2.0: see THIRD_PARTY_LICENSES.
+#include "wavefire/kernels/sigmoid.cuh"
 #include "wavefire/kernels/gdn_prompt.hpp"
 #include "wavefire/prefill/i8_rows.cuh"
 
@@ -62,7 +63,7 @@ __device__ __forceinline__ float round_as(float v, const __nv_bfloat16*) { retur
 template <class In>
 __device__ __forceinline__ float conv_silu(float v0, float v1, float v2, float x, const float (&w)[4]) {
     const float s = __fmaf_rn(x, w[3], __fmaf_rn(v2, w[2], __fmaf_rn(v1, w[1], __fmul_rn(v0, w[0]))));
-    return round_as(s / (1.0f + __expf(-s)), (const In*) nullptr);
+    return round_as(silu(s), (const In*) nullptr);
 }
 
 template <int G> struct PrepareShared {
@@ -408,7 +409,7 @@ __global__ void __launch_bounds__(kChunkThreads) gdn_chunk_kernel(
         for (int i = 0; i < 8; ++i) state[(size_t) (m * 16 + half + i) * rs + v_off] = st[m][i] * s;
 }
 
-__device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
+__device__ __forceinline__ float sigm(float x) { return wavefire::kernels::sigmoid(x); }
 
 // The output norm rmsnorm(o) * gamma * act(z) over each head's 128 columns, a block per token over all its heads, for
 // the out projection.  A warp takes a head at a time, lane l holding columns l, l + 32, l + 64 and l + 96; the sum of
@@ -530,7 +531,7 @@ __global__ void gdn_gates_kernel(const float* __restrict__ ab, const float* __re
     const int64_t t = i / HV, h = i % HV;
     const float v = ab[t * 2 * HV + h] + dt[h];
     gate[i] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
-    beta[i] = 1.0f / (1.0f + __expf(-ab[t * 2 * HV + HV + h]));
+    beta[i] = sigmoid(ab[t * 2 * HV + HV + h]);
 }
 // the history after the chunk: its last three inputs (the older history where the chunk is shorter than 3)
 template <class In, int HV>

@@ -1479,6 +1479,12 @@ add_executable(gdn_prompt_parity tests/kernels/gdn_prompt_parity.cpp)
 target_link_libraries(gdn_prompt_parity PRIVATE kernels ${_gpu_runtime_target})
 wavefire_gpu_test(NAME gdn_prompt_parity COMMAND gdn_prompt_parity)
 set_tests_properties(gdn_prompt_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# the hyper-connections' int8 products of a prompt, bitwise the general path's; --bench for the time of a call
+add_executable(hc_products_test tests/models/qwen4exp/prefill/hc_products_test.cpp)
+target_include_directories(hc_products_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+target_link_libraries(hc_products_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
+wavefire_gpu_test(NAME hc_products_test COMMAND hc_products_test)
+set_tests_properties(hc_products_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # the experts of a prompt against double, rows bitwise under another routing; --bench for the time of a layer
 add_executable(moe_fp4_batch_test tests/kernels/moe_fp4_batch_test.cpp)
 target_link_libraries(moe_fp4_batch_test PRIVATE prefill_fp4 ${_gpu_runtime_target})

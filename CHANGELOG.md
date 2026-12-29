@@ -17,6 +17,7 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Added
 
+- `--profile` shows the hyper-connections of a prompt in three stages: read, down and mix.
 - `--profile` logs where a prompt's time on the card goes, by stage, with the waits for expert copies apart. The stamps are taken by the card, so nothing waits for them.
 - Thinking that writes the same passage for the third time ends, and the model answers (`--thinking-loop-tokens`, on by default). Replayed over 1,425 saved thinking blocks (3.8 million tokens with copies), it ends 5 of Muse Glimmer and 7 of Qwen4. Eleven of the twelve wrote at most 25 new tokens after that point and the other 492 of 5,274. One loop of 10,751 tokens would have ended at 3,614. Two short Muse Glimmer loops, stopped by hand within 1,700 tokens, are too young for it.
 - The server log says so when an agent makes the same call with the same result three turns in a row.
@@ -60,6 +61,12 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Faster: Qwen4-35B-A3B
 
+- **GDN's recurrence takes 60% of its time in a prompt:** 268 to 160 ms at 16K tokens. The first token after 16K tokens comes after 2.20 s instead of 2.31, after 33K 4.45 instead of 4.67, two runs each.
+  - The 16 x 16 solve of each 16 tokens, and the products after it, were fused multiply-adds with three trips through shared memory. A lane already holds what the matrix instruction wants there, so they are two of them. A block takes a whole value head, where a cost model of an RTX 5090 chose the width before.
+  - The packets' triangular solve stays in registers. A call of 16,384 tokens: 10.8 to 7.4 ms.
+  - Nothing tested this kernel. `gdn_prompt_parity` compares it with the recurrence written out in double: rows and state are as far from it as before.
+- **Sigmoids on the prompt path take the card's reciprocal** instead of a correctly rounded division, one instruction for ten. The value is within one unit in the last place of FP32 and is rounded to 16 bits after. Part of the times above.
+- **The hyper-connections' int8 products have kernels of their own** where the bottleneck is 256 wide. Alone they are 27% and 21% faster with the same bits, and the FP32 rows between them are gone. On the RX 9060 XT the engine does not get faster by it: these stages wait for the memory.
 - **The sparse attention of a prompt takes 40% of its time.** 16K tokens: 2.77 to 2.31 s from the request to the first token, 33K: 5.8 to 4.7, two runs each. Its stage went from 746 to 281 ms at 16K and from 1,844 to 729 at 33K. A call of 2,048 queries over 32K cells: 20.7 to 9.1 ms.
   - With an NVFP4 cache it works in E4M3 on the 8-bit matrix instruction, as Muse Glimmer's prompt attention does. The queries fit in registers that way. Before, they were read from memory again for every 32 keys, four times as many bytes as the keys.
   - With int8 and FP16 caches it stays in FP16. The values are turned on their way into shared memory, and a stage's loads run beside the products of the one before: 15% faster with int8, 2 times with FP16, the same bits.

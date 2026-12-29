@@ -32,6 +32,13 @@ bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const
 /// without the FP32 gate rows in memory.  Any output may be null.
 void gr_up_mix_q(const float* lo, int8_t* lq, float* ls, const int8_t* wq, const float* ws, const uint16_t* R, const float* rs,
                  const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
+/// The same two steps and the down product before them for the active shape's bottleneck, where hc_products_fit(): the normed streams'
+/// int8 rows xq [T][D] (scales xs) down to the SiLU's int8 image, and that image up and into the mix. The same bits. `mixed` and
+/// `mixed16` may be null.
+bool hc_products_fit();
+void hc_down_q(const int8_t* xq, const float* xs, const int8_t* w, const float* ws, int8_t* lq, float* ls, int64_t T, void* stream);
+void hc_up_mix_q(const int8_t* lq, const float* ls, const int8_t* wq, const float* ws, const uint16_t* R, const float* rs, const float* w_norm,
+                 float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
 /// The 2048-wide shape's form on the pack's hc_fp8 rows: silu(lo / hc) as E4M3 codes lq [T][LR] (scale ls[t] = amax /
 /// 448, from the FP32 values), the up product against the E4M3 rows wq [D][LR] (BF16 row scales ws) on the FP8 tensor
 /// cores, and the mix as gr_up_mix_q's.

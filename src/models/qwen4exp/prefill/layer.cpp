@@ -101,6 +101,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                 err = "prefill: " + su + " is not a resident BF16 tensor of the hc shape";
                 return false;
             }
+        } else if (hc_products_fit()) {
+            hc_down_q((const int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), (const int8_t*) wd->i8, (const float*) wd->i8_scales,
+                      (int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), T, m.cs);
         } else {
             const Gemm::I8Out o{wd->i8, wd->i8_scales, LR, m.lo, 0};
             m.gemm.i8_multi(nullptr, 2, T, D, &o, 1);
@@ -122,6 +125,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             gr_up_mix_f8(m.lo, (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
                          (const uint8_t*) wu->data, (const uint16_t*) wu->fp8_scales, m.Rb, m.grs, (const float*) wn->data,
                          mixed32, mixed_bf, m.mixed_h, T, m.cs);
+        else if (hc_products_fit())
+            hc_up_mix_q((const int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs,
+                        (const float*) wn->data, mixed32, mixed_bf, m.mixed_h, T, m.cs);
         else
             gr_up_mix_q(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
                         (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs, (const float*) wn->data,
