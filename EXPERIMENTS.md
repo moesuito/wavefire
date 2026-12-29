@@ -84,7 +84,7 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Test:** `--ple-io ram` against `direct`, fresh text, two runs each.
 - **Numbers:** conversation 53 against 78-81 tokens/s, prose 68-70 against 81-83.
 - **Why it failed:** the table takes 10.7 GiB and left RAM for 1.9 GiB of experts instead of 5.6. The rest came from the SSD, which costs far more.
-- **Try again if:** the PC has 64 GB.
+- **Tried again with 64 GB:** it wins on new long prompts and changes nothing in writing. The numbers are in the [changelog](CHANGELOG.md).
 
 ### The wide output head past 32 columns
 - **Result:** slower there, so it stops at 32

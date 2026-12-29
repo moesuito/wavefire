@@ -35,7 +35,7 @@ Windows 11, memory at 2,800 MHz (about 2,500 stock), 29 December 2026. The promp
 
 - A Radeon RX 9000 card
 - Windows 11 and the [AMD HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) 7.2
-- 32 GB of RAM for Qwen4 on a 16 GB card
+- 32 GB of RAM for Qwen4 on a 16 GB card. With 64 GB and `--ple-io ram`, replies to long prompts end about a fifth sooner
 
 Linux builds, but nobody here tests it.
 
