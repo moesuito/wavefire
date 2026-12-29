@@ -52,6 +52,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- A round takes 1.0 ms less, 53.8 to 52.8 ms in conversation. The Hadamard transforms around a window's products run inside one wave each, without barriers or shared memory, and the attention's preparation takes the output of its product directly. Two runs each: conversation 71.0 and 72.4 to 72.4 and 73.4 tokens/s; structured text, one run, 285 to 288. Same bits.
 - **Replies are written 17 to 49% faster:** conversation 48.0 to 71.6 tokens/s, prose 37.1 to 52.5, structured text 235 to 276. Two runs each, by turns. At 100K tokens of context, one run each, 48.6 to 53.5 and 42.0 to 44.8 from the tree alone.
   - DFlash 2 verifies a tree of drafts again, now that the tree is right. The compiler had moved a lane shuffle into a branch, and the search took wrong nodes. The fixed tree keeps 3.97 tokens a window in conversation, where the likeliest path keeps 3.02. `--draft-tree` is gone, a lone conversation always takes the tree.
   - The product of the STQ weights is a new kernel. The weights go from memory straight to registers, and a slow 32-bit multiplication became two fast ones. The 52 layers' products take 35 ms a window instead of 49.

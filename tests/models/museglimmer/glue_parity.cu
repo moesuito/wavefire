@@ -242,7 +242,7 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
 // attn_prep from the product's rows (Prep::u) against stq_dense_out and attn_prep from q, k and v: the queries, the gate and
 // the cells written, in every cache format, for a window layer's ring and a global layer's cells
 void prep_fused(int rows, int window, mg::KvType kt, std::mt19937& g) {
-    constexpr int H = 52, KV = 4, hd = mg::kHeadDim, cap = 64;
+    constexpr int H = 32, KV = 2, hd = mg::kHeadDim, cap = 64;
     constexpr int64_t qd = H * hd, kd = KV * hd, QG = 2 * qd + 2 * kd;
     mg::Prep p;
     p.sh.n_head = H, p.sh.n_kv = KV, p.sh.rot = window > 0 ? 64 : 0, p.sh.window = window;
@@ -270,6 +270,7 @@ void prep_fused(int rows, int window, mg::KvType kt, std::mt19937& g) {
     for (int i = 0; i < 2; ++i) {
         mg::Prep one = p;
         one.q_out = q[i], one.kv.c[0].k = k[i], one.kv.c[0].v = v[i], one.kv.c[0].cap = cap;
+        if (kt != mg::KvType::F16) one.kv.c[0].cs = one.kv.c[0].vcs = mg::kv_cell_bytes(kt, KV, hd);
         if (i == 0) {
             mg::StqDenseMat m{};
             m.rows = QG, m.svh = ds;
