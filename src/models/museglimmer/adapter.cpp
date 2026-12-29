@@ -66,6 +66,7 @@ public:
     program::grammar::ReplyForm reply_form() const override {
         program::grammar::ReplyForm f;
         f.answer_header = " to=user<|message|>";
+        f.asides = {"self", "commentary"};
         return f;
     }
     PreTokenizer pretokenizer() const override { return {"museglimmer", pretok_museglimmer, true}; }

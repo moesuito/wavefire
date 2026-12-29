@@ -72,6 +72,37 @@ std::string ending(Replies& r, const std::vector<int32_t>& reply) {
     return refused(more) >= 0 ? "call" : "text";
 }
 
+// A JSON answer without tools: the message the server reads as the answer is held, whoever its header names.
+void test_json_answer(Replies& r) {
+    const ReplyForm saved = reply_form();
+    ReplyForm form;
+    form.answer_header = " to=user<|message|>";
+    form.asides = {"self", "commentary"};
+    set_reply_form(form);
+    const int64_t prompt[] = {2, 4};   // <|start|>assistant
+    const auto at = [&](std::vector<const char*> pieces) {
+        std::vector<int32_t> t;
+        for (const char* p : pieces) t.push_back(r.id(p));
+        std::string err;
+        Guard g(r.pv);
+        CHECK(g.begin(R"({"kind":"json_schema","schema":{"type":"integer"}})", prompt, 2, err) && g.on());
+        return g.scan(t.data(), (int) t.size(), 0);
+    };
+    for (const char* to : {"user", "fact"}) {
+        CHECK(at({" to=", to, "<|message|>", "5", "<|eot|>"}) == -1);
+        CHECK(at({" to=", to, "<|message|>", "q"}) == 3);
+        CHECK(at({" to=", to, " ", "<|message|>", "q"}) == 4);
+    }
+    CHECK(at({"<|message|>"}) == 0);           // a header that names nobody
+    CHECK(at({" to=", "<|message|>"}) == 1);
+    for (const char* to : {"self", "commentary"}) {
+        CHECK(at({" to=", to, "<|message|>", "q", "<|eom|>", "<|start|>", "assistant", " to=", "user", "<|message|>", "5", "<|eot|>"}) == -1);
+        CHECK(at({" to=", to, "<|message|>", "q", "<|eom|>", "<|start|>", "assistant", "<|message|>"}) == 7);
+        CHECK(at({" to=", to, "<|message|>", "q", "<|eom|>", "<|start|>", "assistant", " to=", "user", "<|message|>", "q"}) == 10);
+    }
+    set_reply_form(saved);
+}
+
 }  // namespace
 
 void guard_replies_cases() {
@@ -89,6 +120,7 @@ void guard_replies_cases() {
     Replies r;
     std::vector<std::vector<int32_t>> replies;
     for (const JsonValue& c : list->items) replies.push_back(r.ids(pieces_of(text_at(c, "reply"), file)));
+    r.ids({" to=", "user", "self", "commentary", "fact", " ", "5"});   // what test_json_answer() writes
     for (const bool anchored : {false, true}) {
         ToolForm form = atem_form();
         if (anchored) form.trigger_pattern = "<\\|message\\|>\\n?(<atem:function_calls>)";   // a tag that opens its message
@@ -102,6 +134,7 @@ void guard_replies_cases() {
             CHECK(got == want);
         }
     }
+    test_json_answer(r);
     set_tool_form(saved);
 }
 

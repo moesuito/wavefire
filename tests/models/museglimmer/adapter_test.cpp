@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
           "a call is held from its opening tag's first characters");
     check(tf.think_to == "self", "a message to self holds the thinking");
     check(a->reply_form().answer_header == " to=user<|message|>", "a JSON answer is held from the answer's message on");
+    check(a->reply_form().asides == std::vector<std::string>{"self", "commentary"}, "the thinking and an update are no answer");
     check(a->max_slots() > 1, "slots");
     {
         program::CommonOptions o;   // no pack: no drafter, so --spec falls back to plain decode

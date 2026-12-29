@@ -161,6 +161,7 @@ private:
     int32_t header_open_ = -1;              // hold_calls_: the control token a header follows (the last one of call_join)
     std::string role_;                      // hold_calls_: what a header may start with before its recipient (<start>role to=)
     bool hold_calls_ = false;               // the form has a call_start: a call is held from its message's start
+    bool hold_answer_ = false;              // a JSON answer after a header: every message that is read as the answer is held
     bool text_only_ = false;     // no grammar and no calls: every block of a reply of blocks is a text block
     bool allow_think_ = true;    // a reply of blocks may think
     int64_t windows_ = 0, misses_ = 0, fallbacks_ = 0, drafts_pruned_ = 0, drafts_proposed_ = 0, ns_ = 0;

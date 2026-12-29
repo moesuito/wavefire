@@ -232,7 +232,10 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
     first_mask_.clear();
     state_.after_header = n_prompt > 0 && prompt[n_prompt - 1] == pv_.block_header;
     has_grammar_ = (bool) rg.grammar;
-    hold_calls_ = has_grammar_ && !tool_form().call_start.empty() && pv_.header_end >= 0 && !call_names_.empty();
+    const std::string& answer_header = reply_form().answer_header;
+    hold_answer_ = has_grammar_ && !answer_header.empty() &&
+                   std::find(rg.triggers.words.begin(), rg.triggers.words.end(), answer_header) != rg.triggers.words.end();
+    hold_calls_ = has_grammar_ && !tool_form().call_start.empty() && pv_.header_end >= 0 && (!call_names_.empty() || hold_answer_);
     header_open_ = -1;
     role_.clear();
     if (hold_calls_) {
@@ -336,7 +339,10 @@ Guard::Hold Guard::hold_call(State& s, int32_t token, const std::string& b) cons
         if (!to.empty()) s.draft = to == form.think_to ? Draft::text : Draft::none;
         else if (s.draft != Draft::none) s.draft = Draft::text;   // a bare header end stays in the same message
         const auto tool = std::find(call_names_.begin(), call_names_.end(), to);
-        return tool != call_names_.end() && s.st.start(form.call_head + *tool + form.call_join_end) ? Hold::started : Hold::pass;
+        if (tool != call_names_.end()) return s.st.start(form.call_head + *tool + form.call_join_end) ? Hold::started : Hold::pass;
+        const std::vector<std::string>& asides = reply_form().asides;
+        if (!hold_answer_ || to.empty() || std::find(asides.begin(), asides.end(), to) != asides.end()) return Hold::pass;
+        return s.st.start(reply_form().answer_header) ? Hold::started : Hold::pass;
     }
     if (framing) return Hold::pass;
     if (tag_after_draft(s, b)) return Hold::refused;

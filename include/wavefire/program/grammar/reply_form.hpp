@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace wavefire::program::grammar {
 
@@ -18,6 +19,9 @@ struct ReplyForm {
     /// A reply of messages, each with its recipient in front: the text that opens the answer's message. The grammar of a
     /// JSON answer starts there, so the thinking and the headers before it are the model's own.
     std::string answer_header = "";
+    /// With answer_header: the recipients whose messages are no answer (the thinking, an update). A message to anyone else
+    /// but a tool is read as the answer, so a JSON answer's grammar starts there too.
+    std::vector<std::string> asides = {};
 };
 
 /// The running model's form (the default until a model sets its own); vocab_from_pack reads it.
