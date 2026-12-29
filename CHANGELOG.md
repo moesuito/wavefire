@@ -10,10 +10,10 @@ Where both models are on the evening of 29 December 2026, `--kv nvfp4`, tokens/s
 
 | | Prompt of 16K, to the first token | Code | Conversation | Prose | Structured text |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B | 7,543 to 7,635 | 179, 176, 181 | 119 to 127 | 104 | 305 |
-| Muse Glimmer 1.5 30B | 1,599 and 1,605 | 146, 133, 134 | 73.2 and 73.3 | 55.3 and 55.4 | 293 and 294 |
+| Qwen4-35B-A3B | 7,543 to 7,635 | 179, 176, 181 | 121, 128, 124 | 104 | 305 |
+| Muse Glimmer 1.5 30B | 1,599 and 1,605 | 146, 133, 134 | 73.7, 74.0, 75.9 | 55.3 and 55.4 | 293 and 294 |
 
-Qwen4 has 64 GB of RAM and `--ple-io ram`. The three runs of code are three seeds.
+Qwen4 has 64 GB of RAM and `--ple-io ram`. The three runs of code and conversation are three seeds, and the README has their mean.
 
 ### Added
 
