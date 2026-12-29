@@ -83,6 +83,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                         (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs);
         }
         normed = false;
+        mark("hyper-connection read");
         if (f8) {
             wavefire::kernels::Fp8A8Gemm fg;
             fg.x = (const uint8_t*) m.gemm.i8_plane();
@@ -100,10 +101,14 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                 err = "prefill: " + su + " is not a resident BF16 tensor of the hc shape";
                 return false;
             }
+        } else if (hc_products_fit()) {
+            hc_down_q((const int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), (const int8_t*) wd->i8, (const float*) wd->i8_scales,
+                      (int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), T, m.cs);
         } else {
             const Gemm::I8Out o{wd->i8, wd->i8_scales, LR, m.lo, 0};
             m.gemm.i8_multi(nullptr, 2, T, D, &o, 1);
         }
+        mark("hyper-connection down");
         // the attention half reads only the BF16 and FP16 images of the mixed rows; the block drafter's taps of layer
         // l - 1 are this layer's block input, so at their layer the fp32 rows too
         int tap = -1;
@@ -120,6 +125,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             gr_up_mix_f8(m.lo, (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
                          (const uint8_t*) wu->data, (const uint16_t*) wu->fp8_scales, m.Rb, m.grs, (const float*) wn->data,
                          mixed32, mixed_bf, m.mixed_h, T, m.cs);
+        else if (hc_products_fit())
+            hc_up_mix_q((const int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs,
+                        (const float*) wn->data, mixed32, mixed_bf, m.mixed_h, T, m.cs);
         else
             gr_up_mix_q(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
                         (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs, (const float*) wn->data,
@@ -132,13 +140,13 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!gdn(v)) return false;
         } else if (half == 0) {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!qsa(v)) return false;
         } else {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!moe(l, v)) return false;
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R

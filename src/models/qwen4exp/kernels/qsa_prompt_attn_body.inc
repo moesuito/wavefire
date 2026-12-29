@@ -650,7 +650,7 @@ __device__ __forceinline__ void nv4_v_frag(uint32_t w0, uint32_t w1, int h, __ha
 // expression, so the same bits. One definition for the merge epilogue and for ROT's, which gates after the
 // rotation back.
 __device__ __forceinline__ uint16_t gate_out(float x, float y) {
-    return __half_as_ushort(__float2half_rn(x * (1.0f / (1.0f + expf(-y)))));
+    return __half_as_ushort(__float2half_rn(x * sigmoid(y)));
 }
 
 // GATE: the output gated by sigmoid of q_full's gate half and rounded to FP16 bits (gate_attn's expression) into o16, in

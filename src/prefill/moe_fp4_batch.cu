@@ -6,6 +6,7 @@
 // NVFP4 has a scale each 16 values. Applied to the products, the scales take longer than the matrix instruction, so the weights
 // take theirs on the way into shared memory, as E4M3: half of the E2M1 magnitudes are powers of two and stay exact, 1.5, 3 and 6
 // round to 3 bits. That moves a weight by 2% of the rms. The activations keep 3 bits of mantissa where NVFP4 has one.
+#include "wavefire/kernels/sigmoid.cuh"
 #include "wavefire/prefill/moe_fp4.hpp"
 
 #include "wavefire/kernels/bf16_bits.hpp"
@@ -193,7 +194,7 @@ __global__ __launch_bounds__(256) void batch_gate_up_kernel(const Batch b) {
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 const float g = acc[i][j][r] * (x * sg);
-                h[j] = g / (1.f + __expf(-g)) * (acc[i][4 + j][r] * (x * su));
+                h[j] = kernels::silu(g) * (acc[i][4 + j][r] * (x * su));
             }
 #pragma unroll
             for (int s = 0; s < 2; ++s) {

@@ -8,6 +8,7 @@
 // (QK = K * Q^T, PV = V^T * P). The union is built in ascending block order with a bitmap (deterministic) in place of
 // NInfer's hash table. A tile whose union passes the cap (ULIMIT blocks, or less) takes NInfer's split-D kernel instead,
 // per query.
+#include "wavefire/kernels/sigmoid.cuh"
 #include "wavefire/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "wavefire/models/qwen4exp/kernels/qsa.hpp"
 #include "wavefire/log.hpp"
@@ -360,7 +361,7 @@ __device__ __forceinline__ void union_rows(float __attribute__((ext_vector_type(
                 uint16_t out8[8];
 #pragma unroll
                 for (int i = 0; i < 8; ++i) {
-                    const __half gx = __float2half_rn((acc[n][i] * inv) * (1.0f / (1.0f + expf(-g8[i]))));
+                    const __half gx = __float2half_rn((acc[n][i] * inv) * sigmoid(g8[i]));
                     pmax = fmaxf(pmax, fabsf(__half2float(gx)));
                     out8[i] = __half_as_ushort(gx);
                 }
@@ -1189,7 +1190,7 @@ __global__ void __launch_bounds__(256, 2)
             unsigned short r16[8];
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                const __half g = __float2half_rn(v[i] * (1.0f / (1.0f + expf(-gg[i]))));
+                const __half g = __float2half_rn(v[i] * sigmoid(gg[i]));
                 pmax = fmaxf(pmax, fabsf(__half2float(g)));
                 r16[i] = __half_as_ushort(g);
             }

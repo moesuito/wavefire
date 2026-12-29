@@ -27,7 +27,7 @@ __device__ __forceinline__ uint16_t bf_lo(float f, uint16_t hi) { return bf(f - 
 __device__ __forceinline__ float bfv(uint16_t h) { return __uint_as_float((uint32_t) h << 16); }
 __device__ __forceinline__ float rv(float x) { return x; }
 __device__ __forceinline__ float rv(uint16_t x) { return bfv(x); }
-__device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
+__device__ __forceinline__ float sigm(float x) { return wavefire::kernels::sigmoid(x); }
 __device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__float2half_rn(f)); }
 // A SwiGLU product for an FP16 GEMM: saturated, so a token with a massive activation cannot turn into inf and then
 // NaN in the down projection (decode's q8_1 has room to ~8e6; FP16 ends at 65504).  A NaN stays NaN (fminf/fmaxf
@@ -329,7 +329,7 @@ __global__ void gr_silu_q_kernel(const float* __restrict__ lo, int8_t* __restric
 #pragma unroll
     for (int i = 0; i < PER; ++i) {
         const float x = lo[t * LR + i * 32 + lane] / (float) HC;
-        const float y = x / (1.0f + __expf(-x));
+        const float y = wavefire::kernels::silu(x);
         v[i] = F8 ? y : __uint_as_float((uint32_t) bf(y) << 16);
         amax = fmaxf(amax, fabsf(v[i]));
     }
@@ -524,7 +524,7 @@ __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restric
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const float x = lo[i] / (float) HC;
-    const float v = x / (1.0f + __expf(-x));
+    const float v = wavefire::kernels::silu(x);
     const uint16_t h = bf(v);
     lo16[i] = h;
     if (lo16_lo) lo16_lo[i] = bf_lo(v, h);
@@ -628,8 +628,8 @@ __global__ void swiglu_il_kernel(const float* __restrict__ gu, uint16_t* __restr
     const int64_t i2 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i2 >= (n * FF) / 2) return;
     const float4 v = reinterpret_cast<const float4*>(gu)[i2];
-    const uint16_t h0 = hf_sat(v.x / (1.0f + __expf(-v.x)) * v.y);
-    const uint16_t h1 = hf_sat(v.z / (1.0f + __expf(-v.z)) * v.w);
+    const uint16_t h0 = hf_sat(wavefire::kernels::silu(v.x) * v.y);
+    const uint16_t h1 = hf_sat(wavefire::kernels::silu(v.z) * v.w);
     reinterpret_cast<uint32_t*>(h16)[i2] = (uint32_t) h0 | ((uint32_t) h1 << 16);
 }
 struct SwigluIlBatch {
@@ -651,10 +651,10 @@ __global__ void swiglu_il_fp8_grouped_kernel(SwigluIlFp8Batch b, int nkb) {
     const int64_t base = wb * 128 + lane * 4;
     const float4 v0 = reinterpret_cast<const float4*>(b.gu[idx])[base / 2];
     const float4 v1 = reinterpret_cast<const float4*>(b.gu[idx])[base / 2 + 1];
-    const float f0 = __half2float(__ushort_as_half(hf_sat(v0.x / (1.0f + __expf(-v0.x)) * v0.y)));
-    const float f1 = __half2float(__ushort_as_half(hf_sat(v0.z / (1.0f + __expf(-v0.z)) * v0.w)));
-    const float f2 = __half2float(__ushort_as_half(hf_sat(v1.x / (1.0f + __expf(-v1.x)) * v1.y)));
-    const float f3 = __half2float(__ushort_as_half(hf_sat(v1.z / (1.0f + __expf(-v1.z)) * v1.w)));
+    const float f0 = __half2float(__ushort_as_half(hf_sat(wavefire::kernels::silu(v0.x) * v0.y)));
+    const float f1 = __half2float(__ushort_as_half(hf_sat(wavefire::kernels::silu(v0.z) * v0.w)));
+    const float f2 = __half2float(__ushort_as_half(hf_sat(wavefire::kernels::silu(v1.x) * v1.y)));
+    const float f3 = __half2float(__ushort_as_half(hf_sat(wavefire::kernels::silu(v1.z) * v1.w)));
     float amax = fmaxf(fmaxf(fabsf(f0), fabsf(f1)), fmaxf(fabsf(f2), fabsf(f3)));
     amax = fmaxf(amax, __shfl_xor(amax, 16, 32));
     amax = fmaxf(amax, __shfl_xor(amax, 8, 32));
@@ -707,16 +707,16 @@ __global__ void swiglu_il_grouped_kernel(SwigluIlBatch b) {
     if (i2 + 1 < n2) {
         const float4 v0 = reinterpret_cast<const float4*>(b.gu[idx])[i2];
         const float4 v1 = reinterpret_cast<const float4*>(b.gu[idx])[i2 + 1];
-        const uint16_t h0 = hf_sat(v0.x / (1.0f + __expf(-v0.x)) * v0.y);
-        const uint16_t h1 = hf_sat(v0.z / (1.0f + __expf(-v0.z)) * v0.w);
-        const uint16_t h2 = hf_sat(v1.x / (1.0f + __expf(-v1.x)) * v1.y);
-        const uint16_t h3 = hf_sat(v1.z / (1.0f + __expf(-v1.z)) * v1.w);
+        const uint16_t h0 = hf_sat(wavefire::kernels::silu(v0.x) * v0.y);
+        const uint16_t h1 = hf_sat(wavefire::kernels::silu(v0.z) * v0.w);
+        const uint16_t h2 = hf_sat(wavefire::kernels::silu(v1.x) * v1.y);
+        const uint16_t h3 = hf_sat(wavefire::kernels::silu(v1.z) * v1.w);
         reinterpret_cast<uint2*>(b.h16[idx])[i4] =
             make_uint2((uint32_t) h0 | ((uint32_t) h1 << 16), (uint32_t) h2 | ((uint32_t) h3 << 16));
     } else if (i2 < n2) {
         const float4 v = reinterpret_cast<const float4*>(b.gu[idx])[i2];
-        const uint16_t h0 = hf_sat(v.x / (1.0f + __expf(-v.x)) * v.y);
-        const uint16_t h1 = hf_sat(v.z / (1.0f + __expf(-v.z)) * v.w);
+        const uint16_t h0 = hf_sat(wavefire::kernels::silu(v.x) * v.y);
+        const uint16_t h1 = hf_sat(wavefire::kernels::silu(v.z) * v.w);
         reinterpret_cast<uint32_t*>(b.h16[idx])[i2] = (uint32_t) h0 | ((uint32_t) h1 << 16);
     }
 }
@@ -734,7 +734,7 @@ __global__ void __launch_bounds__(128) swiglu_pair_i8_kernel(const uint16_t* __r
         const float ga[4] = {bfv((uint16_t) a.x), bfv((uint16_t) (a.x >> 16)), bfv((uint16_t) a.y), bfv((uint16_t) (a.y >> 16))};
         const float ub[4] = {bfv((uint16_t) b.x), bfv((uint16_t) (b.x >> 16)), bfv((uint16_t) b.y), bfv((uint16_t) (b.y >> 16))};
 #pragma unroll
-        for (int j = 0; j < 4; ++j) v[j] = __half2float(__ushort_as_half(hf_sat(ga[j] / (1.0f + __expf(-ga[j])) * ub[j])));
+        for (int j = 0; j < 4; ++j) v[j] = __half2float(__ushort_as_half(hf_sat(wavefire::kernels::silu(ga[j]) * ub[j])));
     };
     float amax = 0.0f;
     for (int64_t c = threadIdx.x * 4; c < width; c += 128 * 4) {
@@ -943,7 +943,7 @@ __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __res
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= T * NH * 256) return;
     const int64_t t = i / (NH * 256), h = (i / 256) % NH, d = i % 256;
-    o16[i] = hf(a[i] * (1.0f / (1.0f + expf(-qf[t * NH * 512 + h * 512 + 256 + d]))));
+    o16[i] = hf(a[i] * wavefire::kernels::sigmoid(qf[t * NH * 512 + h * 512 + 256 + d]));
 }
 
 // one block per (token, kv head, 64-value group); 64 threads. KV streaming: the pool page only if the block is

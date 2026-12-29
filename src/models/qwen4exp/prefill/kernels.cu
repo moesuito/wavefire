@@ -1,4 +1,5 @@
 // src/models/qwen4exp/prefill/kernels.cu - see include/wavefire/models/qwen4exp/prefill/kernels.hpp.
+#include "wavefire/kernels/sigmoid.cuh"
 #include "wavefire/models/qwen4exp/prefill/kernels.hpp"
 #include "wavefire/models/qwen4exp/kernels/mrope.hpp"
 #include "wavefire/models/qwen4exp/kernels/router_top10.hpp"

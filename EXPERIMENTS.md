@@ -94,6 +94,22 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** it reads the weights again for every 16 columns.
 - **Try again if:** a tile holds more columns.
 
+### Slices of the prompt in the Infinity Cache, for Qwen4
+- **Result:** slower
+- **Idea:** the last cache reads at about 1,000 GB/s up to 32 MB where the memory gives 353. Basalt cuts GDN's prompt recurrence so that a slice's packets and rows stay in the L2 from one kernel to the next (commit `069d0379b`). The same for the hyper-connections, whose streams are read twice.
+- **Test:** `gdn_prompt_parity --bench` at 16,384 tokens, two rounds, with and without one place for all slices' rows. The hyper-connections in the engine, `--profile` at 16K tokens.
+- **Numbers:** recurrence whole 7.55 ms; slices of 160 tokens (8 MB) 9.5, 304 (16 MB) 8.6, 448 (24 MB) 8.2, 1,024 7.8, 4,096 7.6. One place for the rows changes nothing. Hyper-connections whole 518 ms; slices of 2,048 tokens 525, 1,024 523, 512 607.
+- **Why it failed:** neither waits for memory where the slices would help. The recurrence takes as long with its loads from a few cached chunks. A slice costs it 19 us to start and to end. The hyper-connections' read is bound by memory, but it is the first to touch its rows; the two products after it are bound by their own work, and short slices push one of them onto a slower kernel.
+- **Try again if:** those products get so fast that they wait for the streams.
+
+### A wider int8 product for Qwen4's prompt projections
+- **Result:** slower, or no gain
+- **Idea:** 128 tokens by 256 weight rows refill shared memory less often for each product than today's 128 by 128. That won 14% for Muse Glimmer.
+- **Test:** `i8_gemm_epilogue_test --bench`, the int8 products of a 16,739-token prompt.
+- **Numbers:** today 544 ms. With 8 waves of 32 x 128 a block 654, with 16 waves of 32 x 64 it is 550.
+- **Why it failed:** a wave of 32 x 128 takes 246 registers, so one block fits on a compute unit where two did. With 16 waves the products only do as well as before.
+- **How far the card goes:** the matrix instruction alone reaches 168 TFLOP/s in FP8 and 194 in INT8 on random operands, 149 and 152 with the operands read from shared memory, and 105 and 114 when shared memory is refilled from the cache for every 64 values, as a product has to. FP16: 99, 79 and 42. With zeros for operands the first two come out higher, 186 and 187 in FP8. The projections run at 82 to 100.
+
 ### Qwen4's prompt attention in FP16, with the queries closer
 - **Result:** slower
 - **Idea:** the queries are read again for every 32 keys, which is most of the traffic. Keep them in registers or in shared memory.
