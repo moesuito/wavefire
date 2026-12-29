@@ -79,10 +79,10 @@ struct Fp4Ptrs {
     int32_t *toh, *rel;
 };
 struct Fp4FusedPtrs {
-    uint8_t *a4x, *a4h;
-    float *gsx, *gsh;
-    void* grp;
-    int32_t *tile_off, *blk_off, *blk_gate;
+    uint8_t* x8;       // the tokens' codes and scales, in Xq
+    float* x_scale;
+    void* grp;         // the grouping and block tables, in GU
+    int32_t *tile_off, *blk_off;
 };
 // Where the FP4 path's tables sit in Xq (the layer's token planes) and Hq (a group's H), as moe_bufs sized them.
 
@@ -116,6 +116,6 @@ size_t fp4_h_bytes(size_t rows);
 bool fp4_every_layer();
 size_t group_rows_cap(size_t T);
 Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t n_expert);
-Fp4FusedPtrs fp4_fused_ptrs(void* xq, void* hq, void* gu, int64_t T, int64_t n_expert);
+Fp4FusedPtrs fp4_fused_ptrs(void* xq, void* gu, int64_t T, int64_t n_expert);
 
 }  // namespace wavefire::prefill::detail

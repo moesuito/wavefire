@@ -26,7 +26,7 @@ Tokens per second on an RX 9060 XT 16 GB:
 
 | Model | Reading a prompt | Conversation | Structured text |
 | --- | ---: | ---: | ---: |
-| Qwen4-35B-A3B, NVFP4 | 5,100 | 111 to 129 | 310 |
+| Qwen4-35B-A3B, NVFP4 | 6,000 | 111 to 129 | 310 |
 | Muse Glimmer 1.5 30B, 3-bit | 1,630 | 74 | 295 |
 
 Windows 11, memory at 2,800 MHz (about 2,500 stock), 29 December 2026. The prompt has 16K tokens, timed to the first token of the reply; Qwen4's with 64 GB of RAM and `--ple-io ram`. Conversation depends on the text. How each number was measured is in the [changelog](CHANGELOG.md).

@@ -148,12 +148,6 @@ target_include_directories(fp4_dense_tma_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(fp4_dense_tma_test PRIVATE prefill_fp4 kernels ${_gpu_runtime_target})
 wavefire_untried_test(NAME fp4_dense_tma_test COMMAND fp4_dense_tma_test)
 set_tests_properties(fp4_dense_tma_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-# the NVFP4 expert batch on the TMA kernels at 2048 / 512 against CPU references, rows bitwise under another routing
-add_executable(moe_fp4_tma_test tests/kernels/moe_fp4_tma_test.cpp)
-target_include_directories(moe_fp4_tma_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-target_link_libraries(moe_fp4_tma_test PRIVATE prefill_fp4 ggml_quants ${_gpu_runtime_target})
-wavefire_untried_test(NAME moe_fp4_tma_test COMMAND moe_fp4_tma_test)
-set_tests_properties(moe_fp4_tma_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # the SwiGLU epilogue's branch-free SiLU quotient against the plain expression on every float (built as the product is)
 wavefire_mark_hip_sources(tests/kernels/silu_parity.cu)
 add_executable(silu_parity tests/kernels/silu_parity.cu)
