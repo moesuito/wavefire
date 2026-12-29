@@ -246,55 +246,89 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
 
-__global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict__ part_acc,
-                                                        const float* __restrict__ part_m,
-                                                        const float* __restrict__ part_l, int n_chunks,
-                                                        float* __restrict__ attn, long long scratch_stride = 0,
-                                                        const float* __restrict__ q_full = nullptr,
-                                                        float* __restrict__ attn_gated = nullptr,
-                                                        void* __restrict__ xq = nullptr) {
+// A query head a wave, eight values a lane (value 32 j + lane in j): the head's chunks in chunk order, eight in flight, then
+// all that follows them: the turn back of a rotated cache's output (the same Hadamard), the gate, the q8_1 rows.
+__global__ void __launch_bounds__(THREADS) attn_merge_kernel(const float* __restrict__ part_acc, const float* __restrict__ part_m,
+                                                             const float* __restrict__ part_l, int n_chunks, int n_head,
+                                                             float* __restrict__ attn, long long scratch_stride, bool rotated,
+                                                             const float* __restrict__ q_full, float* __restrict__ attn_gated,
+                                                             void* __restrict__ xq) {
+    constexpr int B = 8, N = HD / 32;
+    const int h = (int) blockIdx.x * WARPS + (int) (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (h >= n_head) return;
     part_acc += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_m += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_l += (size_t) blockIdx.y * (size_t) scratch_stride;
-    attn += (size_t) blockIdx.y * (size_t) gridDim.x * HD;
-    const int h = blockIdx.x;                 // global query head
-    const int kvh = h / G, hl = h % G;
-    const int d = threadIdx.x;
+    const size_t gh = (size_t) blockIdx.y * (size_t) n_head + (size_t) h;
+    const uint32_t s0 = (uint32_t) (h / G * n_chunks) * G + (uint32_t) (h % G);
     float M = -FLT_MAX;
-    for (int c = 0; c < n_chunks; ++c) M = fmaxf(M, part_m[(kvh * n_chunks + c) * G + hl]);
-    float L = 0.0f, acc = 0.0f;
-    for (int c = 0; c < n_chunks; ++c) {
-        const int slot = kvh * n_chunks + c;
-        const float m = part_m[slot * G + hl];
-        if (m == -FLT_MAX) continue;
-        const float w = __expf(m - M);
-        L = fmaf(part_l[slot * G + hl], w, L);
-        acc = fmaf(part_acc[((size_t) slot * G + hl) * HD + d], w, acc);
+    for (int c = 0; c < n_chunks; c += B) {
+        float m[B];
+#pragma unroll
+        for (int k = 0; k < B; ++k) m[k] = part_m[s0 + (uint32_t) min(c + k, n_chunks - 1) * G];
+#pragma unroll
+        for (int k = 0; k < B; ++k) M = fmaxf(M, m[k]);
     }
-    const float out = L > 0.0f ? acc / L : 0.0f;
-    attn[(size_t) h * HD + d] = out;
-    if (q_full != nullptr && attn_gated != nullptr) {
-        const size_t gh = (size_t) blockIdx.y * (size_t) gridDim.x + (size_t) h;
-        const float raw = q_full[gh * (2 * HD) + HD + d];
-        const float gv = out * (1.0f / (1.0f + expf(-raw)));
-        attn_gated[gh * HD + d] = gv;
-        if (xq != nullptr) {
-            wavefire::kernels::q8_1_store_fm(gv, static_cast<wavefire::kernels::Q81Fm*>(xq),
-                                           (gh * HD + (size_t) d) / 32, d & 31);
+    float L = 0.0f, o[N];
+#pragma unroll
+    for (int j = 0; j < N; ++j) o[j] = 0.0f;
+    for (int c = 0; c < n_chunks; c += B) {
+        float m[B], l[B], a[B][N];
+#pragma unroll
+        for (int k = 0; k < B; ++k) {
+            const uint32_t s = s0 + (uint32_t) min(c + k, n_chunks - 1) * G;
+            m[k] = part_m[s];
+            l[k] = part_l[s];
+#pragma unroll
+            for (int j = 0; j < N; ++j) a[k][j] = part_acc[s * (uint32_t) HD + (uint32_t) (32 * j + lane)];
         }
+#pragma unroll
+        for (int k = 0; k < B; ++k) {
+            const bool ok = c + k < n_chunks && m[k] != -FLT_MAX;
+            const float w = __expf(m[k] - M), Ln = fmaf(l[k], w, L);
+            L = ok ? Ln : L;
+#pragma unroll
+            for (int j = 0; j < N; ++j) {
+                const float n = fmaf(a[k][j], w, o[j]);
+                o[j] = ok ? n : o[j];
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < N; ++j) o[j] = L > 0.0f ? o[j] / L : 0.0f;
+    if (rotated) wavefire::kernels::fwht256_regs(o, lane, 1.0f / 16.0f);
+    if (q_full == nullptr) {
+#pragma unroll
+        for (int j = 0; j < N; ++j) attn[gh * HD + (size_t) (32 * j + lane)] = o[j];
+        return;
+    }
+    float raw[N];
+#pragma unroll
+    for (int j = 0; j < N; ++j) raw[j] = q_full[gh * (2 * HD) + HD + (size_t) (32 * j + lane)];
+#pragma unroll
+    for (int j = 0; j < N; ++j) {
+        const float gv = o[j] * (1.0f / (1.0f + expf(-raw[j])));
+        attn_gated[gh * HD + (size_t) (32 * j + lane)] = gv;
+        if (xq != nullptr) wavefire::kernels::q8_1_store_fm(gv, static_cast<wavefire::kernels::Q81Fm*>(xq), gh * N + (size_t) j, lane);
     }
 }
 
-#if Q4_GFX11_MOE
-#include "qsa_dec_gfx11.inc"
+#if Q4_STAGED
+#include "qsa_decode_staged.inc"
 #endif
 #define ATTN_CHUNK(M) attn_chunk_kernel<M>
+
+void launch_merge(const float* part_acc, const float* part_m, const float* part_l, int n_chunks, const QsaShapes& s, int64_t n_q, float* attn,
+                  long long stride, bool rotated, const float* q_full, float* attn_gated, void* xq, cudaStream_t st) {
+    attn_merge_kernel<<<dim3((unsigned) ((s.n_head + WARPS - 1) / WARPS), (unsigned) n_q), THREADS, 0, st>>>(
+        part_acc, part_m, part_l, n_chunks, (int) s.n_head, attn, stride, rotated, q_full, attn_gated, xq);
+}
 
 }  // namespace
 
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
-                           const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr) {
+                           const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr, bool rotated = false) {
     if (n_q <= 0) return;
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
         !pools.page_table || n_q > 65535) {
@@ -313,15 +347,13 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     const float scale = 1.0f / sqrtf((float) HD);
     const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     cudaStream_t st = (cudaStream_t) stream;
-#if Q4_GFX11_MOE
-    const int g11 = qsa_g11_on();
-    const bool g11_c = (g11 & 1) != 0 && (kv_mode == 1 || kv_mode == 4);
-    if (g11_c && kv_mode == 1)
-        qsa_g11_chunk_kernel<1><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
-                                                          part_acc, part_m, part_l, n_chunks, (int) cap, stride);
-    else if (g11_c)
-        qsa_g11_chunk_kernel<4><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
-                                                          part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+#if Q4_STAGED
+    if (kv_mode == 1)
+        qsa_staged_chunk_kernel<1><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                                                             part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+    else if (kv_mode == 4)
+        qsa_staged_chunk_kernel<4><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                                                             part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     else
 #endif
     if (kv_mode == 7)
@@ -342,14 +374,7 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     else
         ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
-#if Q4_GFX11_MOE
-    if ((g11 & 2) != 0)
-        qsa_g11_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn,
-                                                                                        stride, q_full, attn_gated, xq);
-    else
-#endif
-    attn_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks,
-                                                                                  attn, stride, q_full, attn_gated, xq);
+    launch_merge(part_acc, part_m, part_l, n_chunks, s, n_q, attn, stride, rotated, q_full, attn_gated, xq, st);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         wavefire::log::error("wavefire", "qsa_decode_attn_batch: %s", cudaGetErrorString(e));
@@ -375,8 +400,7 @@ void qsa_decode_attn_seg_k8v5(const float* q, const QsaSegTable& t, const int32_
     cudaStream_t st = (cudaStream_t) stream;
     attn_chunk_kernel<7, true><<<grid, THREADS, 0, st>>>(q, QsaAttnPools{}, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                          scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride, t);
-    attn_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks,
-                                                                                  attn, stride);
+    launch_merge(part_acc, part_m, part_l, n_chunks, s, n_q, attn, stride, false, nullptr, nullptr, nullptr, st);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         wavefire::log::error("wavefire", "qsa_decode_attn_seg_k8v5: %s", cudaGetErrorString(e));
@@ -433,7 +457,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     else
         ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    attn_merge_kernel<<<(unsigned) s.n_head, HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn);
+    launch_merge(part_acc, part_m, part_l, n_chunks, s, 1, attn, 0, false, nullptr, nullptr, nullptr, st);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         wavefire::log::error("wavefire", "qsa_decode_attn: %s", cudaGetErrorString(e));

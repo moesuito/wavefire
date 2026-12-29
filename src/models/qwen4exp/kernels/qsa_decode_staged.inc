@@ -1,21 +1,21 @@
-// qsa_dec_gfx11.inc - the decode attention of a sparse layer for gfx11 (included by qsa_decode_attn_body.inc, G = 8).
-// The same sums in the same order as attn_chunk_kernel / attn_merge_kernel, so the same bits; only the waiting is gone: a
-// wave asks for all its cells before it computes, and the lane sums of eight heads are folded together.
+// qsa_decode_staged.inc - a chunk of the decode attention for eight query heads a key head, int8 and NVFP4 caches (included
+// by qsa_decode_attn_body.inc). The same sums in the same order as attn_chunk_kernel, so the same bits, without its waits:
+// a wave asks for all its cells before it computes, and the lane sums of eight heads are folded together.
 
 // eight heads' lane sums at once: lanes swap halves, so 7 exchanges stand for 24; then lanes 4h .. 4h+3 hold head h.
 // Two more levels fold four cells the same way: lane 4h + i ends with head h of cell i.
-__device__ __forceinline__ float qsa_g11_swap(float a, float b, int o, int lane) {
+__device__ __forceinline__ float qsa_staged_swap(float a, float b, int o, int lane) {
     const bool up = (lane & o) != 0;
     return (up ? b : a) + __shfl_xor_sync(0xffffffffu, up ? a : b, o);
 }
-__device__ __forceinline__ float qsa_g11_heads(const float* s, int lane) {
-    const float a = qsa_g11_swap(s[0], s[4], 16, lane), b = qsa_g11_swap(s[1], s[5], 16, lane), c = qsa_g11_swap(s[2], s[6], 16, lane),
-                d = qsa_g11_swap(s[3], s[7], 16, lane);
-    return qsa_g11_swap(qsa_g11_swap(a, c, 8, lane), qsa_g11_swap(b, d, 8, lane), 4, lane);
+__device__ __forceinline__ float qsa_staged_heads(const float* s, int lane) {
+    const float a = qsa_staged_swap(s[0], s[4], 16, lane), b = qsa_staged_swap(s[1], s[5], 16, lane), c = qsa_staged_swap(s[2], s[6], 16, lane),
+                d = qsa_staged_swap(s[3], s[7], 16, lane);
+    return qsa_staged_swap(qsa_staged_swap(a, c, 8, lane), qsa_staged_swap(b, d, 8, lane), 4, lane);
 }
 
 template <int KV_MODE>
-__global__ void __launch_bounds__(THREADS) qsa_g11_chunk_kernel(const float* __restrict__ q, QsaAttnPools p,
+__global__ void __launch_bounds__(THREADS) qsa_staged_chunk_kernel(const float* __restrict__ q, QsaAttnPools p,
                                                             const int32_t* __restrict__ ids, const int32_t* __restrict__ step,
                                                             int n_kv_heads, int page_size, float scale,
                                                             float* __restrict__ part_acc, float* __restrict__ part_m,
@@ -98,12 +98,12 @@ __global__ void __launch_bounds__(THREADS) qsa_g11_chunk_kernel(const float* __r
             for (int h = 0; h < G; ++h)
                 s[h] = k8[0] * qv[h][0] + k8[1] * qv[h][1] + k8[2] * qv[h][2] + k8[3] * qv[h][3] + k8[4] * qv[h][4] +
                        k8[5] * qv[h][5] + k8[6] * qv[h][6] + k8[7] * qv[h][7];
-            at[k] = qsa_g11_heads(s, lane);
+            at[k] = qsa_staged_heads(s, lane);
         }
         const int h = lane >> 2, i = lane & 3;
 #pragma unroll
         for (int k = 0; k < 8; k += 4) {
-            const float v = qsa_g11_swap(qsa_g11_swap(at[k], at[k + 2], 2, lane), qsa_g11_swap(at[k + 1], at[k + 3], 2, lane), 1, lane);
+            const float v = qsa_staged_swap(qsa_staged_swap(at[k], at[k + 2], 2, lane), qsa_staged_swap(at[k + 1], at[k + 3], 2, lane), 1, lane);
             const int c = warp + 8 * (k + i);
             sp[h][c] = (c < n_here && srow[c] >= 0) ? v * scale : -FLT_MAX;
         }
@@ -162,67 +162,4 @@ __global__ void __launch_bounds__(THREADS) qsa_g11_chunk_kernel(const float* __r
     }
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
-}
-
-// attn_merge_kernel with eight chunks in flight
-__global__ void __launch_bounds__(HD) qsa_g11_merge_kernel(const float* __restrict__ part_acc, const float* __restrict__ part_m,
-                                                       const float* __restrict__ part_l, int n_chunks, float* __restrict__ attn,
-                                                       long long scratch_stride, const float* __restrict__ q_full,
-                                                       float* __restrict__ attn_gated, void* __restrict__ xq) {
-    constexpr int B = 8;
-    part_acc += (size_t) blockIdx.y * (size_t) scratch_stride;
-    part_m += (size_t) blockIdx.y * (size_t) scratch_stride;
-    part_l += (size_t) blockIdx.y * (size_t) scratch_stride;
-    attn += (size_t) blockIdx.y * (size_t) gridDim.x * HD;
-    const int h = blockIdx.x, kvh = h / G, hl = h % G, d = threadIdx.x;
-    const uint32_t s0 = (uint32_t) (kvh * n_chunks) * G + (uint32_t) hl;
-    float M = -FLT_MAX;
-    for (int c = 0; c < n_chunks; c += B) {
-        float m[B];
-#pragma unroll
-        for (int k = 0; k < B; ++k) m[k] = part_m[s0 + (uint32_t) min(c + k, n_chunks - 1) * G];
-#pragma unroll
-        for (int k = 0; k < B; ++k) M = fmaxf(M, m[k]);
-    }
-    float L = 0.0f, acc = 0.0f;
-    for (int c = 0; c < n_chunks; c += B) {
-        float m[B], l[B], a[B];
-#pragma unroll
-        for (int k = 0; k < B; ++k) {
-            const uint32_t s = s0 + (uint32_t) min(c + k, n_chunks - 1) * G;
-            m[k] = part_m[s];
-            l[k] = part_l[s];
-            a[k] = part_acc[s * (uint32_t) HD + (uint32_t) d];
-        }
-#pragma unroll
-        for (int k = 0; k < B; ++k) {
-            const bool ok = c + k < n_chunks && m[k] != -FLT_MAX;
-            const float w = __expf(m[k] - M), Ln = fmaf(l[k], w, L), an = fmaf(a[k], w, acc);
-            L = ok ? Ln : L;
-            acc = ok ? an : acc;
-        }
-    }
-    const float out = L > 0.0f ? acc / L : 0.0f;
-    attn[(size_t) h * HD + d] = out;
-    if (q_full != nullptr && attn_gated != nullptr) {
-        const size_t gh = (size_t) blockIdx.y * (size_t) gridDim.x + (size_t) h;
-        const float raw = q_full[gh * (2 * HD) + HD + d];
-        const float gv = out * (1.0f / (1.0f + expf(-raw)));
-        attn_gated[gh * HD + d] = gv;
-        if (xq != nullptr)
-            wavefire::kernels::q8_1_store_fm(gv, static_cast<wavefire::kernels::Q81Fm*>(xq), (gh * HD + (size_t) d) / 32, d & 31);
-    }
-}
-
-// WAVEFIRE_QSA_DEC_G11: bit 0 the chunks, bit 1 the merge (3)
-inline int qsa_g11_on() {
-    static const int is_g11 = [] {
-        int dev = 0;
-        (void) cudaGetDevice(&dev);
-        cudaDeviceProp prop{};
-        return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
-    }();
-    if (!is_g11) return 0;
-    const char* e = std::getenv("WAVEFIRE_QSA_DEC_G11");
-    return e != nullptr ? std::atoi(e) : 3;
 }
