@@ -5,6 +5,7 @@
 //   - blocking row-invariance & chunk-split gate: exact 32-bit identity across M = 1, 16, 17, 64, 128, 129, 513, 2048
 //     and across 2048 vs (500 + 1548) chunk splits
 //   - fused stripped gate+up+SwiGLU+down prompt MLP parity and M-invariance
+//   - every weight of every rate rounds to FP8 at the prompt path's one scale as at its own block's
 //   - optional --bench microbenchmark (M = 64, 512, 2048, TFLOP/s)
 #include "wavefire/kernels/cpu/exl3_cpu.hpp"
 #include "wavefire/kernels/f16_bits.hpp"
@@ -403,6 +404,27 @@ void test_small_pool_mlp(cudaStream_t st, const char* tag, double tol) {
     cudaFree(sc_buf);
 }
 
+// The prompt path gives all weights the scale 2^-6. That is as good as a scale for each block because no weight times 2^6
+// saturates E4M3 or falls under its normal numbers. A new row of the codebook has to keep to that.
+void test_weight_range() {
+    float least = 1e30f, most = 0.f;
+    for (int n = cpu::kStqPairMinN; n <= cpu::kStqPairMaxN; n += 2) {
+        const cpu::StqPair& p = cpu::stq_pair_row(n);
+        for (int cw = 0; cw < 65536; ++cw) {
+            uint16_t w[2];
+            cpu::stq_decode_pair((uint16_t) cw, p, w[0], w[1]);
+            for (const uint16_t b : w) {
+                const int e = (b >> 10) & 31, f = b & 1023;
+                const float v = std::ldexp((float) (e ? 1024 + f : f), (e ? e : 1) - 25);
+                if (v > 0.f) least = std::min(least, v);
+                most = std::max(most, v);
+            }
+        }
+    }
+    check(least * 64.f >= 0x1p-6f && most * 64.f <= 448.f, "every weight is a normal E4M3 number at the scale 2^-6 (" +
+                                                               std::to_string(least) + " to " + std::to_string(most) + ")");
+}
+
 void run_bench(const mg::StqPromptScratch& sc, cudaStream_t st) {
     std::printf("\n=== Dense STQ PAIR1 Prompt GEMM Microbenchmark (FP16->FP32 vs FP16->FP16 vs MXFP8 mxf8f6f4) ===\n");
     struct Case {
@@ -466,6 +488,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--bench") == 0) bench = true;
 
+    test_weight_range();
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::printf("skip: no CUDA device\n");

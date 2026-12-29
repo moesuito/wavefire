@@ -13,6 +13,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Fixed
 
+- Muse Glimmer read a whole conversation again when the date changed, about 5 minutes at 200K tokens, because its template writes the date near the start of the prompt. A conversation keeps the date it started with now, across restarts too, and `chat_template_kwargs.current_date`, which the server ignored, sets another. Tested with the mock engine: the prompt's start stays identical over midnight ([#37](https://github.com/moesuito/wavefire/issues/37), from Basalt).
 - DFlash 2 proposed wrong tokens when five or more conversations drafted at once: past 24 columns the short-list search read the output head in a layout it no longer has. Replies stayed right, only slower. `head_topk_parity` passes now, from 15,360 failures.
 - Qwen4: a token's stored state could differ in its last bits with the size of the window it ran in. The kernel had no parity test on Radeon; it has one now (`gdn_dec_hip_parity`).
 - **Muse Glimmer answered garbage on RDNA 4** from the first public commit (d7370b663) until this fix. A change for RDNA 3, merged from Caldera, altered a kernel both generations shared. The parity test catches it; it had not been run after that merge.
@@ -38,6 +39,11 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- Prompts are read about 40% faster: 863 to 1,218 tokens/s at 4K, 884 to 1,244 at 8K, 884 to 1,232 at 16K, two runs each by turns. 64K went from 788 to 1,064, one run each, and 128K is read at 885.
+  - The product of weights and activations spent more instructions on scales than on the matrix unit. The weights now share one scale, which changes no bit and gave 15%. The activations have one scale a token instead of one every 32 values, which gave another 21%.
+  - The second change moves the last bits of the sums. Against the FP16 prompt path, over 960 next tokens of docs and code: KLD 0.00215 +- 0.00030, from 0.00229 +- 0.00038. Perplexity 4.985, from 4.994, and 4.998 for the FP16 path.
+- Replies are written about 8% faster: conversation 44.5 to 48.2 tokens/s, structured text 218.9 to 235.6, prose 34.6 to 37.7. Two runs each, by turns.
+  - The drafter's NVFP4 matrices and the output head go through a kernel written for RDNA 4. A window takes about 5 ms less (63.7 to 58.6 ms in conversation). Qwen4's drafter shares it and stays at the same speed.
 - A native attention kernel for generation at depth. Up to 8 rows share one read of the K/V cache, where a window took one read for every 4 rows and a draft tree one for each row.
   - One prompt at 235K tokens, two runs each: a round takes 86.0 to 82.4 ms at temperature 0 and 84.7 to 81.8 at 1.0, about 4% less. At 60K it is within the noise (71.4 to 71.7 ms). With `--draft-tree`, 177.7 to 94.4 ms at 235K. Tokens a second are not given: the old kernel alone went from 59.4 to 68.9 between its two runs, because the drafter kept more tokens a round.
   - A global layer at 235K: 2,160 to 1,680 us for 16 rows, 512 to 349 for one row, 10,250 to 1,950 for a tree of 16. Two conversations at 60K: 1,900 to 1,150.

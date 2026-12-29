@@ -42,6 +42,7 @@ from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
+from serve.engine.modelfile import cache_root  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
@@ -627,7 +628,9 @@ def main() -> int:
                           Path(m.model).name if m.model else "wavefire",
                           int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
                          for m, _, file_engine, cli_engine in settings])
-    router = Router([], shared=shared, registry=registry)
+    router = Router([], shared=shared, registry=registry,
+                    session_dates_path=cache_root() / "session-dates.json",
+                    opening_dates_path=cache_root() / "opening-dates.json")
     httpd = serve(router, host=a.host, port=a.port)
     here = url_host(a.host)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
