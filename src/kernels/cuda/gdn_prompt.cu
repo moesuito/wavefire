@@ -12,11 +12,13 @@
 
 #include "wavefire/gpu/runtime.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
 #include "wavefire/log.hpp"
+#include "wavefire/core/diag.hpp"
 
 namespace wavefire::kernels {
 namespace {
@@ -577,9 +579,23 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
                      const float* beta, const In* z, const float* gamma, float eps, void* work, __nv_bfloat16* y, uint16_t* y16,
                      int64_t T, void* stream, GdnGate act, float* yn, uint8_t* y8, float* y8_scale,
                      uint16_t* yn16 = nullptr, float* rowmax = nullptr, int8_t* yq = nullptr, float* yq_scale = nullptr) {
-    if (T > 0) {
+    // --exp gdn_slice=N: the tokens in slices whose packets and rows stay in the card's last cache from one kernel to the next, after
+    // Basalt's commit 069d0379b; 0, the default, takes them whole. A multiple of a chunk.
+    static const int64_t gate_n = (int64_t) core::exp_flag("gdn_slice", 0) / CK * CK;
+    const int64_t all = T, slice = gate_n > 0 ? gate_n : all;
+    for (int64_t t0 = 0; t0 < all; t0 += slice) {
+        T = std::min(slice, all - t0);
         constexpr int C = conv_channels<HV>();
         const cudaStream_t s = (cudaStream_t) stream;
+        if (t0 > 0) {
+            qkv += slice * C, gate += slice * HV, beta += slice * HV, z += slice * HV * S, y += slice * HV * S;
+            if (yq) yq += slice * HV * S, yq_scale += slice;
+            if (y8) y8 += slice * HV * S, y8_scale += slice;
+            if (yn16) yn16 += slice * HV * S;
+            if (rowmax) rowmax += slice;
+            if (y16) y16 += slice * HV * S;
+            if (yn) yn += slice * HV * S;
+        }
         const int chunks = (int) ((T + CK - 1) / CK);
         QkChunk* qk = static_cast<QkChunk*>(work);
         Control* ctl = reinterpret_cast<Control*>(qk + (int64_t) HK * chunks);

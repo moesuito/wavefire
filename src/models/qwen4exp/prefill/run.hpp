@@ -84,6 +84,7 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
+    bool hyper_connections(const core::LayerView& v, int half, float* mixed32, uint16_t* mixed_bf);
     void mark(const char* stage) { m.times.mark(stage, m.cs); }
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
@@ -178,7 +179,7 @@ struct Prefill::Run::Chunk {
                                 m.guess_cap >= T * K
                             ? (m.ring - STAGE) / 2 : 0;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed
-    bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
+    bool unwritten = false;   // the previous half's output still has to go to the streams: the next read takes it along
 };
 
 }  // namespace wavefire::prefill

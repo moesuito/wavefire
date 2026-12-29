@@ -3,6 +3,7 @@
 #include "wavefire/models/qwen4exp/prefill/prefill.hpp"
 #include "wavefire/models/qwen4exp/decode/mtp.hpp"
 #include "wavefire/core/progress.hpp"
+#include "wavefire/core/diag.hpp"
 #include "wavefire/models/qwen4exp/decode/layout.hpp"
 #include "wavefire/models/qwen4exp/kernels/cvec.hpp"
 #include "wavefire/models/qwen4exp/prefill/kernels.hpp"
@@ -32,6 +33,97 @@ static bool qsa_reads_fp16_only(const core::LayerView& v) {
     return true;
 }
 
+// One half's mixed rows from the hyper-connection streams, after the write of the half before where that one left it
+// (`unwritten`). In slices of the chunk: a slice's streams, their rounded copy and the products' rows stay in the card's last
+// cache (32 MB on Navi 44, 64 on Navi 48, at three times the memory's speed on the first) from the first kernel that touches them to the last, and what is
+// between the kernels lies in the same place for every slice.
+bool Prefill::Run::Chunk::hyper_connections(const core::LayerView& v, int half, float* mixed32, uint16_t* mixed_bf) {
+    const std::string pre = half == 0 ? "hc_attn_" : "hc_ffn_", sn = pre + "norm.weight", sd = pre + "down.weight", su = pre + "up.weight",
+                      si = pre + "inject.weight";
+    const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err), *wu = need(v, su.c_str(), err),
+                          *wi = need(v, si.c_str(), err);
+    if (!wn || !wd || !wu || !wi) return false;
+    if (!hc_read_ok(wn, wi, si, err)) return false;
+    // the matrices are the pack's FP8 rows (hc_fp8), its int8 copies (dense_i8) or BF16 (a BF16 tensor, or its 8-bit
+    // copy: hc8), whichever the pack holds
+    const bool f8 = wd->fp8_scales != nullptr;
+    const bool bf = !f8 && wd->i8 == nullptr;
+    if (f8 != (wu->fp8_scales != nullptr) || (!f8 && bf != (wu->i8 == nullptr))) {
+        err = "prefill: " + v.name(sd.c_str()) + " and " + v.name(su.c_str()) +
+              " are not both FP8 rows (hc_fp8), both int8 copies (dense_i8) or both BF16";
+        return false;
+    }
+    if (bf && (wu->kind != core::WeightKind::Bf16InF32 || !wu->data || wu->ne1 != D || wu->ne0 != LR)) {
+        err = "prefill: " + su + " is not a resident BF16 tensor of the hc shape";
+        return false;
+    }
+    // The slices after the first still read the experts' rows in the region, where m.lo lies too. So the bottleneck's rows take
+    // the second half of R, which is laid out for FP32 and holds BF16 here. BF16 matrices keep their rows in the region, whole.
+    // --exp hc_slice=N: tokens a slice, a multiple of 128; 0, the default, takes the chunk whole.
+    static const int64_t kSlice = (int64_t) core::exp_flag("hc_slice", 0) / 128 * 128;
+    const int64_t slice = bf || kSlice <= 0 ? T : kSlice;
+    float* const lo = bf ? m.lo : reinterpret_cast<float*>(m.Rb + T * D);
+    void* const plane = m.gemm.i8_plane();
+    const auto *norm = (const float*) wn->data;
+    const auto *inject = (const uint16_t*) wi->data;
+    const auto at = [](auto* p, int64_t i) { return p == nullptr ? p : p + i; };
+    for (int64_t t0 = 0; t0 < T; t0 += slice) {
+        const int64_t n = std::min(slice, T - t0);
+        uint16_t* const R = m.Rb + t0 * D;
+        float *const inj = m.inj + t0 * HC, *const grs = m.grs + t0 * HC;
+        const uint16_t* const bo = unwritten ? m.bo + t0 * N : nullptr;
+        HcCombine cb = m.comb;
+        if (cb.Dm != nullptr) cb.slot += t0 * cb.k, cb.w += t0 * cb.k, cb.shared += t0 * N, cb.sg += t0;
+        const HcCombine* const comb = unwritten && cb.Dm != nullptr ? &cb : nullptr;
+        // the read: the row scales, this half's injection logits, and the normed rows' int8 (FP8) image for the down product
+        // (BF16 matrices: their BF16 image)
+        if (f8)
+            hc_read_f8(R, bo, inj, norm, inject, EPS, grs, (uint8_t*) plane, i8::plane_scales(plane, n, D), n, m.cs, comb);
+        else if (bf)
+            hc_read(R, bo, inj, norm, inject, EPS, grs, m.xn16, nullptr, nullptr, n, m.cs, comb);
+        else
+            hc_read(R, bo, inj, norm, inject, EPS, grs, nullptr, (int8_t*) plane, i8::plane_scales(plane, n, D), n, m.cs, comb);
+        mark("hyper-connection read");
+        if (f8) {
+            wavefire::kernels::Fp8A8Gemm fg;
+            fg.x = (const uint8_t*) plane;
+            fg.x_scales = i8::plane_scales(plane, n, D);
+            fg.w = (const uint8_t*) wd->data;
+            fg.w_scales = (const uint16_t*) wd->fp8_scales;
+            fg.rows = (int) LR;
+            fg.k = (int) D;
+            fg.tokens = (int) n;
+            wavefire::kernels::fp8_a8_gemm_f32(fg, lo, m.cs);
+        } else if (bf) {
+            if (!bf16_proj(m.gemm, wd, m.xn16, lo, n, sd, err)) return false;
+            gr_silu(lo, m.lo16, n, m.cs);
+        } else if (hc_products_fit()) {
+            hc_down_q((const int8_t*) plane, i8::plane_scales(plane, n, D), (const int8_t*) wd->i8, (const float*) wd->i8_scales, (int8_t*) lo,
+                      i8::plane_scales(lo, n, LR), n, m.cs);
+        } else {
+            const Gemm::I8Out o{wd->i8, wd->i8_scales, LR, lo, 0};
+            m.gemm.i8_multi(nullptr, 2, n, D, &o, 1);
+        }
+        mark("hyper-connection down");
+        float* const y32 = at(mixed32, t0 * N);
+        uint16_t *const ybf = at(mixed_bf, t0 * N), *const yh = m.mixed_h + t0 * N;
+        if (bf)
+            up_mix(m.gemm, (const uint16_t*) wu->data, m.lo16, m.gated, (const uint16_t*) R, grs, norm, y32, ybf, yh, n, m.cs);
+        else if (f8)
+            gr_up_mix_f8(lo, (uint8_t*) plane, i8::plane_scales(plane, n, LR), (const uint8_t*) wu->data, (const uint16_t*) wu->fp8_scales, R, grs,
+                         norm, y32, ybf, yh, n, m.cs);
+        else if (hc_products_fit())
+            hc_up_mix_q((const int8_t*) lo, i8::plane_scales(lo, n, LR), (const int8_t*) wu->i8, (const float*) wu->i8_scales, R, grs, norm, y32, ybf, yh, n, m.cs);
+        else
+            gr_up_mix_q(lo, (int8_t*) plane, i8::plane_scales(plane, n, LR), (const int8_t*) wu->i8, (const float*) wu->i8_scales, R, grs, norm,
+                        y32, ybf, yh, n, m.cs);
+        mark("hyper-connection mix");
+    }
+    unwritten = false;
+    m.comb = HcCombine{};
+    return true;
+}
+
 bool Prefill::Run::Chunk::layer(int64_t l) {
     core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
@@ -52,63 +144,6 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     if (!ple_layer(l)) return false;
     if (l == 1) mark("ngram table");
     for (int half = 0; half < 2; ++half) {
-        // ---- the hyper-connection read of this half
-        const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
-        const std::string sn = std::string(pre) + "norm.weight", sd = std::string(pre) + "down.weight",
-                          su = std::string(pre) + "up.weight", si = std::string(pre) + "inject.weight";
-        const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
-                              *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
-        if (!wn || !wd || !wu || !wi) return false;
-        if (!hc_read_ok(wn, wi, si, err)) return false;
-        // the matrices are the pack's FP8 rows (hc_fp8), its int8 copies (dense_i8) or BF16 (a BF16 tensor, or its 8-bit
-        // copy: hc8), whichever the pack holds
-        const bool f8 = wd->fp8_scales != nullptr;
-        const bool bf = !f8 && wd->i8 == nullptr;
-        if (f8 != (wu->fp8_scales != nullptr) || (!f8 && bf != (wu->i8 == nullptr))) {
-            err = "prefill: " + v.name(sd.c_str()) + " and " + v.name(su.c_str()) +
-                  " are not both FP8 rows (hc_fp8), both int8 copies (dense_i8) or both BF16";
-            return false;
-        }
-        // the hc read (hc_read): the row scales, this half's injection logits, and the normed rows' int8 (FP8) image for
-        // the hc down product (BF16 matrices: their BF16 image)
-        if (!normed) {
-            if (f8)
-                hc_read_f8(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs,
-                           (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs);
-            else if (bf)
-                hc_read(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs, m.xn16,
-                        nullptr, nullptr, T, m.cs);
-            else
-                hc_read(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs, nullptr,
-                        (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs);
-        }
-        normed = false;
-        mark("hyper-connection read");
-        if (f8) {
-            wavefire::kernels::Fp8A8Gemm fg;
-            fg.x = (const uint8_t*) m.gemm.i8_plane();
-            fg.x_scales = i8::plane_scales(m.gemm.i8_plane(), T, D);
-            fg.w = (const uint8_t*) wd->data;
-            fg.w_scales = (const uint16_t*) wd->fp8_scales;
-            fg.rows = (int) LR;
-            fg.k = (int) D;
-            fg.tokens = (int) T;
-            wavefire::kernels::fp8_a8_gemm_f32(fg, m.lo, m.cs);
-        } else if (bf) {
-            if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err)) return false;
-            gr_silu(m.lo, m.lo16, T, m.cs);
-            if (wu->kind != core::WeightKind::Bf16InF32 || !wu->data || wu->ne1 != D || wu->ne0 != LR) {
-                err = "prefill: " + su + " is not a resident BF16 tensor of the hc shape";
-                return false;
-            }
-        } else if (hc_products_fit()) {
-            hc_down_q((const int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), (const int8_t*) wd->i8, (const float*) wd->i8_scales,
-                      (int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), T, m.cs);
-        } else {
-            const Gemm::I8Out o{wd->i8, wd->i8_scales, LR, m.lo, 0};
-            m.gemm.i8_multi(nullptr, 2, T, D, &o, 1);
-        }
-        mark("hyper-connection down");
         // the attention half reads only the BF16 and FP16 images of the mixed rows; the block drafter's taps of layer
         // l - 1 are this layer's block input, so at their layer the fp32 rows too
         int tap = -1;
@@ -118,20 +153,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         float* mixed32 = tap < 0 ? nullptr : m.mixed;
         m.mixed32_ok = mixed32 != nullptr;
         uint16_t* const mixed_bf = half == 0 && core::is_qsa_layer(g, l) && qsa_reads_fp16_only(v) ? nullptr : m.mixed_bf;
-        if (bf)
-            up_mix(m.gemm, (const uint16_t*) wu->data, m.lo16, m.gated, (const uint16_t*) m.Rb, m.grs,
-                   (const float*) wn->data, mixed32, mixed_bf, m.mixed_h, T, m.cs);
-        else if (f8)
-            gr_up_mix_f8(m.lo, (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
-                         (const uint8_t*) wu->data, (const uint16_t*) wu->fp8_scales, m.Rb, m.grs, (const float*) wn->data,
-                         mixed32, mixed_bf, m.mixed_h, T, m.cs);
-        else if (hc_products_fit())
-            hc_up_mix_q((const int8_t*) m.lo, i8::plane_scales(m.lo, T, LR), (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs,
-                        (const float*) wn->data, mixed32, mixed_bf, m.mixed_h, T, m.cs);
-        else
-            gr_up_mix_q(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
-                        (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs, (const float*) wn->data,
-                        mixed32, mixed_bf, m.mixed_h, T, m.cs);
+        if (!hyper_connections(v, half, mixed32, mixed_bf)) return false;
         if (tap >= 0) {   // the chunk's last rows
             const int64_t nt = owner.dflash2_tap_rows(T);
             cudaMemcpy2DAsync(owner.df_taps_ + (size_t) tap * N, (size_t) owner.df_ld_ * sizeof(float),
@@ -140,13 +162,10 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
-            mark("hyper-connection mix");
             if (!gdn(v)) return false;
         } else if (half == 0) {
-            mark("hyper-connection mix");
             if (!qsa(v)) return false;
         } else {
-            mark("hyper-connection mix");
             if (!moe(l, v)) return false;
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
@@ -155,31 +174,13 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         const bool fuse = nl < LE && !(half == 1 && nl == 1 && ple_on) &&
                           !(half == 1 && wavefire::kernels::cvec().covers(l));
         if (fuse) {
-            const core::LayerView vn(*m.wt, nl);
-            const char* pn = half == 0 ? "hc_ffn_" : "hc_attn_";
-            const std::string nn = std::string(pn) + "norm.weight", nd = std::string(pn) + "down.weight",
-                              ni = std::string(pn) + "inject.weight";
-            const core::WeightRef *wnn = need(vn, nn.c_str(), err), *wdn = need(vn, nd.c_str(), err),
-                                  *win = need(vn, ni.c_str(), err);
-            if (!wnn || !wdn || !win || !hc_read_ok(wnn, win, ni, err)) return false;
-            if (wdn->fp8_scales != nullptr)
-                hc_read_f8(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs,
-                           (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs,
-                           m.comb.Dm != nullptr ? &m.comb : nullptr);
-            else if (wdn->i8 == nullptr)   // BF16 matrices: the BF16 image of the normed rows
-                hc_read(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
-                        nullptr, nullptr, T, m.cs, m.comb.Dm != nullptr ? &m.comb : nullptr);
-            else
-                hc_read(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, nullptr,
-                        (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs,
-                        m.comb.Dm != nullptr ? &m.comb : nullptr);
-            normed = true;
+            unwritten = true;   // hyper_connections writes it, a slice at a time
         } else {
             if (m.comb.Dm != nullptr)
                 moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
             gr_write(m.Rb, m.bo, m.inj, T, m.cs);
+            m.comb = HcCombine{};
         }
-        m.comb = HcCombine{};
         if (half == 1 && wavefire::kernels::cvec().covers(l)) {   // --control-vector-scaled, over the FP32 rows
             r_widen(m.Rb, T * D, m.cs);
             wavefire::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
