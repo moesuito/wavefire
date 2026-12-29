@@ -80,6 +80,7 @@ void run(const std::string& pack, const char* kv, bool drafter) {
     constexpr int kContext = 8192, kPrompt = 6600;   // past a window layer's ring of 4128 cells: the prompt wraps it
     model::LoadRequest req;
     req.paths = {pack};
+    req.vram_reserve_mib = 2500, req.vram_reserve_given = true;   // a full card freezes the desktop
     req.max_context = kContext;
     req.sessions = 1;
     req.kv = kv;

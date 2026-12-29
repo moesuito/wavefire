@@ -8,11 +8,12 @@
 //     more columns than one mma takes, so the wide launches' column groups), and the widest call's columns to the
 //     one-column calls (the batch identity);
 //   - the int8-row form's columns of wide windows (41..256, one matrix and a pair) bitwise equal to each column alone;
-//   - the error against native_mmvq's single-column outputs (the current numerics): max |diff| / max |ref| and the
-//     RMS of the diff over the RMS of ref, per case; it fails above 1e-3 RMS.
+//   - every column of every width against float64: RMS 1e-6 and no value past 1e-5 of the largest;
+//   - the error against native_mmvq's single-column outputs: max |diff| / max |ref| and the RMS of the diff over the RMS of
+//     ref, per case; it fails above 1e-3 RMS.
+// The shared expert's down projection of the same rows: shared_expert_i8_parity.
 // --bench: native_mmvq and dense_tc timed per T as CUDA graphs over enough weight copies that the L2 holds none
 // (launched as programmatic dependents under PDL=1).
-#include "wavefire/ggml/ggml.h"
 #include "wavefire/models/qwen4exp/kernels/dense_tc.hpp"
 #include "wavefire/kernels/native_mmvq.hpp"
 #include "wavefire/kernels/pdl.hpp"
@@ -38,62 +39,22 @@ struct Case {
     int scale_at[2];
 };
 
+// Qwen4-35B-A3B's projections.  dense_tc takes int8 rows (the pack's) and Q8_0 blocks; it declines the K- and i-quants, which
+// projection.cpp then runs on native_mmvq (mmvq_multi_parity).
 const Case CASES[] = {
-    {"qkv Q6_K", 14, 2560, 10240, 210, {208, -1}},
-    {"qkv Q4_K", 12, 2560, 10240, 144, {0, 2}},
-    {"qkv Q5_K", 13, 2560, 10240, 176, {0, 2}},
-    {"qkv IQ4_XS", 23, 2560, 10240, 136, {0, -1}},
-    {"z Q6_K", 14, 2560, 6144, 210, {208, -1}},
-    {"z IQ4_XS", 23, 2560, 6144, 136, {0, -1}},
-    {"z IQ3_S", 21, 2560, 6144, 110, {0, -1}},
-    {"out Q6_K", 14, 6144, 2560, 210, {208, -1}},
-    {"out IQ4_XS", 23, 6144, 2560, 136, {0, -1}},
-    {"out Q4_K", 12, 6144, 2560, 144, {0, 2}},
-    {"out Q5_K", 13, 6144, 2560, 176, {0, 2}},
-    {"out IQ3_S", 21, 6144, 2560, 110, {0, -1}},
-    {"q Q6_K", 14, 2560, 12288, 210, {208, -1}},
-    {"kv Q6_K", 14, 2560, 512, 210, {208, -1}},
-    {"tail Q4_K", 12, 1024, 1000, 144, {0, 2}},
-    {"tail Q6_K", 14, 1536, 999, 210, {208, -1}},
-    {"qkv Q3_K", 11, 2560, 10240, 110, {108, -1}},
-    {"z Q3_K", 11, 2560, 6144, 110, {108, -1}},
-    {"out Q3_K", 11, 6144, 2560, 110, {108, -1}},
-    {"q Q3_K", 11, 2560, 12288, 110, {108, -1}},
-    {"qkv Q2_0", 42, 2560, 10240, 18, {0, -1}},
-    {"z Q2_0", 42, 2560, 6144, 18, {0, -1}},
-    {"q Q2_0", 42, 2560, 12288, 18, {0, -1}},
-    {"tail Q3_K", 11, 1536, 999, 110, {108, -1}},
-    {"tail Q2_0", 42, 1024, 1000, 18, {0, -1}},
-    {"qkv Q8_0", 8, 2560, 10240, 34, {0, -1}},
-    {"z Q8_0", 8, 2560, 6144, 34, {0, -1}},
-    {"out Q8_0", 8, 6144, 2560, 34, {0, -1}},
-    {"q Q8_0", 8, 2560, 12288, 34, {0, -1}},
-    {"kv Q8_0", 8, 2560, 512, 34, {0, -1}},
-    {"tail Q8_0", 8, 1024, 1000, 34, {0, -1}},
-    {"tail2 Q8_0", 8, 1536, 999, 34, {0, -1}},
-    {"out Q8_0 a3b", 8, 4096, 2048, 34, {0, -1}},
-    {"qkv Q8_0 a3b", 8, 2048, 8192, 34, {0, -1}},
-    {"out Q6_K a3b", 14, 4096, 2048, 210, {208, -1}},
-    {"kv IQ3_S", 21, 6144, 512, 110, {0, -1}},
-    // the int8-row form (codes, then a float scale a row): Qwen4-35B-A3B's attention q, k/v and output, GDN qkv / z
-    {"q I8ROW", 1001, 2048, 8192, 32, {-1, -1}},
-    {"kv I8ROW", 1001, 2048, 512, 32, {-1, -1}},
-    {"out I8ROW", 1001, 4096, 2048, 32, {-1, -1}},
+    // int8 rows: the codes, then a float scale a row
     {"qkv I8ROW", 1001, 2048, 8192, 32, {-1, -1}},
     {"z I8ROW", 1001, 2048, 4096, 32, {-1, -1}},
-    {"qkv IQ3_S", 21, 2560, 10240, 110, {0, -1}},
-    {"q IQ3_S", 21, 2560, 12288, 110, {0, -1}},
-    {"kv2 IQ3_S", 21, 2560, 512, 110, {0, -1}},
-    {"split IQ3_S", 21, 2048, 3999, 110, {0, -1}},
-    {"tail IQ3_S", 21, 1536, 999, 110, {0, -1}},
-    {"wide IQ3_S", 21, 7168, 512, 110, {0, -1}},
-    {"ring IQ3_S", 21, 7680, 999, 110, {0, -1}},
-    // Flash-Next int8-row projections
-    {"FN qkv I8ROW", 1001, 2560, 10240, 32, {-1, -1}},
-    {"FN z I8ROW", 1001, 2560, 6144, 32, {-1, -1}},
-    {"FN out I8ROW", 1001, 6144, 2560, 32, {-1, -1}},
-    {"FN q I8ROW", 1001, 2560, 12288, 32, {-1, -1}},
+    {"out I8ROW", 1001, 4096, 2048, 32, {-1, -1}},
+    {"kv I8ROW", 1001, 2048, 512, 32, {-1, -1}},
+    {"qkv Q8_0", 8, 2048, 8192, 34, {0, -1}},
+    {"z Q8_0", 8, 2048, 4096, 34, {0, -1}},
+    {"out Q8_0", 8, 4096, 2048, 34, {0, -1}},
+    {"kv Q8_0", 8, 2048, 512, 34, {0, -1}},
+    {"tail Q8_0", 8, 1024, 1000, 34, {0, -1}},
+    {"tail2 Q8_0", 8, 1536, 999, 34, {0, -1}},
 };
+const int PAIRS[][2] = {{0, 1}, {3, 3}, {4, 5}};   // qkv + z of a GDN layer, k + v of an attention layer
 
 uint16_t sane_half(std::mt19937& rng) {
     const uint32_t r = rng();
@@ -134,54 +95,29 @@ double h2f(uint16_t h) {
     return (h >> 15) ? -v : v;
 }
 
-// float64 reference for Q8_0: sum over blocks of d_w * d_x * (exact integer dot), from the same q8_1 columns
-std::vector<double> cpu_q8_0(const Case& c, const std::vector<uint8_t>& w, const std::vector<uint8_t>& xq, int cols) {
+// float64 reference: sum over blocks of d_w * d_x * (exact integer dot), from the same q8_1 columns; an int8 row has one d_w
+std::vector<double> cpu_i8(const Case& c, const std::vector<uint8_t>& w, const std::vector<uint8_t>& xq, int cols) {
     const int nb = c.n_in / 32;
+    const bool rows = c.type == 1001;
     const std::size_t qcol = (std::size_t) nb * 36;
     std::vector<double> y((std::size_t) cols * c.n_out);
     for (int j = 0; j < cols; ++j)
         for (int r = 0; r < c.n_out; ++r) {
+            float rs = 1.0f;
+            if (rows) std::memcpy(&rs, &w[(std::size_t) c.n_out * c.n_in + (std::size_t) r * 4], 4);
             double sum = 0;
             for (int b = 0; b < nb; ++b) {
-                const uint8_t* wb = &w[((std::size_t) r * nb + b) * 34];
+                const uint8_t* wb = rows ? &w[(std::size_t) r * c.n_in + (std::size_t) b * 32] : &w[((std::size_t) r * nb + b) * 34];
                 const uint8_t* xb = &xq[j * qcol + (std::size_t) b * 36];
-                uint16_t dwh, dxh;
-                std::memcpy(&dwh, wb, 2);
+                uint16_t dwh = 0, dxh;
+                if (!rows) std::memcpy(&dwh, wb, 2), wb += 2;
                 std::memcpy(&dxh, xb, 2);
                 long dot = 0;
-                for (int k = 0; k < 32; ++k) dot += (long) (int8_t) wb[2 + k] * (int8_t) xb[4 + k];
-                sum += h2f(dwh) * h2f(dxh) * (double) dot;
+                for (int k = 0; k < 32; ++k) dot += (long) (int8_t) wb[k] * (int8_t) xb[4 + k];
+                sum += (rows ? 1.0 : h2f(dwh)) * h2f(dxh) * (double) dot;
             }
-            y[(std::size_t) j * c.n_out + r] = sum;
+            y[(std::size_t) j * c.n_out + r] = sum * rs;
         }
-    return y;
-}
-
-// float64 reference via ggml row dequantization and double accumulation over the q8_1 columns
-std::vector<double> cpu_dequant_dot(const Case& c, const std::vector<uint8_t>& w, const std::vector<uint8_t>& xq,
-                                    int cols) {
-    const int nb = c.n_in / 32;
-    const std::size_t qcol = (std::size_t) nb * 36, rb = w.size() / (std::size_t) c.n_out;
-    std::vector<double> xd((std::size_t) cols * c.n_in);
-    for (int j = 0; j < cols; ++j)
-        for (int b = 0; b < nb; ++b) {
-            const uint8_t* xb = &xq[j * qcol + (std::size_t) b * 36];
-            uint16_t dxh;
-            std::memcpy(&dxh, xb, 2);
-            const double dx = h2f(dxh);
-            for (int k = 0; k < 32; ++k) xd[(std::size_t) j * c.n_in + b * 32 + k] = dx * (double) (int8_t) xb[4 + k];
-        }
-    const auto* tr = ggml_get_type_traits((ggml_type) c.type);
-    std::vector<float> row(c.n_in);
-    std::vector<double> y((std::size_t) cols * c.n_out);
-    for (int r = 0; r < c.n_out; ++r) {
-        tr->to_float(&w[(std::size_t) r * rb], row.data(), c.n_in);
-        for (int j = 0; j < cols; ++j) {
-            double sum = 0;
-            for (int e = 0; e < c.n_in; ++e) sum += (double) row[e] * xd[(std::size_t) j * c.n_in + e];
-            y[(std::size_t) j * c.n_out + r] = sum;
-        }
-    }
     return y;
 }
 
@@ -254,92 +190,26 @@ bool parity(const Case& c, cudaStream_t s) {
     }
     const double rms = std::sqrt(sd / std::max(sr, 1e-300));
     bool ok = bits == 0 && nonfinite == 0 && rms < 1e-3;
-    if (c.type == 8 || c.type == 21) {   // against float64, for every T's columns; native_mmvq's own error alongside
+    {   // against float64, for every T's columns; native_mmvq's own error alongside
         std::vector<uint8_t> xh(qcol * TM);
         cudaMemcpy(xh.data(), xq, xh.size(), cudaMemcpyDeviceToHost);
-        const std::vector<double> ex = c.type == 8 ? cpu_q8_0(c, w, xh, TM) : cpu_dequant_dot(c, w, xh, TM);
-        double dd = 0, dn = 0, rr = 0, mx = 0, max_ref_abs = 0;
+        const std::vector<double> ex = cpu_i8(c, w, xh, TM);
+        double dd = 0, dn = 0, rr = 0, mx = 0;
         for (std::size_t i = 0; i < ex.size(); ++i) {
-            const double de = std::fabs((double) g8[i] - ex[i]);
-            dd += de * de;
+            dd += (g8[i] - ex[i]) * (g8[i] - ex[i]);
             dn += (ref[i] - ex[i]) * (ref[i] - ex[i]);
             rr += ex[i] * ex[i];
             mx = std::max(mx, std::fabs(ex[i]));
-            max_ref_abs = std::max(max_ref_abs, de);
         }
         const double rd = std::sqrt(dd / std::max(rr, 1e-300)), rn = std::sqrt(dn / std::max(rr, 1e-300));
-        double tmax = 0;   // every T's column j against float64 too
+        double tmax = 0;
         for (int T = 1; T <= TM; ++T)
             for (int j = 0; j < T; ++j)
                 for (int r = 0; r < c.n_out; ++r)
-                    tmax = std::max(tmax, std::fabs(got[((std::size_t) T * TM + j) * c.n_out + r] -
-                                                    ex[(std::size_t) j * c.n_out + r]));
-        // column position invariance (even/odd mma lanes) and, for IQ3_S, 4-byte-aligned ring fallback
-        long long pos_bits = 0, off4_bits = 0;
-        bool off4_layout_ok = true;
-        if (c.type == 21) {
-            void *xrep = nullptr, *dw4 = nullptr;
-            if (!ck(cudaMalloc(&xrep, qcol * TM), "malloc") || !ck(cudaMalloc(&dw4, w.size() + 32), "malloc")) {
-                cudaFree(xrep); cudaFree(dw4);
-                cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
-                return false;
-            }
-            std::vector<uint8_t> hrep(qcol * TM);
-            for (int j = 0; j < TM; ++j) std::memcpy(&hrep[j * qcol], xh.data(), qcol);
-            cudaMemcpy(xrep, hrep.data(), hrep.size(), cudaMemcpyHostToDevice);
-            cudaDeviceSynchronize();
-            cudaMemsetAsync(yt, 0xff, ybytes, s);
-            wavefire::kernels::dense_tc(c.type, dw, xrep, yt, c.n_in, c.n_out, TM, s);
-            cudaStreamSynchronize(s);
-            std::vector<float> ypos((std::size_t) TM * c.n_out);
-            cudaMemcpy(ypos.data(), yt, ypos.size() * 4, cudaMemcpyDeviceToHost);
-            for (int j = 0; j < TM; ++j)
-                for (int r = 0; r < c.n_out; ++r) {
-                    const float vp = ypos[(std::size_t) j * c.n_out + r];
-                    if (!std::isfinite(vp)) ++nonfinite;
-                    if (std::memcmp(&vp, &g8[r], 4) != 0) ++pos_bits;
-                }
-            cudaMemset(dw4, 0xff, w.size() + 32);
-            uint8_t* w4 = static_cast<uint8_t*>(dw4) + 4;
-            cudaMemcpy(w4, w.data(), w.size(), cudaMemcpyHostToDevice);
-            cudaDeviceSynchronize();
-            const auto lay4 = wavefire::kernels::dense_tc_layout(c.type, c.n_in, c.n_out, w4);
-            off4_layout_ok = (lay4 == wavefire::kernels::DenseTcLayout::split2 ||
-                              lay4 == wavefire::kernels::DenseTcLayout::split1);
-            cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s);
-            const int off4_ts[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, TM};
-            for (int T : off4_ts)
-                wavefire::kernels::dense_tc(c.type, w4, xq, yt + (std::size_t) T * TM * c.n_out,
-                                          c.n_in, c.n_out, T, s);
-            cudaStreamSynchronize(s);
-            std::vector<float> got4((std::size_t) (TM + 1) * TM * c.n_out);
-            cudaMemcpy(got4.data(), yt, got4.size() * 4, cudaMemcpyDeviceToHost);
-            const float* g4_tm = got4.data() + (std::size_t) TM * TM * c.n_out;
-            for (int T : off4_ts)
-                for (int j = 0; j < T; ++j)
-                    for (int r = 0; r < c.n_out; ++r) {
-                        const float v4 = got4[((std::size_t) T * TM + j) * c.n_out + r];
-                        if (!std::isfinite(v4)) ++nonfinite;
-                        if (std::memcmp(&v4, &g4_tm[(std::size_t) j * c.n_out + r], 4) != 0) ++off4_bits;
-                    }
-            for (std::size_t i = 0; i < ex.size(); ++i) {
-                if (!std::isfinite(g4_tm[i])) ++nonfinite;
-                else tmax = std::max(tmax, std::fabs((double) g4_tm[i] - ex[i]));
-            }
-            cudaFree(xrep);
-            cudaFree(dw4);
-        }
-        const bool k = nonfinite == 0 && rd < 1e-5 && tmax < 1e-4 * mx && pos_bits == 0 && off4_bits == 0 &&
-                       off4_layout_ok;
-        if (c.type == 21)
-            std::printf("   %s float64: max|d| %.3e  max|d|/max|ref| %.3e  dense_tc rms %.3e  native_mmvq rms %.3e  "
-                        "worst |d| over all T %.3e  pos/off4 diff %lld/%lld  %s\n",
-                        c.name, max_ref_abs, max_ref_abs / std::max(mx, 1e-30), rd, rn, tmax, pos_bits, off4_bits,
-                        k ? "PASS" : "FAIL");
-        else
-            std::printf("   %s float64: max|d| %.3e  max|d|/max|ref| %.3e  dense_tc rms %.3e  native_mmvq rms %.3e  "
-                        "worst |d| over all T %.3e  %s\n",
-                        c.name, max_ref_abs, max_ref_abs / std::max(mx, 1e-30), rd, rn, tmax, k ? "PASS" : "FAIL");
+                    tmax = std::max(tmax, std::fabs(got[((std::size_t) T * TM + j) * c.n_out + r] - ex[(std::size_t) j * c.n_out + r]));
+        const bool k = rd < 1e-6 && tmax < 1e-5 * mx;
+        std::printf("   %s float64: dense_tc rms %.3e  native_mmvq rms %.3e  worst |d| over all T %.3e, over max|ref| %.3e  %s\n", c.name, rd, rn,
+                    tmax, tmax / std::max(mx, 1e-30), k ? "PASS" : "FAIL");
         ok = ok && k;
     }
     std::printf("%-12s %5d x %5d  T-columns bitwise: %s (%lld diff, %lld nonfinite)  vs native: max|d| %.3e  "
@@ -469,9 +339,7 @@ bool match_cases(const char* name, const char* pick) {
 void bench(cudaStream_t s, const char* pick, bool warm) {
     std::vector<const Case*> sel;
     for (const Case& c : CASES) {
-        const bool on = pick == nullptr ? (&c == &CASES[0] || &c == &CASES[1] || &c == &CASES[3] || &c == &CASES[4] ||
-                                           &c == &CASES[7] || &c == &CASES[12])
-                                        : match_cases(c.name, pick);
+        const bool on = pick == nullptr ? c.type == 1001 : match_cases(c.name, pick);
         if (on) sel.push_back(&c);
     }
     std::printf("\nbench: us per call (median of 7 graph replays), GB/s of the weight bytes%s\n", warm ? ", L2-warm" : "");
@@ -495,8 +363,8 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
         cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
         cudaDeviceSynchronize();
         wavefire::kernels::native_quantize_q8_1(dx, xq, c->n_in, TB, s);
-        std::printf("%-12s %5d x %5d  %.1f MB  floor %.2f us at 1.79 TB/s\n", c->name, c->n_in, c->n_out, wb / 1e6,
-                    wb / 1.79e6);
+        std::printf("%-12s %5d x %5d  %.1f MB  floor %.2f us at 330 GB/s\n", c->name, c->n_in, c->n_out, wb / 1e6,
+                    wb / 330e3);
         std::printf("   T   native us   GB/s   dtc us   GB/s   speedup   dtc as 8-column launches us\n");
         const std::size_t qcol = wavefire::kernels::native_q8_1_bytes(c->n_in, 1);
         for (const int T : {1, 2, 4, 8, 16, 32, 64, 128, TB}) {
@@ -519,9 +387,8 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
 
 // --bench-pair: dense_tc_pair of qkv + z against dense_tc qkv then native z, L2-cold (--bench-warm: L2-warm)
 void bench_pair(cudaStream_t s, bool warm) {
-    const int pairs[][2] = {{0, 6}, {1, 5}, {3, 5}, {0, 4}, {1, 6}, {3, 6}, {25, 26}};
     std::printf("\npair bench: us per call (median of 7 graph replays)\n");
-    for (const auto& pr : pairs) {
+    for (const auto& pr : PAIRS) {
         const Case &a = CASES[pr[0]], &b = CASES[pr[1]];
         const std::size_t wba = wavefire::kernels::native_mmvq_weight_bytes(a.type, a.n_in, a.n_out);
         const std::size_t wbb = wavefire::kernels::native_mmvq_weight_bytes(b.type, b.n_in, b.n_out);
@@ -548,8 +415,8 @@ void bench_pair(cudaStream_t s, bool warm) {
         cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
         cudaDeviceSynchronize();
         wavefire::kernels::native_quantize_q8_1(dx, xq, a.n_in, 8, s);
-        std::printf("%-10s + %-10s %.1f MB  floor %.2f us at 1.79 TB/s\n   T   serial us   pair us   GB/s\n", a.name,
-                    b.name, (wba + wbb) / 1e6, (wba + wbb) / 1.79e6);
+        std::printf("%-10s + %-10s %.1f MB  floor %.2f us at 330 GB/s\n   T   serial us   pair us   GB/s\n", a.name,
+                    b.name, (wba + wbb) / 1e6, (wba + wbb) / 330e3);
         for (int T = 1; T <= 4; ++T) {
             const double ts = time_graph([&](int l0) {
                 const int l = warm ? 0 : l0;
@@ -568,60 +435,6 @@ void bench_pair(cudaStream_t s, bool warm) {
 }
 
 }  // namespace
-
-// The shared expert's down projection: native_i8row_swiglu_down (1 to 3 columns, one launch) against the unfused
-// native_swiglu_quantize_q8_1 + native_mmvq of the same rows inside windows of 1, 3, 4, 8 and 32 columns: every column
-// has the same bits at every window width.
-bool swiglu_down_identity(int n_ff, int n_embd, cudaStream_t s) {
-    constexpr int TM = 32;
-    std::mt19937 rng(99u + (unsigned) n_ff);
-    std::vector<uint8_t> w(wavefire::kernels::native_mmvq_weight_bytes(1001, n_ff, n_embd));
-    for (auto& b : w) b = (uint8_t) (rng() & 0xff);
-    std::normal_distribution<float> sd(0.01f, 0.002f), nd(0.f, 2.f);
-    for (int r = 0; r < n_embd; ++r) {
-        const float v = sd(rng);
-        std::memcpy(&w[(std::size_t) n_embd * n_ff + (std::size_t) r * 4], &v, 4);
-    }
-    std::vector<float> gate((std::size_t) TM * n_ff), up(gate.size());
-    for (auto& v : gate) v = nd(rng);
-    for (auto& v : up) v = nd(rng);
-    uint8_t* dw = nullptr;
-    uint8_t* xq = nullptr;
-    float *dg = nullptr, *du = nullptr, *y = nullptr;
-    cudaMalloc(&dw, w.size());
-    cudaMalloc(&xq, wavefire::kernels::native_q8_1_bytes(n_ff, TM));
-    cudaMalloc(&dg, gate.size() * 4);
-    cudaMalloc(&du, up.size() * 4);
-    cudaMalloc(&y, (std::size_t) TM * n_embd * 4);
-    cudaMemcpyAsync(dw, w.data(), w.size(), cudaMemcpyHostToDevice, s);
-    cudaMemcpyAsync(dg, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice, s);
-    cudaMemcpyAsync(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice, s);
-    std::vector<float> ref((std::size_t) TM * n_embd), got((std::size_t) 3 * n_embd);
-    long long diff = 0;
-    for (const int T : {32, 1, 3, 4, 8}) {   // the unfused window, the widest first
-        wavefire::kernels::native_swiglu_quantize_q8_1(dg, du, xq, n_ff, T, s);
-        wavefire::kernels::native_mmvq(1001, dw, xq, y, n_ff, n_embd, T, s);
-        cudaStreamSynchronize(s);
-        std::vector<float> win((std::size_t) T * n_embd);
-        cudaMemcpy(win.data(), y, win.size() * 4, cudaMemcpyDeviceToHost);
-        if (T == 32) ref = win;
-        else
-            for (int j = 0; j < T; ++j)
-                diff += std::memcmp(&win[(std::size_t) j * n_embd], &ref[(std::size_t) j * n_embd], 4 * n_embd) != 0;
-    }
-    // the fused launch's columns against the same rows of the widest window
-    for (const int T : {1, 2, 3}) {
-        wavefire::kernels::native_i8row_swiglu_down(dg, du, dw, y, n_ff, n_embd, T, s);
-        cudaStreamSynchronize(s);
-        cudaMemcpy(got.data(), y, (std::size_t) T * n_embd * 4, cudaMemcpyDeviceToHost);
-        for (int j = 0; j < T; ++j)
-            diff += std::memcmp(&got[(std::size_t) j * n_embd], &ref[(std::size_t) j * n_embd], 4 * n_embd) != 0;
-    }
-    cudaFree(dw); cudaFree(xq); cudaFree(dg); cudaFree(du); cudaFree(y);
-    std::printf("swiglu-down %d -> %d  fused T=1..3 and unfused T=1,3,4,8 vs the T=32 window: %lld columns differ  %s\n", n_ff,
-                n_embd, diff, diff == 0 ? "PASS" : "FAIL");
-    return diff == 0;
-}
 
 // The int8-row form past 40 columns (every tile shape the dispatch takes, one matrix and a pair): each column of a wide
 // window bitwise equal to the same column computed alone.
@@ -706,38 +519,13 @@ int main(int argc, char** argv) {
         if (!pair_only)
             for (const Case& c : CASES)
                 if (match_cases(c.name, parity_pick)) ok = parity(c, s) && ok;
-        const int pairs[][2] = {{0, 6}, {1, 5}, {2, 4}, {3, 6}, {0, 5}, {16, 17}, {3, 17}, {20, 21}, {16, 21}, {1, 17},
-                                {20, 17}, {25, 26}, {25, 4}, {0, 26}, {36, 37}, {48, 49}};
-        for (const auto& pr : pairs)
+        for (const auto& pr : PAIRS)
             if (match_cases(CASES[pr[0]].name, parity_pick) || match_cases(CASES[pr[1]].name, parity_pick))
                 ok = pair_parity(CASES[pr[0]], CASES[pr[1]], s) && ok;
-        if (parity_pick == nullptr) {
-            ok = swiglu_down_identity(512, 2048, s) && ok;
-            ok = swiglu_down_identity(1024, 4096, s) && ok;
-        }
         for (const Case& c : CASES)
-            if ((c.type == 1001 || c.type == 8) && match_cases(c.name, parity_pick))
-                ok = i8_wide_identity(c, nullptr, s) && ok;
-        const Case* q = nullptr; const Case* z = nullptr; const Case* kv = nullptr;
-        const Case* q8 = nullptr; const Case* z8 = nullptr;
-        const Case* fn_q = nullptr; const Case* fn_z = nullptr;
-        for (const Case& c : CASES) {
-            if (std::strcmp(c.name, "qkv I8ROW") == 0) q = &c;
-            if (std::strcmp(c.name, "z I8ROW") == 0) z = &c;
-            if (std::strcmp(c.name, "kv I8ROW") == 0) kv = &c;
-            if (std::strcmp(c.name, "qkv Q8_0") == 0) q8 = &c;
-            if (std::strcmp(c.name, "z Q8_0") == 0) z8 = &c;
-            if (std::strcmp(c.name, "FN qkv I8ROW") == 0) fn_q = &c;
-            if (std::strcmp(c.name, "FN z I8ROW") == 0) fn_z = &c;
-        }
-        if (match_cases(q->name, parity_pick) || match_cases(z->name, parity_pick))
-            ok = i8_wide_identity(*q, z, s) && ok;     // the GDN qkv and z pair
-        if (match_cases(kv->name, parity_pick))
-            ok = i8_wide_identity(*kv, kv, s) && ok;   // the attention k and v pair
-        if (match_cases(q8->name, parity_pick) || match_cases(z8->name, parity_pick))
-            ok = i8_wide_identity(*q8, z8, s) && ok;   // the Q8_0 GDN qkv and z pair
-        if (match_cases(fn_q->name, parity_pick) || match_cases(fn_z->name, parity_pick))
-            ok = i8_wide_identity(*fn_q, fn_z, s) && ok;   // Flash-Next GDN qkv and z pair
+            if (c.n_in % 2048 == 0 && match_cases(c.name, parity_pick)) ok = i8_wide_identity(c, nullptr, s) && ok;
+        for (const auto& pr : PAIRS)
+            if (match_cases(CASES[pr[0]].name, parity_pick)) ok = i8_wide_identity(CASES[pr[0]], &CASES[pr[1]], s) && ok;
     }
     if (run_bench) {
         if (bench_pair_on) bench_pair(s, warm);

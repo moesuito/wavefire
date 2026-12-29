@@ -114,6 +114,15 @@ Notes for each:
 
 Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 
+**Corrections from a trace.** The tables below were read from the code. On 28 December 2026 the kernels the engine launches were logged with both of our packs ([how](../tests/kernels.md#how-to-trace-it-yourself)). Where the two disagree, the trace is right:
+
+- **NVFP4 prompt (`fp4_dense.cu`), Muse Glimmer:** never launched. All text products of our pack are STQ, so its prompt runs `stq_mxfp8_gemm_gfx12_kernel` only. `fp4_dense.cu` needs a pack with NVFP4 text matrices.
+- **GDN recurrence in batch windows, Qwen4:** missing from the table. Several conversations together run `gates_kernel`, `seg_conv_kernel`, `rec_split_seg_kernel` and `rec_norm_kernel`, not the fused kernel.
+- **GDN recurrence, 9-16 rows, Qwen4:** one conversation now runs `rec_fused_hip_kernel<16,8>` there, not `rec_split_kernel`.
+- **Router product, Qwen4:** now `bf16_f32_mmvf_pair_x2048_kernel` at every width. The compiled kernel has 144 bytes of scratch in all three widths.
+- **Shared expert, 9-16 rows, Qwen4:** now the same three kernels as at 1-8 rows. `native_q8p_chain_kernel` runs from 17 rows.
+- **QSA attention with int8 or FP16 KV, FP16 products, K-quant experts:** not launched with `--kv nvfp4` and our packs, except `f16_wmma_gfx11_kernel`, six times in a 4K prompt's run.
+
 ### Qwen4 decode
 
 | Family | What gfx1200 runs | Verdict | Reason and evidence | Sure |

@@ -309,8 +309,9 @@ int main(int argc, char** argv) {
     }
 
     // Packed embedding rows: every code width, scale-group size, optional offset,
-    // row boundary and partial CUDA block. Compare bits with a scalar CPU decoder.
-    // Volatile materializes the multiply so this oracle cannot silently use FMA.
+    // row boundary and partial block. Compare bits with a scalar CPU decoder that rounds once: the HIP compiler contracts
+    // the kernel's product and sum into an FMA, so two roundings (what CUDA's __fmul_rn and __fadd_rn give) are not its bits.
+    // Volatile materializes the two-step form, to show that the fixture tells the two apart.
     {
         cudaStream_t stream;
         check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "embedding stream");
@@ -357,9 +358,9 @@ int main(int argc, char** argv) {
                                 const float code = (float) (unpacked[(size_t) row * n + i] + bias);
                                 volatile float product = code * scales[gi];
                                 const float offset = with_offset ? offsets[gi] : 0.0f;
-                                want[(size_t) i] = product + offset;
-                                const float fused = std::fma(code, scales[gi], offset);
-                                if (std::memcmp(&fused, &want[(size_t) i], sizeof(float)) != 0) ++fma_diff;
+                                const float two_steps = product + offset;
+                                want[(size_t) i] = std::fma(code, scales[gi], offset);
+                                if (std::memcmp(&two_steps, &want[(size_t) i], sizeof(float)) != 0) ++fma_diff;
                             }
                             check(cudaMemcpyAsync(out, got.data(), got.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding output guards");
                             wavefire::kernels::embedding_gather(dc + (size_t) row * row_bytes,

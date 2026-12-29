@@ -55,10 +55,14 @@ int main(int argc, char** argv) {
         const uint64_t att_on = mg::attach_bytes(synthetic, 16384, mg::KvType::N4, 1, true);
         const uint64_t lat_off = mg::later_card_bytes(g, 1, false);
         const uint64_t lat_on = mg::later_card_bytes(g, 1, true);
-        check(pp_off < pp_on && (pp_on - pp_off) > (190ull << 20),
-              "PromptPath::bytes skips drafter and cuBLAS buffers when drafting is off");
-        check(att_off < att_on && (att_on - att_off) > (240ull << 20),
-              "attach_bytes skips drafter scratch and session buffers when drafting is off");
+        // the drafter's rows of a chunk: FP32 and BF16 activations and three positions a row, each buffer rounded up to 256
+        // bytes.  One card takes nothing for cuBLAS: its products are the NVFP4 kernels, and only a split asks for the BF16
+        // matrices and the workspace that once made this 190 MiB.
+        const uint64_t rows = (uint64_t) mg::kChunk * g.n_embd, own = rows * 6 + mg::kChunk * 12;
+        check(pp_on - pp_off >= own && pp_on - pp_off < own + 3 * 256,
+              "PromptPath::bytes adds the drafter's rows and nothing else when drafting is on");
+        check(att_on - att_off > own + (uint64_t) mg::kRows * g.n_vocab * 4,
+              "attach_bytes adds the drafter's scratch and session buffers too, its head rows alone counted here");
         check(lat_off < lat_on, "later_card_bytes skips drafter prompt buffers when drafting is off");
         g.draft.layers = 0;
         check(mg::PromptPath::bytes(g, false) == mg::PromptPath::bytes(g, true) &&
@@ -75,6 +79,7 @@ int main(int argc, char** argv) {
     }
     model::LoadRequest req;
     req.paths = {pack};
+    req.vram_reserve_mib = 2500, req.vram_reserve_given = true;   // a full card freezes the desktop
     req.max_context = 1024;
     req.sessions = 1;
     model::Started started;

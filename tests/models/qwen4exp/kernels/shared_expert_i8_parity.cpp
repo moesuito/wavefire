@@ -1,6 +1,7 @@
 // tests/models/qwen4exp/kernels/shared_expert_i8_parity.cpp - the decode window's shared expert (shared_expert_multi) with int8
-// rows at Qwen4-35B-A3B's shape, windows of 1 to 16 tokens: gate, up and the gated output against a double reference that
-// quantizes the middle itself, and every token against the same token of the 16-token window.  --bench times the widths.
+// rows at Qwen4-35B-A3B's shape, windows of 1 to 40 tokens (one conversation has at most 17, several together have more):
+// gate, up and the gated output against a double reference that quantizes the middle itself, and every token's bits against
+// the token alone.  --bench times the widths.
 #include "wavefire/kernels/native_mmvq.hpp"
 #include "wavefire/models/qwen4exp/kernels/shared_expert.hpp"
 
@@ -21,7 +22,7 @@ using namespace wavefire::kernels;
 
 namespace {
 
-constexpr int N = 2048, F = 512, TM = 16, QB = 36;   // QB: a q8_1 block
+constexpr int N = 2048, F = 512, TM = 40, QB = 36;   // QB: a q8_1 block
 int fails = 0;
 
 void check(cudaError_t e, const char* what) {
@@ -129,7 +130,7 @@ int main(int argc, char** argv) {
     if (bench) {
         run(TM);
         check(cudaStreamSynchronize(s), "warm up");
-        for (int T : {1, 2, 4, 6, 8, 9, 10, 12, 14, 16}) {
+        for (int T : {1, 2, 4, 6, 8, 9, 10, 12, 14, 16, 17, 24, 32, 40}) {
             double best = 1e9;
             for (int rep = 0; rep < 5; ++rep) {
                 const auto t0 = std::chrono::steady_clock::now();
@@ -145,7 +146,7 @@ int main(int argc, char** argv) {
     uint8_t* xrows = up(std::vector<uint8_t>((size_t) TM * N / 32 * QB));   // apart: a window may reuse nw.q8_1 for its middle
     native_quantize_q8_1(dx, xrows, N, TM, s);
     run(TM);
-    check(cudaStreamSynchronize(s), "the 16-token window");
+    check(cudaStreamSynchronize(s), "the widest window");
     std::vector<uint8_t> qb((size_t) TM * N / 32 * QB);
     check(cudaMemcpy(qb.data(), xrows, qb.size(), cudaMemcpyDeviceToHost), "download");
     std::vector<int8_t> xq((size_t) TM * N);
@@ -157,8 +158,18 @@ int main(int argc, char** argv) {
         std::memcpy(&xq[b * 32], &qb[b * QB + 4], 32);
     }
     const auto rg = mul(wg, xq, xd, N, F), ru = mul(wu, xq, xd, N, F);
-    // the middle quantized from the device's own gate and up, so that one step's rounding does not count as an error
-    const auto fg = down(gate, (size_t) TM * F), fu = down(upp, (size_t) TM * F), fo = down(out, (size_t) TM * N);
+    // each token alone; the middle is quantized from the device's own gate and up, so that one step's rounding does not count
+    std::vector<float> fg((size_t) TM * F), fu(fg.size()), fo((size_t) TM * N);
+    float *ax = up(std::vector<float>(N)), *ag = up(std::vector<float>(1));
+    for (int t = 0; t < TM; ++t) {
+        check(cudaMemcpy(ax, &x[(size_t) t * N], N * 4, cudaMemcpyHostToDevice), "upload");
+        check(cudaMemcpy(ag, &g[t], 4, cudaMemcpyHostToDevice), "upload");
+        shared_expert_multi(1, ax, nw, nullptr, gate, upp, ag, out, N, F, s, nullptr);
+        check(cudaStreamSynchronize(s), "a token alone");
+        const auto a = down(gate, F), b = down(upp, F), o = down(out, N);
+        std::copy(a.begin(), a.end(), fg.begin() + (size_t) t * F), std::copy(b.begin(), b.end(), fu.begin() + (size_t) t * F);
+        std::copy(o.begin(), o.end(), fo.begin() + (size_t) t * N);
+    }
     std::vector<int8_t> mq((size_t) TM * F);
     std::vector<double> md((size_t) TM * F / 32);
     for (size_t b = 0; b < md.size(); ++b) {
@@ -176,8 +187,9 @@ int main(int argc, char** argv) {
         for (int o = 0; o < N; ++o) ro[(size_t) t * N + o] /= 1.0 + std::exp(-(double) g[t]);
 
     double eg = 0, eu = 0, eo = 0;
-    long moved = 0, past = 0;
-    for (int T = TM; T >= 1; --T) {
+    long moved[2] = {}, past = 0;   // [past 16 rows]
+    double off = 0;
+    for (int T = TM; T >= 1; T -= T > 33 ? 7 : T == 33 ? 1 : T > 24 ? 8 : T > 18 ? 6 : 1) {   // 40, 33, 32, 24, 18, 17, .. 1
         check(cudaMemset(out, 0xff, (size_t) TM * N * 4), "memset");
         check(cudaMemset(gate, 0xff, (size_t) TM * F * 4), "memset");
         run(T);
@@ -186,15 +198,20 @@ int main(int argc, char** argv) {
         eg = std::max(eg, worst(a, rg, (size_t) T * F)), eu = std::max(eu, worst(b, ru, (size_t) T * F)), eo = std::max(eo, worst(o, ro, (size_t) T * N));
         long d = 0;
         for (size_t i = 0; i < (size_t) T * F; ++i) d += std::memcmp(&a[i], &fg[i], 4) != 0 || std::memcmp(&b[i], &fu[i], 4) != 0;
-        for (size_t i = 0; i < (size_t) T * N; ++i) d += std::memcmp(&o[i], &fo[i], 4) != 0;
-        if (d != 0) std::printf("     T %d: %ld values differ from the 16-token window's\n", T, d);
-        moved += d != 0;
+        for (size_t i = 0; i < (size_t) T * N; ++i) {
+            d += std::memcmp(&o[i], &fo[i], 4) != 0;
+            off = std::max(off, (double) std::fabs(o[i] - fo[i]));
+        }
+        if (d != 0) std::printf("     T %d: %ld of %ld values are not the token's alone\n", T, d, (long) T * (F + N));
+        moved[T > 16] += d != 0;
         for (size_t i = (size_t) T * N; i < o.size(); ++i) past += !std::isnan(o[i]);
     }
     report(eg < 1e-5, "gate against double, worst error over the rms", eg);
     report(eu < 1e-5, "up against double, worst error over the rms", eu);
     report(eo < 2e-3, "output against double, worst error over the rms", eo);
-    report(moved == 0, "windows whose tokens differ from the 16-token window's", (double) moved);
+    report(moved[0] == 0, "windows of 1 to 16 rows whose tokens are not the bits they have alone", (double) moved[0]);
+    report(moved[1] == 0, "windows past 16 rows whose tokens are not the bits they have alone", (double) moved[1]);
+    if (off > 0) std::printf("     the output moves by %.3g at most\n", off);
     report(past == 0, "values written past the window", (double) past);
     std::printf("%s\n", fails ? "FAILED" : "all ok");
     return fails != 0;

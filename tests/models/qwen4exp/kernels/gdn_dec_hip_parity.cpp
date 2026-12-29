@@ -1,16 +1,23 @@
 // tests/models/qwen4exp/kernels/gdn_dec_hip_parity.cpp - the decode window's GDN recurrence (gdn_dec_hip.hpp) against a double
 // reference at Qwen4-35B-A3B's shape: the conv rows, the gates and the quantized output of every window of 1 to 16 tokens,
-// and the state a single token writes back.  A token's bits must not depend on how many follow it.
+// and the state a single token writes back.  A token's bits must not depend on how many follow it.  Then a batch window's
+// recurrence (dec_gdn_gates and dec_gdn_rec_seg_split, as record_gdn.cpp calls them): conversations of 1 to 8 rows side by
+// side, each from its own state, against the same reference and against the bits the conversation gets alone.
+//   gdn_dec_hip_parity [--bench]
+#include "wavefire/kernels/gdn_window.hpp"
 #include "wavefire/models/qwen4exp/kernels/gdn_dec_hip.hpp"
 
 #include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <vector>
 
 using namespace wavefire::kernels;
@@ -61,7 +68,8 @@ struct Reference {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices < 1) {
         std::printf("skip: no GPU\n");
@@ -201,6 +209,128 @@ int main() {
         hist_ok = hist_ok && w[0] == hist[c * 3 + 1] && w[1] == hist[c * 3 + 2] && w[2] == qkv[c];
     }
     report(hist_ok, "a single token's conv history", 0);
+
+    // ---- a batch window: each conversation (segment) starts from its own copy of the state and holds tokens 0 .. n - 1
+    a.single_in_place = true;   // a one-row segment leaves its state after the row, as in the engine
+    const size_t SF = state.size();
+    const std::vector<std::vector<int>> mixes = {{1}, {8}, {1, 1}, {3, 5}, {8, 8}, {1, 8, 2, 7}, {6, 4, 8, 3, 1, 5}, {8, 8, 8, 8, 8, 8, 8, 8}};
+    int rows_max = 0, segs_max = 0;
+    for (const auto& m : mixes) {
+        int n = 0;
+        for (const int k : m) n += k;
+        rows_max = std::max(rows_max, n), segs_max = std::max(segs_max, (int) m.size());
+    }
+    const int cap = rows_max + 1;   // a row past the widest window
+    const auto dev = [&](size_t n) { return up(std::vector<float>(n)); };
+    float *bstate = dev(SF * segs_max), *bqkv = dev((size_t) cap * C), *bx = dev((size_t) cap * N), *bz = dev((size_t) cap * ZV), *bh = dev((size_t) cap * C),
+          *bo = dev((size_t) cap * ZV), *bgab = dev((size_t) cap * HV * 2), *bgate = dev((size_t) cap * HV), *bbeta = dev((size_t) cap * HV);
+    uint8_t* byq = up(std::vector<uint8_t>((size_t) cap * ZV / 32 * QB));
+    SegRow* drows = nullptr;
+    check(cudaMalloc(&drows, segs_max * sizeof(SegRow)), "malloc");
+    DecRecArgs b = a;
+    b.state = bstate, b.qkv = bqkv, b.x = bx, b.z = bz, b.h = bh, b.o = bo, b.gate = bgate, b.beta = bbeta, b.yq = byq;
+    const auto batch = [&](int segs, int n, int longest) {   // the engine passes the window's rows, eight at most, as the longest segment
+        dec_gdn_gates(b, n, bgab, s);
+        dec_gdn_rec_seg_split(b, drows, 0, segs, std::min(n, longest), n, s, nullptr, 0, 0, bgab);
+    };
+    const auto load = [&](const std::vector<int>& m) {
+        std::vector<SegRow> rows(m.size());
+        int r0 = 0;
+        for (size_t k = 0; k < m.size(); ++k) {
+            const int n = m[k];
+            check(cudaMemcpy(bstate + k * SF, state.data(), SF * 4, cudaMemcpyHostToDevice), "state");
+            check(cudaMemcpy(bqkv + (size_t) r0 * C, qkv.data(), (size_t) n * C * 4, cudaMemcpyHostToDevice), "qkv");
+            check(cudaMemcpy(bx + (size_t) r0 * N, x.data(), (size_t) n * N * 4, cudaMemcpyHostToDevice), "x");
+            check(cudaMemcpy(bz + (size_t) r0 * ZV, z.data(), (size_t) n * ZV * 4, cudaMemcpyHostToDevice), "z");
+            rows[k] = SegRow{bstate + k * SF, r0, 0, n, 0, (int32_t) k, 0, nullptr};
+            r0 += n;
+        }
+        check(cudaMemcpy(drows, rows.data(), rows.size() * sizeof(SegRow), cudaMemcpyHostToDevice), "rows");
+        return r0;
+    };
+    if (bench) {
+        for (const int k : {1, 2, 4, 8}) {
+            const std::vector<int> m((size_t) k, 8);
+            const int n = load(m);
+            double best = 1e9;
+            for (int rep = 0; rep < 6; ++rep) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < 200; ++i) batch(k, n, 8);
+                check(cudaStreamSynchronize(s), "bench");
+                best = std::min(best, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200);
+            }
+            std::printf("     %d conversations of 8 rows: %.1f us\n", k, best);
+        }
+        a.single_in_place = false;
+        for (const int T : {1, 2, 4, 8, 9, 12, 16}) {
+            double best = 1e9;
+            for (int rep = 0; rep < 6; ++rep) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < 200; ++i) dec_gdn_rec_hip(a, T, s);
+                check(cudaStreamSynchronize(s), "bench");
+                best = std::min(best, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200);
+            }
+            std::printf("     one conversation of %d rows: %.1f us\n", T, best);
+        }
+        return fails != 0;
+    }
+    double bh_e = 0, bg_e = 0, by_e = 0, bs_e = 0, off_h = 0, off_y = 0;
+    long other = 0, among = 0, bytes = 0, past = 0;
+    std::vector<float> first_h;
+    std::vector<uint8_t> first_y;   // the eight rows of the lone batch segment
+    for (const auto& m : mixes) {
+        const int n = load(m);
+        check(cudaMemset(byq, 0xff, (size_t) cap * ZV / 32 * QB), "memset");
+        check(cudaMemset(bh, 0xff, (size_t) cap * C * 4), "memset");
+        batch((int) m.size(), n, 8);
+        check(cudaStreamSynchronize(s), "the batch window");
+        const auto gh = down(bh, (size_t) cap * C), gab = down(bgab, (size_t) n * HV * 2);
+        const auto gy = down(byq, (size_t) cap * ZV / 32 * QB);
+        if (m.size() == 1 && m[0] == 8) first_h = gh, first_y = gy;
+        int r0 = 0;
+        for (size_t k = 0; k < m.size(); r0 += m[k++])
+            for (int t = 0; t < m[k]; ++t) {
+                const float *hr = &gh[(size_t) (r0 + t) * C], *alone = &h1[(size_t) t * C];
+                const uint8_t *yr = &gy[(size_t) (r0 + t) * ZV / 32 * QB], *ya = &y1[(size_t) t * ZV / 32 * QB];
+                for (int c = 0; c < C; ++c) {
+                    const double want = r.h[(size_t) t * C + c];
+                    bh_e = std::max(bh_e, std::fabs(hr[c] - want) / std::max(1.0, std::fabs(want)));
+                    off_h = std::max(off_h, (double) std::fabs(hr[c] - alone[c]));
+                }
+                for (int hd = 0; hd < HV; ++hd) {
+                    const double al = r.gate[(size_t) t * HV + hd], be = r.beta[(size_t) t * HV + hd];
+                    bg_e = std::max({bg_e, std::fabs(gab[(size_t) (r0 + t) * HV + hd] - al) / std::max(1.0, std::fabs(al)),
+                                     std::fabs(gab[(size_t) (n + r0 + t) * HV + hd] - be)});
+                }
+                for (int bl = 0; bl < ZV / 32; ++bl) {
+                    uint16_t d;
+                    std::memcpy(&d, yr + (size_t) bl * QB, 2);
+                    const double step = half_to_float(d);
+                    for (int i = 0; i < 32; ++i) by_e = std::max(by_e, std::fabs((int8_t) yr[bl * QB + 4 + i] - r.y[(size_t) t * ZV + bl * 32 + i] / step));
+                }
+                const bool same = std::memcmp(hr, alone, C * 4) == 0 && std::memcmp(yr, ya, ZV / 32 * QB) == 0;
+                other += !same;
+                for (int i = 0; i < ZV / 32 * QB; ++i) bytes += yr[i] != ya[i];
+                for (int i = 0; i < ZV; ++i) off_y = std::max(off_y, (double) std::abs((int8_t) yr[i / 32 * QB + 4 + i % 32] - (int8_t) ya[i / 32 * QB + 4 + i % 32]));
+                if (!first_h.empty())
+                    among += std::memcmp(hr, &first_h[(size_t) t * C], C * 4) != 0 || std::memcmp(yr, &first_y[(size_t) t * ZV / 32 * QB], ZV / 32 * QB) != 0;
+            }
+        for (size_t i = (size_t) n * ZV / 32 * QB; i < gy.size(); ++i) past += gy[i] != 0xff;
+        for (size_t k = 0; k < m.size(); ++k) {
+            const auto st1 = down(bstate + k * SF, SF);
+            if (m[k] > 1) past += std::memcmp(st1.data(), state.data(), SF * 4) != 0;
+            else
+                for (size_t i = 0; i < r.state.size(); ++i) bs_e = std::max(bs_e, std::fabs(st1[i] - r.state[i]));
+        }
+    }
+    report(bh_e < 2e-5, "batch: conv rows against double, worst error", bh_e);
+    report(bg_e < 2e-5, "batch: gates against double, worst error", bg_e);
+    report(by_e < 0.75, "batch: output against double, worst error in quantization steps", by_e);
+    report(bs_e < 2e-5, "batch: a one-row conversation's state against double, worst error", bs_e);
+    report(past == 0, "batch: bytes written past the window or into a longer conversation's state", (double) past);
+    report(among == 0, "batch: rows that differ with the conversations beside them", (double) among);
+    report(other == 0, "batch: rows that differ from the same conversation alone", (double) other);
+    if (other) std::printf("     %ld output bytes differ, by %g steps at most; conv rows by %.3g at most\n", bytes, off_y, off_h);
     std::printf("%s\n", fails ? "FAILED" : "all ok");
     return fails != 0;
 }

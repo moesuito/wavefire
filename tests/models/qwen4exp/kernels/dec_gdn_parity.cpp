@@ -6,8 +6,8 @@
 // The reference is the verify window's GDN sequence: native_quantize_q8_1 + native_mmvq (qkv, z),
 // gdn_conv_l2_multi, gdn_ab_multi, gdn_step_norm_multi, native_quantize_q8_1 + native_mmvq (out).  The path under
 // test is the native in/out projections around dec_gdn_rec (mode 1) or dec_gdn_rec_split + dec_gdn_rec_norm with z on
-// a side stream forked after qkv (mode 2) or after the q8_1 (mode 3).  Every output both paths write (qkv, z, h,
-// gate, beta, the q8_1 of y, the out projection) must match bit for bit at the model's geometry, for T = 1..8 and
+// a side stream forked after qkv (mode 2) or after the q8_1 (mode 3).  Every output both paths write (qkv, z,
+// gate, beta, the q8_1 of y, the out projection) must match bit for bit at Qwen4-35B-A3B's geometry, for T = 1..8 and
 // every projection type the model uses in every position, and each column must equal the same column of an
 // eight-token window; the state must be left untouched.  Weights are random bytes with normal fp16 scales
 // (mmvq_multi_parity's rule), activations and state random normal.
@@ -39,7 +39,7 @@ using namespace wavefire::kernels;
 
 namespace {
 
-constexpr int N = 2560, HK = 16, HV = 48, S = 128, C = 2 * HK * S + HV * S, ZV = HV * S;
+constexpr int N = 2048, HK = 16, HV = 32, S = 128, C = 2 * HK * S + HV * S, ZV = HV * S;
 constexpr float EPS = 1e-6f;
 
 #define CK(x)                                                                                    \
@@ -264,49 +264,6 @@ long long cmp_b(const char* what, const void* a, const void* b, size_t n) {
     return d;
 }
 
-bool parity_gdnf(cudaStream_t s) {
-  bool ok = true;
-  for (g_gdnf = 1; g_gdnf <= 3; ++g_gdnf) {
-    std::mt19937 rng(43);
-    const int combos[5][3] = {{14, 23, 14}, {23, 21, 13}, {12, 14, 21}, {13, 12, 23}, {14, 13, 12}};
-    Bufs r = make_bufs(), n = make_bufs(), w8 = make_bufs();
-    for (const auto& cb : combos) {
-        Layer L = make_layer(cb[0], cb[1], cb[2], rng);
-        const std::vector<float> st0 = down(L.state, (size_t) S * HV * S + (size_t) C * 3);
-        float* x = upload(randn((size_t) kVerifyMaxT * N, 1.f, rng));
-        clear(w8, s);
-        run_gdnf(L, x, w8, kVerifySegMaxT, s);
-        for (int T = 1; T <= kVerifySegMaxT; ++T) {
-            clear(r, s); clear(n, s);
-            run_ref(L, x, r, T, s);
-            run_gdnf(L, x, n, T, s);
-            CK(cudaStreamSynchronize(s));
-            double ma = 0;
-            long long d = 0, inv = 0;
-            d += cmp_f("qkv", r.qkv, n.qkv, (size_t) T * C, ma);
-            d += cmp_f("z", r.z, n.z, (size_t) T * ZV, ma);
-            d += cmp_f("gate", r.gate, n.gate, (size_t) T * HV, ma);
-            d += cmp_f("beta", r.beta, n.beta, (size_t) T * HV, ma);
-            d += cmp_f("h", r.h, n.h, (size_t) T * C, ma);
-            d += cmp_b("yq", r.yq, n.yq, native_q8_1_bytes(ZV, T));
-            d += cmp_f("out", r.bo, n.bo, (size_t) T * N, ma);
-            inv += cmp_f("h@8", w8.h, n.h, (size_t) T * C, ma);
-            inv += cmp_b("yq@8", w8.yq, n.yq, native_q8_1_bytes(ZV, T));
-            inv += cmp_f("out@8", w8.bo, n.bo, (size_t) T * N, ma);
-            const std::vector<float> st1 = down(L.state, st0.size());
-            const bool st_ok = std::memcmp(st0.data(), st1.data(), st0.size() * 4) == 0;
-            std::printf("gdnf=%d qkv %-6s z %-6s out %-6s T=%d: vs ref %s (max abs %.3g), columns vs T=8 %s%s\n",
-                        g_gdnf, fmt(cb[0]).name, fmt(cb[1]).name, fmt(cb[2]).name, T, d == 0 ? "bitwise" : "DIFF", ma,
-                        inv == 0 ? "bitwise" : "DIFF", st_ok ? "" : " STATE WRITTEN");
-            ok = ok && d == 0 && inv == 0 && st_ok;
-        }
-        CK(cudaFree(x));
-    }
-  }
-    return ok;
-}
-
-// ---- segmented windows
 // CPU reference of one segment: conv + L2 (h) and the recurrence from `st0` over n tokens (y)
 struct CpuSeg {
     std::vector<float> h, y;
@@ -367,6 +324,64 @@ CpuSeg cpu_seg(const std::vector<float>& st0, const std::vector<float>& qkv, con
     return r;
 }
 
+bool parity_gdnf(cudaStream_t s) {
+  bool ok = true;
+  for (g_gdnf = 1; g_gdnf <= 3; ++g_gdnf) {
+    std::mt19937 rng(43);
+    const int combos[5][3] = {{14, 23, 14}, {23, 21, 13}, {12, 14, 21}, {13, 12, 23}, {14, 13, 12}};
+    Bufs r = make_bufs(), n = make_bufs(), w8 = make_bufs();
+    for (const auto& cb : combos) {
+        Layer L = make_layer(cb[0], cb[1], cb[2], rng);
+        const std::vector<float> st0 = down(L.state, (size_t) S * HV * S + (size_t) C * 3);
+        float* x = upload(randn((size_t) kVerifyMaxT * N, 1.f, rng));
+        clear(w8, s);
+        run_gdnf(L, x, w8, kVerifySegMaxT, s);
+        CK(cudaStreamSynchronize(s));
+        // h against double: the stage kernel divides by 1 + exp(-x) and dec_gdn_rec multiplies by its reciprocal, so the last bit
+        // may differ, and no window mixes the two (record_gdn.cpp takes one of them for every width)
+        const std::vector<double> want_h = [&] {
+            const std::vector<float> none((size_t) kVerifySegMaxT * std::max(ZV, HV), 0.f);
+            const CpuSeg c = cpu_seg(st0, down(w8.qkv, (size_t) kVerifySegMaxT * C), none, down(L.conv_w, (size_t) C * 4), down(L.gamma, S), none,
+                                     none, kVerifySegMaxT);
+            return std::vector<double>(c.h.begin(), c.h.end());
+        }();
+        for (int T = 1; T <= kVerifySegMaxT; ++T) {
+            clear(r, s); clear(n, s);
+            run_ref(L, x, r, T, s);
+            run_gdnf(L, x, n, T, s);
+            CK(cudaStreamSynchronize(s));
+            double ma = 0;
+            long long d = 0, inv = 0;
+            d += cmp_f("qkv", r.qkv, n.qkv, (size_t) T * C, ma);
+            d += cmp_f("z", r.z, n.z, (size_t) T * ZV, ma);
+            d += cmp_f("gate", r.gate, n.gate, (size_t) T * HV, ma);
+            d += cmp_f("beta", r.beta, n.beta, (size_t) T * HV, ma);
+            const std::vector<float> hn = down(n.h, (size_t) T * C);
+            double eh = 0;
+            for (size_t i = 0; i < hn.size(); ++i) {
+                const double e = std::fabs(hn[i] - want_h[i]) / std::max(1.0, std::fabs(want_h[i]));
+                if (!(e <= eh)) eh = e;
+            }
+            d += !(eh < 2e-6);
+            d += cmp_b("yq", r.yq, n.yq, native_q8_1_bytes(ZV, T));
+            d += cmp_f("out", r.bo, n.bo, (size_t) T * N, ma);
+            inv += cmp_f("h@8", w8.h, n.h, (size_t) T * C, ma);
+            inv += cmp_b("yq@8", w8.yq, n.yq, native_q8_1_bytes(ZV, T));
+            inv += cmp_f("out@8", w8.bo, n.bo, (size_t) T * N, ma);
+            const std::vector<float> st1 = down(L.state, st0.size());
+            const bool st_ok = std::memcmp(st0.data(), st1.data(), st0.size() * 4) == 0;
+            std::printf("gdnf=%d qkv %-6s z %-6s out %-6s T=%d: vs ref %s (max abs %.3g), conv rows vs double %.2g, columns vs T=8 %s%s\n",
+                        g_gdnf, fmt(cb[0]).name, fmt(cb[1]).name, fmt(cb[2]).name, T, d == 0 ? "bitwise" : "DIFF", ma, eh,
+                        inv == 0 ? "bitwise" : "DIFF", st_ok ? "" : " STATE WRITTEN");
+            ok = ok && d == 0 && inv == 0 && st_ok;
+        }
+        CK(cudaFree(x));
+    }
+  }
+    return ok;
+}
+
+// ---- segmented windows
 // the state after n_keep tokens of recorded inputs (h rows, gate, beta) and the conv history after n_keep rows of qkv
 std::vector<float> cpu_commit(const std::vector<float>& st0, const float* h, const float* qkv, const float* gate,
                               const float* beta, int n_keep) {
@@ -1011,7 +1026,10 @@ int main(int argc, char** argv) {
     CK(cudaStreamCreateWithFlags(&g_side, cudaStreamNonBlocking));
     CK(cudaEventCreateWithFlags(&g_fork, cudaEventDisableTiming));
     CK(cudaEventCreateWithFlags(&g_join, cudaEventDisableTiming));
-    const bool ok = mode == "--bench-only" || (parity_gdnf(s) && parity_seg(s) && parity_wide(s, mode == "--bench") && parity_ple_hist(s));
+    const bool ok = mode == "--bench-only" || [&] {   // every part runs, whatever the one before it found
+        const bool a = parity_gdnf(s), b = parity_seg(s), c = parity_wide(s, mode == "--bench"), e = parity_ple_hist(s);
+        return a && b && c && e;
+    }();
     if (mode != "--bench-only") std::printf("dec_gdn_parity: %s\n", ok ? "PASS (bitwise, columns independent of T)" : "FAIL");
     if (ok && (mode == "--bench" || mode == "--bench-only")) { bench_seg(s); bench(s); }
     return ok ? 0 : 1;
