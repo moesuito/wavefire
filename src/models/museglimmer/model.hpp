@@ -113,6 +113,7 @@ private:
     // drafter_load.cpp
     bool load_drafter(core::LoadPlan& reads, int file, std::string& err);
     float* f32_of_bf16(const std::string& name, int64_t n, std::string& err);
+    bool nvfp4_of_bf16(const std::string& name, int64_t rows, int64_t cols, Mat& m, std::string& err);
     const uint16_t* bf16_as_stored(const std::string& name, int64_t rows, int64_t cols, core::LoadPlan& reads, int file, std::string& err);
     void* device_buf(uint64_t bytes);
     uint64_t pool_room(int card = 0) const;   ///< the device memory card `card`'s pool may take now
