@@ -1680,13 +1680,15 @@ class Service:
         return now
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
-            live=None, stream_tools: bool = True, pin_session: bool = False) -> Iterator[tuple[str, object]]:
+            live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
         `force`: the opening of the call the reply must make (see prepare). `live` (serve.live.LiveRequest): the state
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
-        (serve/api/logprobs.py)."""
+        (serve/api/logprobs.py). `on_taken` (a call, or None): run once, on the engine's first token. A progress line
+        or a heartbeat comes before the engine has room for the prompt, so a request that ends before a token never
+        runs it."""
         if live is not None:
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
@@ -1959,6 +1961,9 @@ class Service:
                                     last_out = time.monotonic()
                                     yield "ping", None
                                     continue
+                                if on_taken is not None:
+                                    taken, on_taken = on_taken, None
+                                    taken()
                                 n += 1
                                 if t in self.stop_ids:
                                     if (parser.state == "reasoning" and not closed_early and not parser.buf
