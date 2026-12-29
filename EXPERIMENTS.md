@@ -85,6 +85,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** the prompt kernel already uses most of its registers, so the prefetch spilled.
 - **Try again if:** the kernel needs fewer registers.
 
+### Other loops for Muse Glimmer's prompt product
+- **Result:** no gain worth the code, once the scales had left the loop
+- **Idea:** the loop waits at two barriers a step, or for memory, or for shared memory that the weights need not go through.
+- **Test:** a standalone copy of the kernels, 2,048 tokens, 19,968 x 6,656 and 6,656 x 19,968, three runs each. All gave the same bits as the kernel now in the engine.
+- **Numbers:** TFLOP/s of the product, gate then down: today's loop 98 to 106 and 101 to 105. Shared memory in two halves with one barrier a step: 111 and 107. 64 tokens by 256 rows with the weights read straight into registers: 102 and 104. The same with nontemporal loads: 83 and 77. Strips of 512 and 256 rows instead of 2,048: 6 to 40% slower.
+- **Why it failed:** the card is at its power limit in all of them, about 182 W, and its clock falls from 2,984 MHz in a loop of matrix instructions alone to 2,601. Reading the same tiles from cache all the time changes nothing, so memory bandwidth is not the limit. The matrix instruction alone reaches 180 to 194 TFLOP/s.
+- **Try again if:** a loop moves clearly fewer bytes for each product, such as 4-bit weights, or the power limit changes.
+
 ### Scaling STQ weights at the end of the sum
 - **Result:** wrong output
 - **Idea:** move a factor of 4,096 out of the inner loop.

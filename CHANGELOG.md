@@ -38,6 +38,9 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- Prompts are read about 40% faster: 869 to 1,218 tokens/s at 4K, 892 to 1,249 at 8K, 890 to 1,238 at 16K. One run each.
+  - The product of weights and activations spent more instructions on scales than on the matrix unit. The weights now share one scale, which changes no bit and gave 15%. The activations have one scale a token instead of one every 32 values, which gave another 21%.
+  - The second change moves the last bits of the sums. Against the FP16 prompt path, over 960 next tokens of docs and code: KLD 0.00215 +- 0.00030, from 0.00229 +- 0.00038. Perplexity 4.985, from 4.994, and 4.998 for the FP16 path.
 - A native attention kernel for generation at depth. Up to 8 rows share one read of the K/V cache, where a window took one read for every 4 rows and a draft tree one for each row.
   - One prompt at 235K tokens, two runs each: a round takes 86.0 to 82.4 ms at temperature 0 and 84.7 to 81.8 at 1.0, about 4% less. At 60K it is within the noise (71.4 to 71.7 ms). With `--draft-tree`, 177.7 to 94.4 ms at 235K. Tokens a second are not given: the old kernel alone went from 59.4 to 68.9 between its two runs, because the drafter kept more tokens a round.
   - A global layer at 235K: 2,160 to 1,680 us for 16 rows, 512 to 349 for one row, 10,250 to 1,950 for a tree of 16. Two conversations at 60K: 1,900 to 1,150.
