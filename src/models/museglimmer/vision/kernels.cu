@@ -1,9 +1,9 @@
-// src/models/museglimmer/vision/kernels.cu - see kernels.hpp. The attention is adapted from src/vision/vision_kernels.cu's
-// flash attention (heads of 96, a block table of windows and frames, fp32 out).
+// src/models/museglimmer/vision/kernels.cu - see kernels.hpp. The attention is the shared one (wave_matrix.cuh)
+// over a table of windows and frames, heads of 96, fp32 out.
 #include "models/museglimmer/vision/kernels.hpp"
 
 #include <cuda_bf16.h>
-#include "wavefire/gpu/hip_mma.cuh"
+#include "wavefire/kernels/wave_matrix.cuh"
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 
@@ -12,7 +12,7 @@ namespace wavefire::models::museglimmer::vision {
 namespace {
 
 constexpr int kPatch = 14, kRow = 2 * 3 * kPatch * kPatch;   // a patch row: 2 frames x 3 channels x 14 x 14
-constexpr int HD = 96, BQ = 64, BK = 64, kThreads = 128;
+constexpr int HD = 96, kThreads = 128;
 
 unsigned blocks(size_t n, unsigned b) { return (unsigned) ((n + b - 1) / b); }
 
@@ -167,132 +167,24 @@ __global__ void qkv_k(const float* g, const float* bias, const int32_t* order, c
     }
 }
 
-__device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
-    wavefire::gpu::mma_m16n8k16_f32_f16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
-}
-
-__device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
-    const __half2 h = __floats2half2_rn(lo, hi);
-    return *reinterpret_cast<const uint32_t*>(&h);
-}
-
-// Flash attention, one head and one block entry (at most 64 queries, 4 warps of 16 rows) over the entry's keys.
-__global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q, const __half* __restrict__ K,
-                                                    const __half* __restrict__ V, const AttnBlock* __restrict__ tab, int n,
-                                                    int heads, float* __restrict__ O, float scale_log2) {
-    constexpr int DS = HD + 8, KS = HD / 16, NT = HD / 8, CH = HD / 8;
-    __shared__ __align__(16) __half sQ[BQ * DS], sK[BK * DS], sV[BK * DS];
+// One head and one entry of the table a group: a wave takes 16 of its queries over its keys (wave_matrix.cuh).
+__global__ void __launch_bounds__(kThreads) attention_k(const __half* __restrict__ Q, const __half* __restrict__ K, const __half* __restrict__ V,
+                                                        const AttnBlock* __restrict__ tab, int n, int heads, float* __restrict__ O,
+                                                        float scale_log2) {
+    constexpr int KS = HD / 16;
     const AttnBlock e = tab[blockIdx.x];
-    const int h = blockIdx.y, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, gq = lane >> 2, tg = lane & 3;
-    const int OW = heads * HD;
-    const __half* Qh = Q + (size_t) h * n * HD;
-    const __half* Kh = K + (size_t) h * n * HD;
-    const __half* Vh = V + (size_t) h * n * HD;
-    const uint4 zero4 = make_uint4(0, 0, 0, 0);
-    for (int i = tid; i < BQ * CH; i += 128) {
-        const int r = i / CH, c = i % CH;
-        *reinterpret_cast<uint4*>(&sQ[r * DS + c * 8]) =
-            e.q0 + r < e.q1 ? *reinterpret_cast<const uint4*>(Qh + (size_t) (e.q0 + r) * HD + c * 8) : zero4;
-    }
-    __syncthreads();
-    uint32_t qa[KS][4];
-    const int r0 = warp * 16 + gq;
+    const int h = blockIdx.y, lane = threadIdx.x & 31, q0 = e.q0 + (int) (threadIdx.x >> 5) * 16, at = (lane >> 4) * 8;
+    if (q0 >= e.q1) return;
+    const size_t head = (size_t) h * n * HD;
+    kernels::v8f o[1][KS];
+    kernels::attend_rows<HD, 1>(Q + head, K + head, V + head, q0, e.q1, e.k0, e.k1, scale_log2, o);
+    const int row = q0 + (lane & 15);
+    if (row >= e.q1) return;
 #pragma unroll
-    for (int kk = 0; kk < KS; ++kk) {
-        qa[kk][0] = *reinterpret_cast<const uint32_t*>(&sQ[r0 * DS + kk * 16 + tg * 2]);
-        qa[kk][1] = *reinterpret_cast<const uint32_t*>(&sQ[(r0 + 8) * DS + kk * 16 + tg * 2]);
-        qa[kk][2] = *reinterpret_cast<const uint32_t*>(&sQ[r0 * DS + kk * 16 + tg * 2 + 8]);
-        qa[kk][3] = *reinterpret_cast<const uint32_t*>(&sQ[(r0 + 8) * DS + kk * 16 + tg * 2 + 8]);
-    }
-    float o[NT][4];
-#pragma unroll
-    for (int i = 0; i < NT; ++i) o[i][0] = o[i][1] = o[i][2] = o[i][3] = 0.f;
-    float m0 = -INFINITY, m1 = -INFINITY, l0 = 0.f, l1 = 0.f;
-
-    for (int k0 = e.k0; k0 < e.k1; k0 += BK) {
-        __syncthreads();
-        for (int i = tid; i < BK * CH; i += 128) {
-            const int r = i / CH, c = i % CH;
-            const bool ok = k0 + r < e.k1;
-            *reinterpret_cast<uint4*>(&sK[r * DS + c * 8]) = ok ? *reinterpret_cast<const uint4*>(Kh + (size_t) (k0 + r) * HD + c * 8) : zero4;
-            *reinterpret_cast<uint4*>(&sV[r * DS + c * 8]) = ok ? *reinterpret_cast<const uint4*>(Vh + (size_t) (k0 + r) * HD + c * 8) : zero4;
-        }
-        __syncthreads();
-        float s[8][4];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) s[i][0] = s[i][1] = s[i][2] = s[i][3] = 0.f;
-#pragma unroll
-        for (int kk = 0; kk < KS; ++kk)
-#pragma unroll
-            for (int nt = 0; nt < 8; ++nt) {
-                const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sK[(nt * 8 + gq) * DS + kk * 16 + tg * 2]);
-                const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sK[(nt * 8 + gq) * DS + kk * 16 + tg * 2 + 8]);
-                mma16816(s[nt], qa[kk], b0, b1);
-            }
-        float mx0 = -INFINITY, mx1 = -INFINITY;
-#pragma unroll
-        for (int nt = 0; nt < 8; ++nt)
-#pragma unroll
-            for (int q = 0; q < 4; ++q) {
-                const int key = k0 + nt * 8 + tg * 2 + (q & 1);
-                s[nt][q] = key < e.k1 ? s[nt][q] * scale_log2 : -INFINITY;
-                if (q < 2) mx0 = fmaxf(mx0, s[nt][q]); else mx1 = fmaxf(mx1, s[nt][q]);
-            }
-#pragma unroll
-        for (int o2 = 1; o2 <= 2; o2 <<= 1) {
-            mx0 = fmaxf(mx0, __shfl_xor_sync(0xffffffffu, mx0, o2));
-            mx1 = fmaxf(mx1, __shfl_xor_sync(0xffffffffu, mx1, o2));
-        }
-        const float mn0 = fmaxf(m0, mx0), mn1 = fmaxf(m1, mx1);
-        const float al0 = exp2f(m0 - mn0), al1 = exp2f(m1 - mn1);
-        m0 = mn0;
-        m1 = mn1;
-        float sum0 = 0.f, sum1 = 0.f;
-#pragma unroll
-        for (int nt = 0; nt < 8; ++nt) {
-            s[nt][0] = exp2f(s[nt][0] - mn0);
-            s[nt][1] = exp2f(s[nt][1] - mn0);
-            s[nt][2] = exp2f(s[nt][2] - mn1);
-            s[nt][3] = exp2f(s[nt][3] - mn1);
-            sum0 += s[nt][0] + s[nt][1];
-            sum1 += s[nt][2] + s[nt][3];
-        }
-        l0 = l0 * al0 + sum0;
-        l1 = l1 * al1 + sum1;
-#pragma unroll
-        for (int dt = 0; dt < NT; ++dt) {
-            o[dt][0] *= al0;
-            o[dt][1] *= al0;
-            o[dt][2] *= al1;
-            o[dt][3] *= al1;
-        }
-#pragma unroll
-        for (int kt = 0; kt < 4; ++kt) {
-            uint32_t a[4];
-            a[0] = pack_half2(s[2 * kt][0], s[2 * kt][1]);
-            a[1] = pack_half2(s[2 * kt][2], s[2 * kt][3]);
-            a[2] = pack_half2(s[2 * kt + 1][0], s[2 * kt + 1][1]);
-            a[3] = pack_half2(s[2 * kt + 1][2], s[2 * kt + 1][3]);
-#pragma unroll
-            for (int dt = 0; dt < NT; ++dt) {
-                uint32_t b0, b1;
-                wavefire::gpu::ldmatrix_x2_trans(b0, b1, &sV[(kt * 16 + (lane & 15)) * DS + dt * 8]);
-                mma16816(o[dt], a, b0, b1);
-            }
-        }
-    }
-#pragma unroll
-    for (int o2 = 1; o2 <= 2; o2 <<= 1) {
-        l0 += __shfl_xor_sync(0xffffffffu, l0, o2);
-        l1 += __shfl_xor_sync(0xffffffffu, l1, o2);
-    }
-    const float i0 = 1.0f / l0, i1 = 1.0f / l1;
-    const int ra = e.q0 + warp * 16 + gq, rb = ra + 8;
-#pragma unroll
-    for (int dt = 0; dt < NT; ++dt) {
-        const int col = h * HD + dt * 8 + tg * 2;
-        if (ra < e.q1) *reinterpret_cast<float2*>(&O[(size_t) ra * OW + col]) = make_float2(o[dt][0] * i0, o[dt][1] * i0);
-        if (rb < e.q1) *reinterpret_cast<float2*>(&O[(size_t) rb * OW + col]) = make_float2(o[dt][2] * i1, o[dt][3] * i1);
+    for (int g = 0; g < KS; ++g) {
+        float4* y = reinterpret_cast<float4*>(O + (size_t) row * (heads * HD) + (size_t) (h * HD + g * 16 + at));
+        y[0] = make_float4(o[0][g][0], o[0][g][1], o[0][g][2], o[0][g][3]);
+        y[1] = make_float4(o[0][g][4], o[0][g][5], o[0][g][6], o[0][g][7]);
     }
 }
 
@@ -390,7 +282,7 @@ void launch_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, c
                       int heads, float* out, cudaStream_t s) {
     if (count < 1) return;
     const float scale_log2 = 1.4426950408889634f / sqrtf((float) HD);
-    attention_k<<<dim3((unsigned) count, (unsigned) heads), 128, 0, s>>>((const __half*) q, (const __half*) k, (const __half*) v,
+    attention_k<<<dim3((unsigned) count, (unsigned) heads), kThreads, 0, s>>>((const __half*) q, (const __half*) k, (const __half*) v,
                                                                          tab, n, heads, out, scale_log2);
 }
 

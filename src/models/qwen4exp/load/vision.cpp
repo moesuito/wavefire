@@ -180,8 +180,8 @@ int vision(Context& context) {
     }
 
     // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
-    // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
-    // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
+    // and one small picture encoded in a temporary region of the full size (the product library loads its kernels on first
+    // use, whatever the size), all before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
     wavefire::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
     if (o.vision_in_engine && o.serve) {
@@ -200,7 +200,7 @@ int vision(Context& context) {
             wavefire::log::error("wavefire generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
             return 1;
         }
-        const wavefire::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+        const wavefire::vision::Image gray{256, 256, std::vector<uint8_t>((size_t) 256 * 256 * 3, 128)};
         const wavefire::vision::Geometry geo = vision_geometry();
         const wavefire::vision::Size sz = wavefire::vision::fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;

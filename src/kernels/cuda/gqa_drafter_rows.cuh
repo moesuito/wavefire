@@ -7,32 +7,6 @@
 // nothing waits for another wave.  It writes what decode_mma_kernel writes, for
 // decode_merge_kernel.
 
-using v8f = float __attribute__((ext_vector_type(8)));
-using v8h = _Float16 __attribute__((ext_vector_type(8)));
-
-// Lane l holds halves e of eight in column 8 * bit3(l) + e of row 8 * bit4(l) + (l & 7); it ends with rows 8 * bit4(l) + e
-// of column l & 15.
-__device__ __forceinline__ v8h turn_halves(uint4 w, int lane) {
-    uint32_t v[4] = {w.x, w.y, w.z, w.w};
-#pragma unroll
-    for (int bit = 2; bit > 0; --bit) {   // bits 2 and 1 of the lane against the word's
-        const bool one = (lane & (1 << bit)) != 0;
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            const int lo = bit == 2 ? i : 2 * i, hi = lo + bit;   // the words with that bit 0 and 1
-            const uint32_t got = __shfl_xor_sync(0xffffffffu, one ? v[lo] : v[hi], 1 << bit);
-            v[lo] = one ? got : v[lo];
-            v[hi] = one ? v[hi] : got;
-        }
-    }
-    const uint32_t sel = (lane & 1) ? 0x03020706u : 0x05040100u;   // bit 0 against the half
-#pragma unroll
-    for (int i = 0; i < 4; ++i) v[i] = __builtin_amdgcn_perm(__shfl_xor_sync(0xffffffffu, v[i], 1), v[i], sel);
-    v8h r;
-    __builtin_memcpy(&r, v, 16);
-    return r;
-}
-
 // grid (splits, query heads, segments)
 __global__ void __launch_bounds__(32) drafter_rows_kernel(const float* q, int n_head, int n_kv, const DecSegs segs, int n_chunks, float scale,
                                                           float* part) {

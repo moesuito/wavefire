@@ -6,6 +6,7 @@
 
 #include "wavefire/gpu/runtime.hpp"
 #include "wavefire/gpu/hip_mma.cuh"
+#include "wavefire/kernels/wave_matrix.cuh"
 
 #include <algorithm>
 #include <atomic>
