@@ -75,8 +75,8 @@ __device__ __forceinline__ void shared_barrier() {
     asm volatile("" ::: "memory");
 }
 
-// 128 rows x 256 weight rows a block, 64 of K a step, a wave for every 32 x 128 (2 x 8 matrix instructions): the shape that won
-// for Muse Glimmer's prompt product. A 64-byte row's 16-byte parts lie XORed by the row against bank conflicts.
+// 128 rows x 256 weight rows a block, 64 of K a step, a wave for every 32 x 128 (2 x 8 matrix instructions): larger blocks
+// leave too few on the card at once. A 64-byte row's 16-byte parts lie XORed by the row against bank conflicts.
 struct Tile {
     alignas(16) uint8_t a[kRows * 64], w[256 * 64];
 };
