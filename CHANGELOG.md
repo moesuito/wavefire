@@ -39,6 +39,9 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- Long prompts are read faster still: 1,064 to 1,207 tokens/s at 64K and 885 to 1,095 at 128K, one run each.
+  - The prompt attention is a new kernel for RDNA 4. It works in E4M3 on the 8-bit matrix instruction, and 16 positions share one read of the K/V cache where 4 did. A global layer at 61K keys, 2,048 rows: 62.2 to 29.4 ms.
+  - Queries, keys, values and probabilities are rounded to 8 bits. With an NVFP4 cache, 960 next tokens of docs and code against the FP16 prompt path: KLD 0.0090 +- 0.0006, from 0.0095 +- 0.0009; perplexity 5.011, from 5.033, and 4.998 for the FP16 path. With an FP16 cache the KLD goes from 0.0022 to 0.0049 +- 0.0012 at the same perplexity.
 - Prompts are read about 40% faster: 863 to 1,218 tokens/s at 4K, 884 to 1,244 at 8K, 884 to 1,232 at 16K, two runs each by turns. 64K went from 788 to 1,064, one run each, and 128K is read at 885.
   - The product of weights and activations spent more instructions on scales than on the matrix unit. The weights now share one scale, which changes no bit and gave 15%. The activations have one scale a token instead of one every 32 values, which gave another 21%.
   - The second change moves the last bits of the sums. Against the FP16 prompt path, over 960 next tokens of docs and code: KLD 0.00215 +- 0.00030, from 0.00229 +- 0.00038. Perplexity 4.985, from 4.994, and 4.998 for the FP16 path.

@@ -177,7 +177,7 @@ void attn_decode(const Attn& a, int rows, void* stream);
 
 /// The prompt attention: `rows` consecutive positions pos0.. of one conversation, each over the keys attn_decode gives it,
 /// read from the cache (the rows' own keys written by attn_prep first: a window layer's ring holds the window and the
-/// rows), flash style on the fp16 tensor cores (q, k, v and the probabilities rounded to fp16; fp32 products and
+/// rows), flash style on the 8-bit matrix instruction (q, k, v and the probabilities rounded to E4M3; fp32 products and
 /// softmax), the output times sigmoid(gate). The key tiles sit on a fixed grid of positions, so a row's result does not
 /// depend on the call's other rows.
 struct AttnPrompt {

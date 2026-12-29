@@ -6,6 +6,7 @@
 //    fp16), a window's rows together or alone;
 //  - the prompt attention over an NVFP4 cache against a double reference over the decoded values.
 // Exits 77 without a GPU.
+#include "attn_prompt_ref.hpp"
 #include "wavefire/models/museglimmer/kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -256,28 +257,19 @@ void prompt(int64_t pos0, int rows) {
     mg::attn_prompt(a, rows, nullptr);
     ck(cudaDeviceSynchronize());
     const std::vector<float> out = down(dout, q.size());
+    for (float& t : kd) t = (float) wavefire::tests::e4m3(t);
+    for (float& t : vd) t = (float) wavefire::tests::e4m3(t);
     double max_err = 0, sum_sq = 0, ref_sq = 0;
-    std::vector<double> s;
     for (int r = 0; r < rows; r = r + 7 < rows || r == rows - 1 ? r + 7 : rows - 1) {
         const int64_t p = pos0 + r;
         for (int h = 0; h < H; ++h) {
             const int kh = h / G;
-            s.assign((size_t) (p + 1), 0.0);
-            double mx = -1e300;
-            for (int64_t j = 0; j <= p; ++j) {
-                double d = 0;
-                for (int i = 0; i < HD; ++i)
-                    d += (double) __half2float(__float2half_rn(q[((size_t) r * H + h) * HD + i])) * kd[(size_t) ((j * KV + kh) * HD + i)];
-                s[(size_t) j] = d;
-                mx = std::max(mx, d);
-            }
-            double l = 0;
-            for (double& t : s) l += (t = std::exp(t - mx));
+            const auto row = [&](const std::vector<float>& x, int64_t j) { return &x[(size_t) ((j * KV + kh) * HD)]; };
+            const std::vector<double> ref = wavefire::tests::attn_prompt_ref(
+                &q[((size_t) r * H + h) * HD], HD, 0, p, [&](int64_t j) { return row(kd, j); }, [&](int64_t j) { return row(vd, j); });
             for (int i = 0; i < HD; ++i) {
-                double o = 0;
-                for (int64_t j = 0; j <= p; ++j) o += s[(size_t) j] * vd[(size_t) ((j * KV + kh) * HD + i)];
                 const size_t at = ((size_t) r * H + h) * HD + i;
-                o = o / l / (1.0 + std::exp(-(double) gate[at]));
+                const double o = ref[(size_t) i] / (1.0 + std::exp(-(double) gate[at]));
                 const double e = std::fabs(o - out[at]);
                 max_err = std::max(max_err, e);
                 sum_sq += e * e, ref_sq += o * o;
