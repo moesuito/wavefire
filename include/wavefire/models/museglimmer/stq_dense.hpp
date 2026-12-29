@@ -9,7 +9,8 @@
 namespace wavefire::models::museglimmer {
 
 /// A dense STQ-Trellis (PAIR1) matrix in device memory: pair-major trellis [rows/32][K/16][2][rate_n] u16,
-/// followed by suh[K] fp16 and svh[rows] fp16. Both rows and K are multiples of 128; rate_n is even in 24..64.
+/// followed by suh[K] fp16 and svh[rows] fp16. Both rows and K are multiples of 128; rate_n is even in 24..64. The trellis
+/// must have been through stq_order_for_card, and 16 bytes after it must be readable (suh, in a pack's blob).
 struct StqDenseMat {
     const uint8_t* trellis = nullptr;
     const uint16_t* suh = nullptr;
@@ -17,6 +18,9 @@ struct StqDenseMat {
     int64_t rows = 0, K = 0;
     int rate_n = 0;
 };
+
+/// Puts a trellis just loaded in the order every kernel here reads: each band of rate_n / 2 words reversed, in place.
+void stq_order_for_card(uint8_t* trellis, int64_t rows, int64_t K, int rate_n, void* stream);
 
 /// Carved device scratch for dense STQ decode calls of up to R rows.
 struct StqDecodeScratch {

@@ -70,10 +70,11 @@ struct HostStqMat {
     }
 
     void upload() {
-        need_cuda(cudaMalloc(&d_trellis, trellis.size()), "malloc trellis");
+        need_cuda(cudaMalloc(&d_trellis, trellis.size() + 16), "malloc trellis");
         need_cuda(cudaMalloc(&d_suh, suh.size() * 2), "malloc suh");
         need_cuda(cudaMalloc(&d_svh, svh.size() * 2), "malloc svh");
         need_cuda(cudaMemcpy(d_trellis, trellis.data(), trellis.size(), cudaMemcpyHostToDevice), "copy trellis");
+        mg::stq_order_for_card(d_trellis, rows, K, rate_n, nullptr);
         need_cuda(cudaMemcpy(d_suh, suh.data(), suh.size() * 2, cudaMemcpyHostToDevice), "copy suh");
         need_cuda(cudaMemcpy(d_svh, svh.data(), svh.size() * 2, cudaMemcpyHostToDevice), "copy svh");
     }

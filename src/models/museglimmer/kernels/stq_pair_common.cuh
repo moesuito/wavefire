@@ -98,8 +98,8 @@ struct StaticPairWin {
             const int e = e0 + (kind == 1 ? pair_step_end(N, 7) : pair_step_end(N, 4 * g + 3));
             const int hi = (e - 1) >> 5, m1 = hi == 0 ? W - 1 : hi - 1;
             sh[g] = ((hi + 1) << 5) - e;
-            idx[2 * g] = hi;
-            idx[2 * g + 1] = m1;
+            idx[2 * g] = W - 1 - hi;   // the card keeps a band's words reversed (stq_order_for_card)
+            idx[2 * g + 1] = W - 1 - m1;
         }
     }
     static __device__ __forceinline__ uint32_t ext16(uint32_t v, int o) {
@@ -166,6 +166,8 @@ struct DynPairWin {
             d[0] = (uint32_t) (e3 - e1);
             d[1] = (uint32_t) (e7 - e5);
         }
+#pragma unroll
+        for (int j = 0; j < NW; ++j) idx[j] = W - 1 - idx[j];   // the card keeps a band's words reversed
     }
     __device__ __forceinline__ void frag(const uint32_t (&w)[NW], uint32_t mult, uint32_t mask0, uint32_t mask1,
                                          uint32_t (&a)[4]) const {
@@ -266,26 +268,6 @@ __device__ __forceinline__ void split128_hi_t(float v, float* smax, __half* hi, 
 }
 
 using RawWord = uint32_t __attribute__((ext_vector_type(4)));   // 16 trellis bytes in registers
-
-__device__ __forceinline__ void wmma_pack_a_pair_lds_gfx12(const uint32_t (&af0)[4], const uint32_t (&af1)[4],
-                                                           wavefire::gpu::wmma_v8f16& va0, wavefire::gpu::wmma_v8f16& va1,
-                                                           uint32_t (*ap)[32][4], int lane) {
-    const int g = lane >> 2, s = lane & 3;
-    ap[0][g][s] = af0[0];
-    ap[0][g + 8][s] = af0[1];
-    ap[0][g + 16][s] = af0[2];
-    ap[0][g + 24][s] = af0[3];
-    ap[1][g][s] = af1[0];
-    ap[1][g + 8][s] = af1[1];
-    ap[1][g + 16][s] = af1[2];
-    ap[1][g + 24][s] = af1[3];
-    __syncwarp();
-    const uint4 v0 = *reinterpret_cast<const uint4*>(ap[0][lane]);
-    const uint4 v1 = *reinterpret_cast<const uint4*>(ap[1][lane]);
-    __builtin_memcpy(&va0, &v0, 16);
-    __builtin_memcpy(&va1, &v1, 16);
-    __syncwarp();
-}
 
 __device__ __forceinline__ void wmma_accum_gfx12(wavefire::gpu::wmma_v8f32& acc,
                                                  const wavefire::gpu::wmma_v8f16& va,
