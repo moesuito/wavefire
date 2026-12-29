@@ -322,6 +322,13 @@ hip_hc_down_inject_wmma_gfx12_kernel(const std::uint16_t* __restrict__ xn,
     }
 }
 
+// a q8_1 block of 32 values: its scale and sum, then the codes
+struct HipQ81Block {
+    half2 ds;
+    std::int8_t qs[32];
+};
+static_assert(sizeof(HipQ81Block) == 36 && alignof(HipQ81Block) == 4);
+
 // The up product of 32 mixed features a block, the gates and the mix of the four streams, and the mixed rows' q8_1 blocks
 // (native_quantize_q8_1's arithmetic) in the same launch.
 template <int NT>
