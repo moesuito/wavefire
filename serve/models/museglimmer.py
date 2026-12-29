@@ -143,11 +143,24 @@ class GlimmerParser:
         self.stream_tools = stream_tools
         self.tools = {t.get("name"): t for t in tools or [] if isinstance(t, dict) and t.get("name")}
         self.recipient = ""
+        self.json_answer = False            # a JSON format: the answer is the value alone, so an update is not part of it
+        self.header_prefix = ""             # what a call's header still needs here; the prompt already ends in <|start|>assistant
         self._prev_word = False
+
+    def message_prefix(self) -> str:
+        """The text that ends a header cut short, so that a call's header can follow."""
+        if not self.buf:
+            return self.header_prefix
+        if ROLE.startswith(self.buf):
+            return ROLE[len(self.buf):]
+        # a recipient was already begun: its message ends empty, and the call opens the next one
+        self.buf = ""
+        return MESSAGE + EOM + START + ROLE
 
     def _header(self, out: list) -> bool:
         b = self.buf
         if b.startswith(M_START):
+            self.header_prefix = ROLE
             self.buf = b[1:]
             return True
         at = b.find(M_MESSAGE)
@@ -165,7 +178,7 @@ class GlimmerParser:
         self.buf = b[at + 1:]
         self.recipient = recipient
         self._prev_word = False
-        if recipient == "self":
+        if recipient == "self" or (recipient == "commentary" and self.json_answer):
             self.state = "reasoning"
         elif recipient in ("user", "commentary", "") or not self.tools:
             self.state = "content"
@@ -194,6 +207,7 @@ class GlimmerParser:
             if i:
                 out.append(Event(kind, self.buf[:i].replace(M_MESSAGE, MESSAGE)))
             self.buf, self.state, self._prev_word = self.buf[i + n:], "header", False
+            self.header_prefix = START + ROLE
             return True
         keep = _bare_tail(self.buf, self._prev_word)
         if len(self.buf) > keep:
@@ -205,8 +219,8 @@ class GlimmerParser:
 
     def _emit_calls(self, out: list, body: str) -> None:
         calls = parse_calls(body, self.tools)
-        if calls is None:                   # a message to a tool with no call in it: text
-            if body:
+        if calls is None:                   # a message to a tool with no call in it: text; a call cut short is dropped
+            if body and not _INVOKE.search(body):
                 out.append(Event("content", body))
             return
         for name, args in calls:
@@ -222,6 +236,7 @@ class GlimmerParser:
             return False
         self._emit_calls(out, self.buf[:i].replace(M_MESSAGE, MESSAGE))
         self.buf, self.state = self.buf[i + n:], "header"
+        self.header_prefix = START + ROLE
         return True
 
     def feed(self, delta: str) -> list[Event]:
@@ -316,7 +331,9 @@ class MuseGlimmer(Dialect):
     stop_texts = (EOT, END_TEXT)
     # reasoning that reached its budget ends its message; the next message opens and the model names its recipient
     reasoning_close = EOM + START + ROLE
+    reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer." + EOM + START + ROLE
     closes_message_for_call = True      # a call is a message of its own: the open one (commentary) ends first
+    opens_with_header = True
     marked_controls = FRAMING
     late_system = True                  # the template writes a system turn wherever the conversation holds one
     answer_lead = ""
@@ -373,6 +390,15 @@ class MuseGlimmer(Dialect):
 
     def parser(self, thinking, tools, stream_tools=True):
         return GlimmerParser(thinking=thinking, tools=tools, stream_tools=stream_tools)
+
+    def answer_lead_for(self, tools):
+        # without tools the answer can only go to the user; with them the model still picks the user or a tool
+        return "" if tools else " to=user" + MESSAGE
+
+    def reply_parser(self, thinking, tools, stream_tools=True, grammar=None):
+        parser = self.parser(thinking, tools, stream_tools=stream_tools)
+        parser.json_answer = isinstance(grammar, dict) and grammar.get("kind") in ("json_schema", "json_object")
+        return parser
 
     def literal_tags(self, controls):
         # the template breaks "<|", "<image>" and "<video>" in every text ("< |", "< video>") to keep it from reading as

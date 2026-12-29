@@ -24,6 +24,7 @@ from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, REPLY_KEY, PromptText, overflow_error, room_error
+from serve.util.repeats import PassageWatch, repeated_call
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -402,7 +403,7 @@ class Service:
 
     def wrap_up_cost(self) -> int:
         """The tokens of the wrap-up the server writes when thinking reaches its budget."""
-        return len(self.tok.encode(self.dialect.reasoning_wrap_up + self.dialect.answer_lead, parse_special=True)) \
+        return len(self.tok.encode(self.dialect.reasoning_wrap_up + self.dialect.answer_lead_for(None), parse_special=True)) \
             if self.dialect.reasoning_wrap_up else 0
 
     def wrap_up_fits(self, max_new: int) -> bool:
@@ -1434,6 +1435,9 @@ class Service:
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
+        name, times = repeated_call(messages)
+        if times >= 3:                      # the agent's to stop: each request alone is a valid one
+            print(f"[server] the agent called {name} {times} times in a row with the same arguments and results", flush=True)
         kwargs = self.thinking_kwargs(kwargs)
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
@@ -1693,7 +1697,8 @@ class Service:
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
-                self.dialect.grammar_bans_thinking and isinstance(spec, dict))):
+                (self.dialect.grammar_bans_thinking or (force and self.dialect.closes_message_for_call))
+                and isinstance(spec, dict))):
             # the grammar guard lets a reply think only when the request does: it holds the reply from its first token
             # and never opens a thinking block. A reply of blocks without a grammar gets the one that only forbids
             # thinking
@@ -1704,7 +1709,7 @@ class Service:
         budget_req = sampling
         budget_ready = False
         sampling = self.with_defaults(sampling)
-        parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
+        parser = self.dialect.reply_parser(thinking, tools, stream_tools=stream_tools, grammar=spec)
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
@@ -1865,6 +1870,8 @@ class Service:
                     quoted, quoted_n, marker = False, 0, ""   # the answer ended inside a quote: its marker is text
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
+                    passages, passage_loop, passage_loops = PassageWatch(), False, 0   # and the passages it writes again and again
+                    thinking_closed, recloses = False, 0   # the server closed the thinking; how often it closed one opened after that
                     think_fences, think_fence_carry = 0, ""  # ``` fences counted across token boundaries in reasoning
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     for ev in opening:
@@ -1882,8 +1889,9 @@ class Service:
                             budget = self.answer_budget(budget_req, max_new, budget)
                             budget_ready = True
                         cap = max_new - n
-                        may_think = parser.state == "reasoning" or (
-                            self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
+                        may_think = parser.state == "reasoning" or (thought == 0 and not answered and (
+                            (self.dialect.thinks_in_blocks and parser.state == "between")
+                            or (self.dialect.opens_with_header and parser.state == "header")))
                         capped = bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
@@ -1919,6 +1927,7 @@ class Service:
                         resumed = False                 # stopped for answer now, but not at a point to close: go on
                         ended_thinking = False          # the turn ended inside the thinking
                         opens = False                   # the thinking is over: write the forced call's opening
+                        reclosed = False                # the wrap is for thinking that opened again after a close
                         try:
                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
                             last_out = time.monotonic()
@@ -1971,8 +1980,12 @@ class Service:
                                         n -= 1              # the end token is not part of the reply
                                         ended_thinking = True
                                         break
-                                    if (force and self.dialect.thinks_in_blocks and not parser.buf
-                                            and not detok.pending() and parser.state in ("between", "content")):
+                                    if (force and not detok.pending()
+                                            and ((self.dialect.thinks_in_blocks and not parser.buf
+                                                  and parser.state in ("between", "content"))
+                                                 or (self.dialect.closes_message_for_call
+                                                     and (parser.state == "header"
+                                                          or (parser.state == "content" and not parser.buf))))):
                                         n -= 1              # the end token is not part of the reply
                                         opens = True
                                         break
@@ -1993,8 +2006,9 @@ class Service:
                                 if parser.state == "reasoning":
                                     run_n = run_n + 1 if t == run_id else 1
                                     run_id = t
+                                    passage_loop = bool(self.thinking_loop_tokens) and passages.push(t)
                                 else:
-                                    run_n = 0
+                                    run_n, passage_loop = 0, False
                                 thinking_n += parser.state == "reasoning"
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
@@ -2041,9 +2055,12 @@ class Service:
                                     think_fence_carry = rem_f[-2:] if rem_f.endswith("`") else ""
                                     if (think_fences // 2) >= self.thinking_max_codeblocks and (think_fences % 2) == 0:
                                         think_stagnated = f"completed {think_fences // 2} code blocks"
+                                if passage_loop:
+                                    think_stagnated = "repeated a passage word for word"
                                 if (((self.thinking_loop_tokens and run_n >= self.thinking_loop_tokens) or think_stagnated)
                                         and parser.state == "reasoning" and not parser.buf and not detok.pending()):
                                     wrap = looped = True
+                                    passage_loops += passage_loop
                                     loop_reason = think_stagnated or f"repeated one token {run_n} times"
                                     think_fences, think_fence_carry = 0, ""
                                     break
@@ -2059,6 +2076,15 @@ class Service:
                                             wrap = reopened = True   # a second thinking block with nothing said: close it, write the call
                                             break
                                         was_thinking = True
+                                # a reply of messages can address the next one to its thinking again. With tools or a
+                                # grammar the model may still need it; a plain reply goes to its answer.
+                                if (thinking_closed and recloses < 2 and self.dialect.closes_message_for_call and not tools
+                                        and not has_grammar and parser.state == "reasoning" and not parser.buf
+                                        and not detok.pending()):
+                                    wrap = looped = reclosed = True
+                                    loop_reason = "opened again after its close"
+                                    recloses += 1
+                                    break
                                 if one_call and any(ev.kind == "tool_call" for ev in evs):
                                     finish = "stop"         # no second call after a forced one
                                     break
@@ -2167,15 +2193,18 @@ class Service:
                         # one, so the engine keeps its prefix
                         forced_here = bool(force) and (ended_thinking or wrap)
                         close_n = 0
+                        lead = self.dialect.answer_lead_for(tools)
+                        if self.dialect.closes_message_for_call and (reclosed or (passage_loop and passage_loops > 1)):
+                            lead = self.dialect.answer_lead_for(None)     # it went on thinking: the next message is the answer
+                        thinking_closed = thinking_closed or ended_thinking or wrap
                         if ended_thinking:
                             closed_early = True
-                            if self.dialect.thinks_in_blocks and force:
+                            if (self.dialect.thinks_in_blocks or self.dialect.closes_message_for_call) and force:
                                 close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
                                 close_n = len(close_ids)
                                 extra = close_ids + self.tok.encode(force, parse_special=True)
                             else:
-                                extra = self.tok.encode(self.dialect.reasoning_close + (force or self.dialect.answer_lead),
-                                                        parse_special=True)
+                                extra = self.tok.encode(self.dialect.reasoning_close + (force or lead), parse_special=True)
                             force = None
                             if max_new - n - len(extra) < 1:
                                 finish = "stop"
@@ -2183,13 +2212,13 @@ class Service:
                             print("[server] the model ended while thinking, closing it for an answer", flush=True)
                         elif wrap:
                             budget = None
-                            close = self.dialect.reasoning_close if looped or asked else \
+                            close = self.dialect.reasoning_close if (looped and not passage_loop) or asked else \
                                 (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
                             def closing(text):
-                                if self.dialect.thinks_in_blocks and force:
+                                if (self.dialect.thinks_in_blocks or self.dialect.closes_message_for_call) and force:
                                     ids = self.tok.encode(text, parse_special=True)
                                     return ids, len(ids), ids + self.tok.encode(force, parse_special=True)
-                                return [], 0, self.tok.encode(text + (force or self.dialect.answer_lead), parse_special=True)
+                                return [], 0, self.tok.encode(text + (force or lead), parse_special=True)
                             close_ids, close_n, extra = closing(close)
                             if close != self.dialect.reasoning_close and (
                                     max_new - n - len(extra) < 1 or not self.wrap_up_fits(max_new)):
@@ -2220,6 +2249,11 @@ class Service:
                             # before a call (or after closing an open block on a block-structured dialect)
                             if (self.dialect.thinks_in_blocks or self.dialect.closes_message_for_call) and parser.state == "content":
                                 close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
+                                close_n = len(close_ids)
+                                extra = close_ids + self.tok.encode(force, parse_special=True)
+                            elif self.dialect.closes_message_for_call and parser.state == "header":
+                                prefix = parser.message_prefix()
+                                close_ids = self.tok.encode(prefix, parse_special=True) if prefix else []
                                 close_n = len(close_ids)
                                 extra = close_ids + self.tok.encode(force, parse_special=True)
                             else:
@@ -2272,6 +2306,12 @@ class Service:
                                 gprompt0 = gprompt0 if gprompt0 is not None else base_len
                             elif opens or forced_here:
                                 gprompt0 = base_len + len(seg) + close_n
+                                if self.dialect.closes_message_for_call and isinstance(sampling.get(GRAMMAR_KEY), dict):
+                                    # the call's header is written: the grammar holds the reply from it on
+                                    sampling = {**sampling, GRAMMAR_KEY: dict(sampling[GRAMMAR_KEY], think=False)}
+                            elif self.dialect.closes_message_for_call and lead and extra and (ended_thinking or wrap):
+                                # the answer's header is written, and the grammar of a JSON answer starts at it
+                                gprompt0 = len(prompt) - len(self.tok.encode(lead, parse_special=True))
                             else:
                                 gprompt0 = None
                             if gprompt0 is not None and 0 < gprompt0 < len(prompt):

@@ -24,6 +24,11 @@ class Dialect:
     reasoning_close = ""                    # closes thinking the model left open, or that repeats one token
     reasoning_wrap_up = ""                  # closes thinking that reached its budget: a short wrap-up, then the close
     answer_lead = ""                        # opens the next block after reasoning_close when no tool call is forced
+
+    def answer_lead_for(self, tools) -> str:
+        """`answer_lead`, where it depends on whether the reply may call `tools`."""
+        return self.answer_lead
+
     reasoning_ban = ""                      # token text banned via logit_bias after a forced close so thinking cannot reopen
     forced_call_ends_reply = False          # a named tool_choice ends the reply after its one call
     nothink_lead = ""                       # text between a no-thinking prompt and a forced call's opening
@@ -41,6 +46,7 @@ class Dialect:
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
     closes_message_for_call = False         # a call is a message of its own: the open one ends first
+    opens_with_header = False               # a reply's first tokens name its message, so its thinking starts a few tokens in
     late_system = False                     # the template writes a system turn wherever the conversation holds one
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
@@ -96,6 +102,10 @@ class Dialect:
         """An incremental output parser: `feed(text)` and `finish()` return events; `state` and `buf` tell the
         server where it is."""
         raise NotImplementedError
+
+    def reply_parser(self, thinking, tools, stream_tools=True, grammar=None):
+        """The parser of one reply; `grammar` is the request's (serve/api/grammar.py), or None."""
+        return self.parser(thinking, tools, stream_tools=stream_tools)
 
     def literal_tags(self, controls) -> dict[str, str]:
         """Texts that stay plain text inside a message, with the private-use mark standing for each while the

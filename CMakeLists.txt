@@ -668,8 +668,13 @@ add_library(trace_recorder STATIC src/core/trace_recorder.cpp)
 target_include_directories(trace_recorder PUBLIC include)
 target_link_libraries(trace_recorder PRIVATE warnings platform Threads::Threads)
 # the GBNF grammar engine and the JSON-schema and tool-call grammar builders (CPU only, no engine dependency)
-add_library(grammar STATIC src/program/grammar/grammar.cpp src/program/grammar/schema.cpp src/program/grammar/json_schema.cpp
-            src/program/grammar/schema_convert.cpp src/program/grammar/guard.cpp src/program/script_guard.cpp)
+add_library(grammar STATIC src/program/grammar/grammar.cpp src/program/grammar/grammar_mask.cpp src/program/grammar/grammar_parse.cpp
+            src/program/grammar/schema.cpp src/program/grammar/schema_tools.cpp src/program/grammar/schema_tool_params.cpp
+            src/program/grammar/schema_free_text.cpp src/program/grammar/json_schema.cpp
+            src/program/grammar/schema_convert.cpp src/program/grammar/schema_convert_rules.cpp
+            src/program/grammar/schema_convert_pattern.cpp src/program/grammar/schema_convert_charset.cpp
+            src/program/grammar/schema_convert_visit.cpp
+            src/program/grammar/guard.cpp src/program/script_guard.cpp)
 target_include_directories(grammar PUBLIC include)
 target_link_libraries(grammar PRIVATE warnings)
 
@@ -1190,17 +1195,32 @@ set_tests_properties(auto_plan_test PROPERTIES TIMEOUT 60)
 add_executable(grammar_tests
   tests/program/grammar_suite_main.cpp
   tests/program/grammar_test.cpp
+  tests/program/grammar_lazy_test.cpp
   tests/program/grammar_guard_test.cpp
+  tests/program/grammar_guard_forms_test.cpp
+  tests/program/grammar_guard_drafts_test.cpp
+  tests/program/grammar_guard_calls_test.cpp
+  tests/program/grammar_guard_replies_test.cpp
   tests/program/grammar_schema_test.cpp
+  tests/program/grammar_schema_forms_test.cpp
+  tests/program/grammar_schema_pattern_test.cpp
   tests/program/grammar_llama_parser_test.cpp
   tests/program/grammar_llama_state_test.cpp
   tests/program/grammar_llama_accept_test.cpp
-  tests/program/grammar_llama_schema_test.cpp)
+  tests/program/grammar_llama_accept_schema_test.cpp
+  tests/program/grammar_llama_schema_test.cpp
+  tests/program/grammar_llama_schema_cases_a.cpp
+  tests/program/grammar_llama_schema_cases_b.cpp
+  tests/program/grammar_llama_schema_cases_c.cpp)
 target_include_directories(grammar_tests PRIVATE src/program/grammar)
+target_compile_definitions(grammar_tests PRIVATE WAVEFIRE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 target_link_libraries(grammar_tests PRIVATE grammar warnings)
 wavefire_embed_manifest(grammar_tests)
 wavefire_cpu_test(NAME grammar_tests COMMAND grammar_tests)
 set_tests_properties(grammar_tests PROPERTIES TIMEOUT 300)
+# The llama_schema cases check that unsupported patterns fall back to a string. Also check the diagnostic.
+wavefire_cpu_test(NAME grammar_pattern_warning COMMAND grammar_tests --filter llama_schema)
+set_tests_properties(grammar_pattern_warning PROPERTIES PASS_REGULAR_EXPRESSION "wavefire grammar: warning: unsupported JSON Schema pattern")
 
 add_executable(script_guard_test tests/program/script_guard_test.cpp)
 target_link_libraries(script_guard_test PRIVATE grammar warnings)
