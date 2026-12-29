@@ -1,10 +1,9 @@
-// src/models/museglimmer/kernels/stq_prompt_mxfp8.cu - Blackwell sm_120 MXFP8 (kind::mxf8f6f4.m16n8k32) prompt path
-// for Muse Glimmer's dense STQ-Trellis (PAIR1) projections:
-//   - PAIR1 -> FP8 (E4M3 at one fixed scale) strip dequantization into existing aliased prompt scratch (0 B extra VRAM)
-//   - Row-invariant 128x128x128 double-buffered cp.async.cg MXFP8 tensor-core GEMM (FP32 accum, full 4x Blackwell rate)
-//     with fused output Hadamard-128 * svh epilogue reusing dead K-loop SMEM (zero extra global round-trip)
-//   - Fused FP32 RMS norm + gate/up input Hadamard-128 + MXFP8 quantization (zero [M][E] normed FP32 write/read)
-//   - SwiGLU + fused down input Hadamard-128 + MXFP8 quantization
+// src/models/museglimmer/kernels/stq_prompt_mxfp8.cu - Muse Glimmer's prompt products on RDNA 4's 8-bit matrix instruction: the
+// dense STQ-Trellis (PAIR1) projections and the drafter's NVFP4 ones.
+//   - a strip of the weights written out in E4M3 at one fixed scale, into scratch the prompt path has free
+//   - the rows added to, normed, through the input Hadamard and into E4M3 in one pass (stq_prompt_in_e4m3_kernel)
+//   - the product with the output Hadamard at its end (stq_prompt_product_kernel)
+//   - SwiGLU with down's input Hadamard
 #include "stq_prompt_internal.cuh"
 
 #include "wavefire/models/museglimmer/kernels.hpp"
@@ -30,26 +29,11 @@ namespace {
 
 namespace bk = wavefire::kernels;
 
-constexpr int kMxBT = 128;
-constexpr int kMxBR = 128;
-constexpr int kMxBK = 128;
-constexpr int kMxNS = 1;
-constexpr int kMxThreads = 256;
-constexpr int kMxStageCodes = kMxBT * kMxBK;                  // 16384 B
-constexpr int kMxStageScales = kMxBT * 4;                     // 512 B (4 UE8M0 per row)
-constexpr int kMxStageBytes = kMxStageCodes + kMxStageScales; // 16896 B
-constexpr int kMxSmemBytes = kMxNS * 2 * kMxStageBytes;       // 33792 B (HIP, 2-half epilogue) / 67584 B (CUDA)
-static_assert(kMxSmemBytes >= 64 * 128 * 4 + 2 * 128 * 4, "half-tile epilogue Hadamard staging must fit in K-loop LDS");
-
 void check_cuda_mx(const char* what) {
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
         throw std::runtime_error(std::string("museglimmer ") + what + ": " + cudaGetErrorString(e));
 }
 
-
-__device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, const void* p) {
-    wavefire::gpu::ldmatrix_x4(r0, r1, r2, r3, p);
-}
 
 __device__ __forceinline__ float ue8m0_to_f32(uint32_t sb) {
     return sb == 0u ? __uint_as_float(0x00400000u) : __uint_as_float(sb << 23);
@@ -387,174 +371,153 @@ struct MxGemmArgs {
     int K, M, row0, strip_rows, n_mat;
 };
 
-// The same product on RDNA 4: 128 tokens x 128 rows a block, 64 of K a step, 8 warps of 32 tokens x 64 rows (2 x 4 WMMA tiles).
-// The codes lie in 64-byte rows whose halves hold the K halves of a WMMA operand, so one 16-byte read serves two steps, XORed
-// by the row against bank conflicts. A row of the codes has one scale, so a tile sums all of K in FP32 and is scaled at the end.
-constexpr int kG12Codes = 128 * 64;
-union G12Lds {
-    struct {
-        uint8_t a[kG12Codes], w[kG12Codes];
-    } k;
-    float4 swap[256][4];   // the epilogue's
-};
+// The product on RDNA 4: 128 tokens x BR rows a block (256; 128 where a strip has no whole 256s), 64 of K a step, a wave for every
+// 32 x 128 (2 x 8 WMMA tiles). Writing the operands to shared memory and the two waits around it cost a fifth of the time at
+// 128 rows; at 256 a token's bytes serve twice the products. Blocks of 256 x 256 write less still, but too few fit on the card at
+// once and it idles at their ends. The codes lie in 64-byte rows whose halves hold the K halves of a WMMA operand, so one 16-byte read
+// serves two steps, XORed by the row against bank conflicts. A row of the codes has one scale, so a tile sums all of K in FP32
+// and is scaled at the end. A row's sums are the same in every block size. A wave has all 128 rows of an output Hadamard block,
+// so the product ends without another wait: with 64 x 64 a wave, the values swapped between waves cost more than the blocks won.
+constexpr int kBlockTokens = 128;
 
-template <bool HALF>
-__global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmArgs a) {
+template <bool HALF, int BR>
+__global__ void __launch_bounds__(kBlockTokens * BR / 128) stq_prompt_product_kernel(const MxGemmArgs a) {
     using v4i32 = int32_t __attribute__((ext_vector_type(4)));
     using wavefire::gpu::wmma_v2i32;
     using wavefire::gpu::wmma_v8f32;
-    alignas(16) __shared__ G12Lds sm;
-
-    const int tid = (int) threadIdx.x;
-    const int warp = tid >> 5, lane = tid & 31;
-    const int wm = warp >> 1, wn = warp & 1;   // 32 tokens, 64 rows
+    constexpr int BT = kBlockTokens, kThreads = BT * BR / 128, kSpan = kThreads / 4, NA = BT / kSpan, NW = BR / kSpan;   // rows a thread reads a step
+    struct Operands {
+        uint8_t a[BT * 64], w[BR * 64];
+    };
+    alignas(16) __shared__ Operands sm;
+    const int tid = (int) threadIdx.x, warp = tid >> 5, lane = tid & 31, wm = warp / (BR / 128), wn = warp % (BR / 128);
     const int l_r = lane & 15, l_h = lane >> 4;
-
-    const int n_tiles = a.strip_rows / 128;
-    const int pid = (int) (blockIdx.y * gridDim.x + blockIdx.x), n_m = (int) gridDim.y;
+    const int n_tiles = a.strip_rows / BR, pid = (int) (blockIdx.y * gridDim.x + blockIdx.x), n_m = (int) gridDim.y;
     const int m = pid / n_m / n_tiles, block_n = pid / n_m % n_tiles, block_m = pid % n_m;
-    const size_t w_row0 = (size_t) m * (size_t) a.strip_rows + (size_t) block_n * 128;
     const uint8_t* ac = a.a_codes + (size_t) m * (size_t) a.M * (size_t) a.K;
     const uint8_t* asc = a.a_scales + (size_t) m * (size_t) a.M * (size_t) (a.K >> 5);
-
-    // a thread's part of a step: 16 bytes of K of rows r0 and r0 + 64
-    const int r0 = tid >> 2, col = tid & 3;
-    const int swz = (r0 >> 1) & 3, sub = (col & 1) << 3;
-    const int st0 = (((col >> 1) ^ swz) << 4) + sub, st1 = (((2 + (col >> 1)) ^ swz) << 4) + sub;
-    const int t0 = min(block_m * 128 + r0, a.M - 1), t1 = min(block_m * 128 + r0 + 64, a.M - 1);
-    const uint8_t* pa0 = ac + (size_t) t0 * (size_t) a.K + col * 16;
-    const uint8_t* pa1 = ac + (size_t) t1 * (size_t) a.K + col * 16;
-    const uint8_t* pw0 = a.w_codes + (w_row0 + (size_t) r0) * (size_t) a.K + col * 16;
-    const uint8_t* pw1 = pw0 + (size_t) 64 * (size_t) a.K;
-
-    const int ar = wm * 32 + l_r, br = wn * 64 + l_r;
-    const int a01 = ((l_h * 2) ^ ((ar >> 1) & 3)) << 4, a23 = ((l_h * 2 + 1) ^ ((ar >> 1) & 3)) << 4;
-    const int b01 = ((l_h * 2) ^ ((br >> 1) & 3)) << 4, b23 = ((l_h * 2 + 1) ^ ((br >> 1) & 3)) << 4;
-
-    wmma_v8f32 acc[2][4];
+    const uint8_t* wc = a.w_codes + ((size_t) m * (size_t) a.strip_rows + (size_t) block_n * BR) * (size_t) a.K;
+    const int r0 = tid >> 2, col = tid & 3, swz = (r0 >> 1) & 3, sub = (col & 1) << 3;
+    const int st0 = r0 * 64 + (((col >> 1) ^ swz) << 4) + sub, st1 = r0 * 64 + (((2 + (col >> 1)) ^ swz) << 4) + sub;
+    // the step in scalar registers, the lane's rows in 32-bit offsets: registers decide how many blocks share a card
+    uint32_t oa[NA], ow[NW];
+#pragma unroll
+    for (int j = 0; j < NA; ++j) oa[j] = (uint32_t) min(block_m * BT + r0 + j * kSpan, a.M - 1) * (uint32_t) a.K + col * 16;
+#pragma unroll
+    for (int j = 0; j < NW; ++j) ow[j] = (uint32_t) (r0 + j * kSpan) * (uint32_t) a.K + col * 16;
+    const int ar = wm * 32 + l_r, br = wn * 128 + l_r;
+    const int a01 = ar * 64 + (((l_h * 2) ^ ((ar >> 1) & 3)) << 4), a23 = ar * 64 + (((l_h * 2 + 1) ^ ((ar >> 1) & 3)) << 4);
+    const int b01 = br * 64 + (((l_h * 2) ^ ((br >> 1) & 3)) << 4), b23 = br * 64 + (((l_h * 2 + 1) ^ ((br >> 1) & 3)) << 4);
+    wmma_v8f32 acc[2][8];
 #pragma unroll
     for (int i = 0; i < 2; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) acc[i][j] = {0, 0, 0, 0, 0, 0, 0, 0};
-
+        for (int j = 0; j < 8; ++j) acc[i][j] = {0, 0, 0, 0, 0, 0, 0, 0};
     auto lds_sync = []() {
         asm volatile("s_wait_dscnt 0" ::: "memory");
         __builtin_amdgcn_s_barrier_signal(-1);
         __builtin_amdgcn_s_barrier_wait(-1);
         asm volatile("" ::: "memory");
     };
-    auto store = [&](const uint4& a0, const uint4& a1, const uint4& w0, const uint4& w1) {
-        *reinterpret_cast<uint2*>(&sm.k.a[r0 * 64 + st0]) = make_uint2(a0.x, a0.y);
-        *reinterpret_cast<uint2*>(&sm.k.a[r0 * 64 + st1]) = make_uint2(a0.z, a0.w);
-        *reinterpret_cast<uint2*>(&sm.k.a[(r0 + 64) * 64 + st0]) = make_uint2(a1.x, a1.y);
-        *reinterpret_cast<uint2*>(&sm.k.a[(r0 + 64) * 64 + st1]) = make_uint2(a1.z, a1.w);
-        *reinterpret_cast<uint2*>(&sm.k.w[r0 * 64 + st0]) = make_uint2(w0.x, w0.y);
-        *reinterpret_cast<uint2*>(&sm.k.w[r0 * 64 + st1]) = make_uint2(w0.z, w0.w);
-        *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st0]) = make_uint2(w1.x, w1.y);
-        *reinterpret_cast<uint2*>(&sm.k.w[(r0 + 64) * 64 + st1]) = make_uint2(w1.z, w1.w);
+    uint4 la[NA], lw[NW];
+    auto load = [&](int k) {
+#pragma unroll
+        for (int j = 0; j < NA; ++j) la[j] = *reinterpret_cast<const uint4*>(ac + k + (size_t) oa[j]);
+#pragma unroll
+        for (int j = 0; j < NW; ++j) lw[j] = *reinterpret_cast<const uint4*>(wc + k + (size_t) ow[j]);
     };
-    // 32 of K: both WMMA steps of every tile
-    auto block = [&](const v4i32 (&A)[2], const v4i32 (&B)[4]) {
+    auto store = [&] {
+#pragma unroll
+        for (int j = 0; j < NA; ++j) {
+            *reinterpret_cast<uint2*>(&sm.a[j * kSpan * 64 + st0]) = make_uint2(la[j].x, la[j].y);
+            *reinterpret_cast<uint2*>(&sm.a[j * kSpan * 64 + st1]) = make_uint2(la[j].z, la[j].w);
+        }
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            *reinterpret_cast<uint2*>(&sm.w[j * kSpan * 64 + st0]) = make_uint2(lw[j].x, lw[j].y);
+            *reinterpret_cast<uint2*>(&sm.w[j * kSpan * 64 + st1]) = make_uint2(lw[j].z, lw[j].w);
+        }
+    };
+    auto half = [&](int ao, int bo) {
+        v4i32 A[2], B[8];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) A[i] = *reinterpret_cast<const v4i32*>(&sm.a[i * 1024 + ao]);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) B[j] = *reinterpret_cast<const v4i32*>(&sm.w[j * 1024 + bo]);
 #pragma unroll
         for (int h = 0; h < 4; h += 2)
 #pragma unroll
             for (int i = 0; i < 2; ++i)
 #pragma unroll
-                for (int j = 0; j < 4; ++j)
-                    acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                        wmma_v2i32{A[i][h], A[i][h + 1]}, wmma_v2i32{B[j][h], B[j][h + 1]}, acc[i][j]);
+                for (int j = 0; j < 8; ++j)
+                    acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(wmma_v2i32{A[i][h], A[i][h + 1]},
+                                                                                    wmma_v2i32{B[j][h], B[j][h + 1]}, acc[i][j]);
     };
-    auto compute = [&]() {
-        v4i32 A[2], B[4];
-#pragma unroll
-        for (int i = 0; i < 2; ++i) A[i] = *reinterpret_cast<const v4i32*>(&sm.k.a[(ar + i * 16) * 64 + a01]);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) B[j] = *reinterpret_cast<const v4i32*>(&sm.k.w[(br + j * 16) * 64 + b01]);
-        block(A, B);
-#pragma unroll
-        for (int i = 0; i < 2; ++i) A[i] = *reinterpret_cast<const v4i32*>(&sm.k.a[(ar + i * 16) * 64 + a23]);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) B[j] = *reinterpret_cast<const v4i32*>(&sm.k.w[(br + j * 16) * 64 + b23]);
-        block(A, B);
-    };
-
-    uint4 a0 = *reinterpret_cast<const uint4*>(pa0), a1 = *reinterpret_cast<const uint4*>(pa1);
-    uint4 w0 = *reinterpret_cast<const uint4*>(pw0), w1 = *reinterpret_cast<const uint4*>(pw1);
-    store(a0, a1, w0, w1);
+    load(0);
+    store();
     lds_sync();
 #pragma unroll 1
     for (int k = 64; k < a.K; k += 64) {   // the next step's loads run beside this one's products
-        a0 = *reinterpret_cast<const uint4*>(pa0 + k), a1 = *reinterpret_cast<const uint4*>(pa1 + k);
-        w0 = *reinterpret_cast<const uint4*>(pw0 + k), w1 = *reinterpret_cast<const uint4*>(pw1 + k);
+        load(k);
         __builtin_amdgcn_sched_barrier(0);
-        compute();
+        half(a01, b01);
+        half(a23, b23);
         lds_sync();
-        store(a0, a1, w0, w1);
+        store();
         lds_sync();
     }
-    compute();
+    half(a01, b01);
+    half(a23, b23);
     __syncthreads();
 
-    // the output's Hadamard-128 and svh: a lane holds a row's number in its own low bits, in j and in its wave's half, so all
-    // but the last stage stay in registers, and that one swaps values with the block's other wave of the same tokens
+    // the output's Hadamard-128 and svh: a lane holds a row's number in its own low bits and in j, a token in i, its half and r
     const uint16_t* svh_m = m == 0 ? a.svh0 : a.svh1;
     const float s1 = lane & 1 ? -1.f : 1.f, s2 = lane & 2 ? -1.f : 1.f, s4 = lane & 4 ? -1.f : 1.f, s8 = lane & 8 ? -1.f : 1.f;
-    const float s64 = wn ? -1.f : 1.f, last = (__popc((unsigned) l_r) & 1 ? -1.f : 1.f) * 0.08838834764831845f;
-    const int row = block_n * 128 + wn * 64 + l_r;
-    float sv[4];
+    const float last = (__popc((unsigned) l_r) & 1 ? -1.f : 1.f) * 0.08838834764831845f;
+    const int row = block_n * BR + wn * 128 + l_r;
+    float sv[8];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) sv[j] = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + row + j * 16])) * last : 1.f;
+    for (int j = 0; j < 8; ++j) sv[j] = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + row + j * 16])) * last : 1.f;
     const size_t om = (size_t) m * (size_t) a.M * (size_t) a.ld_y + (size_t) row;
-    const int tok = block_m * 128 + wm * 32 + 8 * l_h;
-#pragma unroll 1
-    for (int q = 0; q < 4; ++q) {   // four tokens of a lane at a time, as many as the shared memory swaps
-        const int i = q >> 1, r0 = (q & 1) * 4;
-        float v[4][4];   // [token][j]
+    const int tok = block_m * BT + wm * 32 + 8 * l_h;
 #pragma unroll
-        for (int r = 0; r < 4; ++r) {
+    for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int j = 0; j < 4; ++j) v[r][j] = q == 0 ? acc[0][j][r] : q == 1 ? acc[0][j][4 + r] : q == 2 ? acc[1][j][r] : acc[1][j][4 + r];
-        }
-        if (svh_m) {
-            const auto lanes = [&](auto len, float s) {
+        for (int r = 0; r < 8; ++r) {
+            float v[8];
 #pragma unroll
-                for (int r = 0; r < 4; ++r)
+            for (int j = 0; j < 8; ++j) v[j] = acc[i][j][r];
+            if (svh_m) {
+                const auto lanes = [&](auto len, float s) {
 #pragma unroll
-                    for (int j = 0; j < 4; ++j) v[r][j] = fmaf(WaveHadamard::other<decltype(len)::value>(v[r][j]), s, v[r][j]);
-            };
-            lanes(std::integral_constant<int, 1>{}, s1);
-            lanes(std::integral_constant<int, 2>{}, s2);
-            lanes(std::integral_constant<int, 4>{}, s4);
-            lanes(std::integral_constant<int, 8>{}, s8);
+                    for (int j = 0; j < 8; ++j) v[j] = fmaf(WaveHadamard::other<decltype(len)::value>(v[j]), s, v[j]);
+                };
+                lanes(std::integral_constant<int, 1>{}, s1);
+                lanes(std::integral_constant<int, 2>{}, s2);
+                lanes(std::integral_constant<int, 4>{}, s4);
+                lanes(std::integral_constant<int, 8>{}, s8);
 #pragma unroll
-            for (int r = 0; r < 4; ++r) {
-                const float b0 = v[r][0] + v[r][1], b1 = v[r][0] - v[r][1], b2 = v[r][2] + v[r][3], b3 = v[r][2] - v[r][3];
-                v[r][0] = b0 + b2, v[r][1] = b1 + b3, v[r][2] = b0 - b2, v[r][3] = b1 - b3;
-                sm.swap[tid][r] = make_float4(v[r][0], v[r][1], v[r][2], v[r][3]);
+                for (int len = 1; len < 8; len <<= 1)
+#pragma unroll
+                    for (int j = 0; j < 8; ++j)
+                        if (!(j & len)) {
+                            const float x = v[j], y = v[j + len];
+                            v[j] = x + y, v[j + len] = x - y;
+                        }
             }
-            __syncthreads();
+            const int t = tok + i * 16 + r;
+            if (t < a.M) {
+                const float f = *reinterpret_cast<const float*>(asc + (size_t) t * (size_t) (a.K >> 5));
+                const size_t to = om + (size_t) t * (size_t) a.ld_y;
 #pragma unroll
-            for (int r = 0; r < 4; ++r) {
-                const float4 o = sm.swap[tid ^ 32][r];
-                v[r][0] = fmaf(v[r][0], s64, o.x), v[r][1] = fmaf(v[r][1], s64, o.y);
-                v[r][2] = fmaf(v[r][2], s64, o.z), v[r][3] = fmaf(v[r][3], s64, o.w);
+                for (int j = 0; j < 8; ++j) {
+                    const float y = v[j] * sv[j] * f;
+                    if constexpr (HALF) reinterpret_cast<uint16_t*>(a.out)[to + j * 16] = __half_as_ushort(__float2half_rn(fminf(fmaxf(y, -65504.f), 65504.f)));
+                    else a.out[to + j * 16] = y;
+                }
             }
-            __syncthreads();
+            asm volatile("" ::: "memory");   // a token after the other: their addresses together would take the registers of a wave
         }
-#pragma unroll
-        for (int r = 0; r < 4; ++r) {
-            const int t = tok + i * 16 + r0 + r;
-            if (t >= a.M) continue;
-            const float f = *reinterpret_cast<const float*>(asc + (size_t) t * (size_t) (a.K >> 5));
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const size_t to = om + (size_t) t * (size_t) a.ld_y + (size_t) (j * 16);
-                const float y = v[r][j] * sv[j] * f;
-                if constexpr (HALF) reinterpret_cast<uint16_t*>(a.out)[to] = __half_as_ushort(__float2half_rn(fminf(fmaxf(y, -65504.f), 65504.f)));
-                else a.out[to] = y;
-            }
-        }
-    }
 }
 
 // ---- Stage 3: SwiGLU (inputs already Hadamard*svh from GEMM epilogue) + fused down Hadamard-128 + MXFP8 quant --------
@@ -645,11 +608,13 @@ void launch_mx_gemm(const uint8_t* a_codes, const uint8_t* a_scales, const uint8
                     const uint16_t* svh0, const uint16_t* svh1, float* out, int64_t ld_y,
                     int K, int M, int row0, int strip_rows, int n_mat, cudaStream_t st, bool half = false) {
     MxGemmArgs a{a_codes, a_scales, w_codes, svh0, svh1, out, ld_y, K, M, row0, strip_rows, n_mat};
-    const dim3 grd((unsigned) (n_mat * (strip_rows / kMxBR)), (unsigned) ((M + kMxBT - 1) / kMxBT));
-    const dim3 blk(kMxThreads);
-    if (half) bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel<true>, grd, blk, 0, st, a);
-    else bk::launch_pdl(stq_mxfp8_gemm_gfx12_kernel<false>, grd, blk, 0, st, a);
-    check_cuda_mx("stq_mxfp8_gemm_gfx12");
+    const auto go = [&](auto kernel, int rows) {
+        bk::launch_pdl(kernel, dim3((unsigned) (n_mat * (strip_rows / rows)), (unsigned) ((M + kBlockTokens - 1) / kBlockTokens)),
+                       dim3((unsigned) (kBlockTokens * rows / 128)), 0, st, a);
+    };
+    if (strip_rows % 256 == 0) half ? go(stq_prompt_product_kernel<true, 256>, 256) : go(stq_prompt_product_kernel<false, 256>, 256);
+    else half ? go(stq_prompt_product_kernel<true, 128>, 128) : go(stq_prompt_product_kernel<false, 128>, 128);
+    check_cuda_mx("stq_prompt_product");
 }
 
 void launch_token_scale(uint8_t* codes, uint8_t* scales, int K, int rows, cudaStream_t st) {
