@@ -74,6 +74,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   wavefire::kernels::rope_scaling(), m.cs);
     }
+    mark("attention products");
     // KV streaming: this layer's cells [0, p0) come in from the host copy to the staging pool, and the
     // chunk's cells go to the host copy, the staging pool, and the VRAM slots of resident blocks
     const bool staged = st.kv_mode == 1;
@@ -141,6 +142,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                 return false;
         }
     }
+    mark("attention cache");
     // NVFP4 (kv_fp4 implies kv_rot) over the pools the gated kernel takes: the gated prompt attention rotates q
     // in its prologue and the output back in its epilogue and runs the gate itself, so q stays UNROTATED here.
     const bool fused = st.kv_fp4 && !st.kv_hybrid;
@@ -174,6 +176,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
               std::to_string(st.max_cells) + "): " + e.what();
         return false;
     }
+    mark("attention index");
     // A call whose last query has two_pass::kMinBlocks blocks or more takes the two-pass scores (qsa_two_pass.hpp):
     // qsa_block_topk returns the cells it returns from the 3xTF32 row.  Its scratch is m.attn, which the attention below
     // writes and nothing reads before; the key norms are this layer's and chunk's (the appends above are complete).
@@ -282,6 +285,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
             }
         }
     }
+    mark("attention selection");
     wavefire::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
                                                  : core::qsa_attn_pools(st);
     pools.kv_fp4 = st.kv_fp4;
@@ -335,10 +339,12 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         if (st.kv_rot || st.kv_hybrid) wavefire::kernels::fwht256_inplace_cuda(m.attn, T * NH, m.cs);
         gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
     }
+    mark("attention");
     // the o-projection: from the plane the attention filled (rows_i8), else from its FP16 rows
     if (!dense_proj(m.gemm, o_native, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
                     i8::Epilogue::StoreBF16))
         return false;
+    mark("attention products");
     ++qsa_index;
     return true;
 }

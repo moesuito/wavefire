@@ -17,6 +17,7 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Added
 
+- `--profile` logs where a prompt's time on the card goes, by stage, with the waits for expert copies apart. The stamps are taken by the card, so nothing waits for them.
 - Thinking that writes the same passage for the third time ends, and the model answers (`--thinking-loop-tokens`, on by default). Replayed over 1,425 saved thinking blocks (3.8 million tokens with copies), it ends 5 of Muse Glimmer and 7 of Qwen4. Eleven of the twelve wrote at most 25 new tokens after that point and the other 492 of 5,274. One loop of 10,751 tokens would have ended at 3,614. Two short Muse Glimmer loops, stopped by hand within 1,700 tokens, are too young for it.
 - The server log says so when an agent makes the same call with the same result three turns in a row.
 - A new web UI: Wavefire's look in dark and light, speed charts, draft acceptance, context, VRAM and RAM always in view, and a chat that opens beside the console with coloured code and each reply's figures.
@@ -59,6 +60,18 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Faster: Qwen4-35B-A3B
 
+- **Prompts of up to 16K tokens start a reply up to a third sooner.** A prompt sends its experts to the card in thousands of 1.77 MB copies, and the engine put an event after each. Under Windows an event ends a run of the card's copy engine, about 80 us each time, which kept PCIe 4.0 x16 at 12 GB/s of its 28. Up to 16 copies share an event now. 64 GB of RAM, `--ple-io ram`, two runs each, seconds from the request to the first token:
+
+  | Prompt | Before | Now |
+  | --- | ---: | ---: |
+  | 512 tokens | 0.80, 0.74 | 0.58, 0.59 |
+  | 2K | 0.88, 0.87 | 0.55, 0.55 |
+  | 8K | 2.52, 2.53 | 1.62, 1.64 |
+  | 16K | 4.01, 4.01 | 3.25, 3.31 |
+  | 33K | 7.03, 7.01 | 6.78, 6.87 |
+
+  - Same bits: ten prompts of 164 to 17,898 tokens give the same replies and the same 600 log probabilities as before, with `--adapt-swaps 0` on both sides. With swaps on, either version differs from itself between runs, because the CPU rounds an expert differently from the card.
+  - From 8K tokens on, the card no longer waits for a copy. What is left is arithmetic and memory.
 - **What 64 GB of RAM give Qwen4 on a 16 GB card.** The test PC went from 2 x 16 GB of DDR4-3800 to 4 x 16 GB of DDR4-2933, whose copy speed is 35 GB/s instead of 46. Through the server, one run each, seconds:
 
   | | 32 GB | 64 GB | 64 GB, `--ple-io ram` |

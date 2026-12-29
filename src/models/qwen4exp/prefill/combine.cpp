@@ -8,6 +8,7 @@ namespace wavefire::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::finish() {
+    chunk.mark("experts");
     if (cpu_fut.valid()) {   // CPU share: its rows into Dm's tail
         cudaEventRecord(m.cpu_gev[1], m.cs);   // after the GPU's expert work
         if (!cpu_fut.get()) {

@@ -66,6 +66,21 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
     return true;
 }
 
+// The copy stream waits until ring slot `sl` is free; the slots of one group share an event, waited for once.
+void Prefill::Run::Chunk::Experts::Group::wait_used(int sl) {
+    if (!m.stage_live[sl] || m.used_of[sl] == used_waited) return;
+    used_waited = m.used_of[sl];
+    cudaStreamWaitEvent(m.copy, m.used[used_waited], 0);
+}
+
+// One event over the copies staged since the last one.
+void Prefill::Run::Chunk::Experts::Group::close_run() {
+    if (copy_run.empty()) return;
+    cudaEventRecord(m.copied[copy_run.back()], m.copy);
+    for (const int sl : copy_run) m.copied_of[sl] = copy_run.back();
+    copy_run.clear();
+}
+
 bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     const int32_t e = order[j];
     const bool resident = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
@@ -83,23 +98,25 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     if (pinned && !b) { err = "prefill: expert source has no blob"; return false; }
     const size_t ebytes = (size_t) lay.blob_size(l, e);
     if (via != nullptr) {
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        wait_used(sl);
         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], via, ebytes, m.copy);
         else cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device, ebytes, m.copy);
         ++owner.stats_.experts_dma;
     } else if (pinned) {
         // DMA straight from the page-locked arena: the copy stream only waits for the slot
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        wait_used(sl);
         cudaMemcpyAsync(m.stage_dev[sl], b, ebytes, cudaMemcpyHostToDevice, m.copy);
         ++owner.stats_.experts_dma;
     } else {
         // copied to a pinned buffer by the stager (waits only if it is behind), then DMA
+        close_run();   // the wait below can be long
         const uint8_t* hb = m.stager->wait(job_of[j]);
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        wait_used(sl);
         cudaMemcpyAsync(m.stage_dev[sl], hb, ebytes, cudaMemcpyHostToDevice, m.copy);
         m.stager->issued_one(job_of[j], m.copy);
     }
-    cudaEventRecord(m.copied[sl], m.copy);
+    copy_run.push_back(sl);
+    if ((int) copy_run.size() == kCopyRun) close_run();
     m.stage_live[sl] = true;
     stage_of[j] = sl;
     owner.stats_.ms_experts_host += ms_since(th);
@@ -121,6 +138,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 if (stage_of[staged] >= 0) ++streamed_staged;
                 ++staged;
             }
+            close_run();
             const int32_t e = order[j];
             if (stage_of[j] < 0) {
                 ++owner.stats_.experts_resident;
@@ -129,7 +147,12 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 if (!compute(j, bd, -1)) return false;
             } else {
                 const int q = (int) (j % (size_t) m.dq_slots);
-                if (m.dq_of[q] != -(int) j - 2) cudaStreamWaitEvent(m.cs, m.copied[stage_of[j]], 0);
+                if (m.dq_of[q] != -(int) j - 2 && m.copied_of[stage_of[j]] != copy_waited) {
+                    copy_waited = m.copied_of[stage_of[j]];
+                    chunk.mark("experts");
+                    cudaStreamWaitEvent(m.cs, m.copied[copy_waited], 0);
+                    chunk.mark("waiting for expert copies");
+                }
                 if (!compute(j, m.stage_dev[stage_of[j]], stage_of[j])) return false;
                 ++streamed_done;
             }
@@ -156,7 +179,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 const int sl = (int) (k % (size_t) m.ring);
                 wait_issued(k);
                 if (!group_gather) {
-                    cudaStreamWaitEvent(m.cs, m.copied[sl], 0);
+                    cudaStreamWaitEvent(m.cs, m.copied_event(sl), 0);
                 }
                 if (!compute(j, m.stage_dev[sl], sl)) return false;
                 consumed = ++k;

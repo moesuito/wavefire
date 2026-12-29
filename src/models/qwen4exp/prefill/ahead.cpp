@@ -46,20 +46,32 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     m.ahead_layer[b] = L;
     cudaEventRecord(m.ahead_ev, m.cs);
     cudaStreamWaitEvent(m.copy, m.ahead_ev, 0);
-    int k = 0;
+    int k = 0, waited = -1;
+    std::vector<int> run;   // slots copied to since the last event
+    const auto close_run = [&] {
+        if (run.empty()) return;
+        cudaEventRecord(m.copied[run.back()], m.copy);
+        for (const int s : run) m.copied_of[s] = run.back();
+        run.clear();
+    };
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
         const uint8_t* bl = m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        if (m.stage_live[sl] && m.used_of[sl] != waited) {
+            waited = m.used_of[sl];
+            cudaStreamWaitEvent(m.copy, m.used[waited], 0);
+        }
         cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy);
-        cudaEventRecord(m.copied[sl], m.copy);
+        run.push_back(sl);
+        if ((int) run.size() == kCopyRun) close_run();
         m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;
         ++owner.stats_.experts_dma;
     }
+    close_run();
 }
 
 }  // namespace wavefire::prefill

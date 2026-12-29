@@ -68,7 +68,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                         m.dq_live = true;
                     }
                     if (slot >= 0) {
-                        for (int i = 0; i < run; ++i) cudaStreamWaitEvent(m.dq_s, m.copied[slots[i]], 0);
+                        for (int i = 0; i < run; ++i) cudaStreamWaitEvent(m.dq_s, m.copied_event(slots[i]), 0);
                     }
                     uint8_t* gu8[kMaxDqBatch];
                     uint8_t* dn8[kMaxDqBatch];
@@ -149,7 +149,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     dns[i] = reinterpret_cast<float*>(dn8[i] + dn_sc_off);
                     cudaStreamWaitEvent(m.dq_s, m.dq_free[qi], 0);   // an unrecorded event is no wait
                 }
-                if (slot >= 0) cudaStreamWaitEvent(m.dq_s, m.copied[slot], 0);   // wait for the staged blob's H2D copy
+                if (slot >= 0) cudaStreamWaitEvent(m.dq_s, m.copied_event(slot), 0);   // wait for the staged blob's H2D copy
                 if (use_fp8) {
                     wavefire::kernels::exl3_dequant_gu_fp8_multi(L, bd, gu8, gus, run, m.dq_s);
                     wavefire::kernels::exl3_dequant_down_fp8_multi(L, bd, dn8, dns, run, m.dq_s);

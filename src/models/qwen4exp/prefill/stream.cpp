@@ -104,9 +104,21 @@ bool Prefill::Run::Chunk::start_stream() {
         issuer = std::thread([this] {
             const core::OnDevice od(m.device);
             PinnedCopyDecision pinned_copy;
+            // copies issued but not yet under an event: [run0, idx). The consumer sees an entry only once it is under one.
+            size_t run0 = 0;
+            int waited = -1;   // the slot whose `used` event the copy stream waited for last: one group's slots share it
+            const auto close_run = [&](size_t end) {
+                if (run0 == end) return;
+                const int last = (int) ((end - 1) % (size_t) m.ring);
+                cudaEventRecord(m.copied[last], m.copy);
+                for (size_t k = run0; k < end; ++k) m.copied_of[k % (size_t) m.ring] = last;
+                (void) cudaStreamQuery(m.copy);   // the copies and their event reach the card
+                run0 = end;
+                a_issued.store(end, std::memory_order_release);
+            };
             for (size_t idx = 0; idx < seq.size(); ++idx) {
                 if (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
-                    (void) cudaStreamQuery(m.copy);
+                    close_run(idx);
                     while (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
                         if (a_stop.load(std::memory_order_acquire)) return;
                         std::this_thread::yield();
@@ -123,7 +135,10 @@ bool Prefill::Run::Chunk::start_stream() {
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_size(en.l, en.e);
-                if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+                if (m.stage_live[sl] && m.used_of[sl] != waited) {
+                    waited = m.used_of[sl];
+                    cudaStreamWaitEvent(m.copy, m.used[waited], 0);
+                }
                 if (!skip) {
                     if (en.pdev != nullptr) {
                         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], en.pdev, bytes, m.copy);
@@ -133,19 +148,18 @@ bool Prefill::Run::Chunk::start_stream() {
                         cudaMemcpyAsync(m.stage_dev[sl], en.blob, bytes, cudaMemcpyHostToDevice, m.copy);
                         ++iss_dma;
                     } else {
+                        close_run(idx);   // the wait below can be long
                         const uint8_t* hb = m.stager->wait(en.job);
                         cudaMemcpyAsync(m.stage_dev[sl], hb, bytes, cudaMemcpyHostToDevice, m.copy);
                         m.stager->issued_one(en.job, m.copy);
                     }
                 }
-                // Preserve the ring dependency even when routing proves the copy is unnecessary.
-                cudaEventRecord(m.copied[sl], m.copy);
-                // Flush the copy stream periodically so queued copies and their events reach the compute stream.
-                if ((idx & 15) == 15 || idx + 1 == seq.size() || en.job >= 0) (void) cudaStreamQuery(m.copy);
                 m.stage_live[sl] = true;
                 iss_ms += ms_since(th);
                 if (!skip) ++iss_streamed;
-                a_issued.store(idx + 1, std::memory_order_release);
+                // the ring dependency holds for an entry the routing skipped too: it is under the run's event
+                if (idx + 1 - run0 >= (size_t) kCopyRun || idx + 1 == seq.size() || seq[idx + 1].l != en.l || en.job >= 0)
+                    close_run(idx + 1);
             }
         });
     }
