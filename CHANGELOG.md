@@ -12,6 +12,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 - The server log says so when an agent makes the same call with the same result three turns in a row.
 - A new web UI: Wavefire's look in dark and light, speed charts, draft acceptance, context, VRAM and RAM always in view, and a chat that opens beside the console with coloured code and each reply's figures.
 - [docs/kernel-audit.md](docs/kernel-audit.md): which kernels an RDNA 4 card really runs, what is wrong with them, and what to rewrite first.
+- `--profile` works with Muse Glimmer too: every 100 rounds of a lone conversation the log has the card's time in each stage of the window, the picks and the drafter, and what the card waited for.
 
 ### Fixed
 

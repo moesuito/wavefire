@@ -104,7 +104,7 @@ WAVEFIRE_FLAG(ppl_out, "--ppl-out", String, true, false, 0x0, 0x0, 0, "", "", "w
 WAVEFIRE_FLAG(prefill, "--prefill", Custom, false, false, 0x1, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(prefill_cpu_share, "--prefill-cpu-share", F64, false, false, 0x1, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(prefill_until, "--prefill-until", I64, false, false, 0x1, 0x0, 0, "", "", "wavefire")
-WAVEFIRE_FLAG(profile, "--profile", Switch, false, false, 0x1, 0x0, 0, "", "", "wavefire")
+WAVEFIRE_FLAG(profile, "--profile", Switch, false, false, 0x3, 0x0, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(prompt_cache, "--prompt-cache", Int, true, false, 0x0, 0x3, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(prompt_cache_every, "--prompt-cache-every", I64, false, false, 0x1, 0x3, 0, "", "", "wavefire")
 WAVEFIRE_FLAG(prompt_cache_root, "--prompt-cache-root", I64, true, false, 0x0, 0x3, 0, "", "", "wavefire")

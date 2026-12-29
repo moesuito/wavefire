@@ -404,6 +404,12 @@ void copy_i32_segs_from_mapped(const MappedSegs& s, void* stream) {
     check_launch("copy_i32_segs_from_mapped");
 }
 
+__global__ void gpu_stamp_kernel(unsigned long long* buf, int i) { buf[i] = (unsigned long long) wall_clock64(); }
+
+void gpu_stamp(unsigned long long* buf, int i, void* stream) {
+    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
+}
+
 void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, float eps, void* stream) {
     if (rows <= 0 || cols <= 0) return;
     // 4 warps per block, so a row count that is not a multiple of 4 wastes at most 3 warps rather than

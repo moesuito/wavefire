@@ -6,6 +6,7 @@
 #include "wavefire/spec/dflash2_block.hpp"
 #include "models/museglimmer/session_internal.hpp"
 
+#include <chrono>
 #include <cmath>
 
 namespace wavefire::models::museglimmer {
@@ -100,9 +101,11 @@ void PromptPath::draft_commit(DraftState& ds, int rows, int64_t pos0, cudaStream
 
 void Session::draft_commit(const float* dacc, int n, int64_t pos, cudaStream_t s) {
     if (!ds_) return;
+    mark("picks read, kept rows moved");
     DraftScratch& d = x_->draft;
     upload_positions(ds_->cpos_h, d.cpos, n, pos, s);
     commit_rows(m_.drafter(), g_, *ds_, dacc, n, pos, d.dact, d.dk, d.dv, d.cpos, x_->ws, s);
+    mark("drafter context");
 }
 
 void Session::draft_reset(int64_t pos) {
@@ -113,7 +116,10 @@ void Session::draft_reset(int64_t pos) {
 // One block after `anchor`, the token at `pos`: a pass of one block (batch_draft.cpp).
 model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     Session* self = this;
-    return draft_blocks(&self, &anchor, &pos, &n, 1);
+    const auto t0 = std::chrono::steady_clock::now();
+    const model::Result r = draft_blocks(&self, &anchor, &pos, &n, 1);
+    if (prof_) prof_->host("drafter launched", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return r;
 }
 
 model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed&) {
@@ -125,6 +131,7 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
         ds.clear_offer();
         return {model::Status::Error, "museglimmer: the drafter failed"};
     }
+    if (prof_) prof_->round();
     if (ds.tree_ready) {
         // a solo window: the whole tree (a row costs a window about 1% of a plain step's time, less than a node far down
         // a likely path is worth), its nodes marked as a tree's by the chance 2: the window takes them all, and its verify

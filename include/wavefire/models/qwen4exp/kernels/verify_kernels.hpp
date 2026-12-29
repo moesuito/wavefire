@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "wavefire/model/batch_rows.hpp"
+#include "wavefire/kernels/elementwise.hpp"   // gpu_stamp
 #include "wavefire/kernels/gdn_window.hpp"
 
 namespace wavefire::kernels {
@@ -145,8 +146,6 @@ struct WordCopyList {
     int n = 0;
 };
 void word_copy_list(const WordCopyList& l, void* stream);
-/// the GPU's %globaltimer (ns) into buf[i] (a one-thread kernel: the verify window's stage profiler).
-void gpu_stamp(unsigned long long* buf, int i, void* stream);
 
 // ---- a layer whose routed experts are all in VRAM needs nothing from the host
 /// One group's plan, built on the device when every routed expert of its n*k entries is resident: the host pool's

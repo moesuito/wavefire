@@ -1206,13 +1206,4 @@ void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows
     check("ple_hist_scatter");
 }
 
-// a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler
-namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
-    const unsigned long long t = (unsigned long long) wall_clock64();
-    buf[i] = t;
-} }
-void gpu_stamp(unsigned long long* buf, int i, void* stream) {
-    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
-}
-
 }  // namespace wavefire::kernels

@@ -32,6 +32,10 @@ void embedding_gather(const uint8_t* codes, const float* scales, const float* of
                       int64_t n, int code_bits, int code_bias, int group_elems,
                       float* out, void* stream);
 
+/// The card's constant-rate clock into buf[i], in its own ticks (hipDeviceAttributeWallClockRate): a one-thread kernel for
+/// the --profile stage times.
+void gpu_stamp(unsigned long long* buf, int i, void* stream);
+
 /// `y[t][h] = softplus(alpha[t][h] + dt[h]) * ssm_a[h]`, one thread per (t, h).  In place is not possible:
 /// `alpha` is read and `gate` is written, and they are different buffers by construction.
 ///
