@@ -6,17 +6,18 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ## Unreleased
 
-Where both models are on 29 December 2026, `--kv nvfp4`, two runs each, tokens/s:
+Where both models are on the evening of 29 December 2026, `--kv nvfp4`, tokens/s:
 
-| | Prompt of 16K, to the first token | Conversation | Prose | Structured text |
-| --- | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B | 3,947 and 3,970 | 111 and 127 | 112 and 108 | 309 and 312 |
-| Muse Glimmer 1.5 30B | 1,634 and 1,625 | 73.7 and 73.8 | 55.8 and 55.6 | 295 and 295 |
+| | Prompt of 16K, to the first token | Code | Conversation | Prose | Structured text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 7,543 to 7,635 | 179, 176, 181 | 119 to 127 | 104 | 305 |
+| Muse Glimmer 1.5 30B | 1,599 and 1,605 | 146, 133, 134 | 73.2 and 73.3 | 55.3 and 55.4 | 293 and 294 |
 
-Qwen4's two runs are two texts, on 32 GB of RAM.
+Qwen4 has 64 GB of RAM and `--ple-io ram`. The three runs of code are three seeds.
 
 ### Added
 
+- `wavefire-bench -t code`: how fast a model writes code, here a web page in one HTML file, 4,096 tokens at temperature 0.6. Drafts are right more often than in conversation: a window keeps 7.1 to 7.8 tokens with Muse Glimmer and 4.1 to 4.3 with Qwen4. It is not in the default set, so older results stay comparable.
 - `--profile` shows the hyper-connections of a prompt in three stages: read, down and mix.
 - `--profile` logs where a prompt's time on the card goes, by stage, with the waits for expert copies apart. The stamps are taken by the card, so nothing waits for them.
 - Thinking that writes the same passage for the third time ends, and the model answers (`--thinking-loop-tokens`, on by default). Replayed over 1,425 saved thinking blocks (3.8 million tokens with copies), it ends 5 of Muse Glimmer and 7 of Qwen4. Eleven of the twelve wrote at most 25 new tokens after that point and the other 492 of 5,274. One loop of 10,751 tokens would have ended at 3,614. Two short Muse Glimmer loops, stopped by hand within 1,700 tokens, are too young for it.

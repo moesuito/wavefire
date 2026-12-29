@@ -93,7 +93,7 @@ other slots' work and must not be summed across slots.
 
 | Bench flag | Default | What it does |
 |---|---|---|
-| `-t conv,struct,prose[,grammar]` | `conv,struct,prose` | Decode fixtures, run in that order. `grammar` is opt-in: runs `conv.ids` under a multi-field JSON-object schema and passes `--grammar on` unless overridden. |
+| `-t conv,struct,prose[,code,grammar]` | `conv,struct,prose` | Decode fixtures, run in that order. `code` and `grammar` are opt-in. `code` writes a coffee shop's web page in one HTML file, up to 4,096 tokens at temperature 0.6. `grammar` runs `conv.ids` under a multi-field JSON-object schema and passes `--grammar on` unless overridden. |
 | `-p DEPTHS` | `-p 16384` with no `-t` or `-p` | Prefill depths, e.g. `32k`. |
 | `-r N` | 1 | Repetitions; above 1 the table shows mean and deviation. |
 | `--seed N` | | Seed every decode request. |
