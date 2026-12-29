@@ -340,8 +340,9 @@ void usage(const std::string& engine) {
         "usage: wavefire-bench --model FILE.caldera [options] [-- ENGINE ARGS...]\n"
         "\n"
         "what to run (default: -p 16384 -t conv,struct,prose; giving one of -p / -t runs only what is given)\n"
-        "  -t LIST            decode fixtures, any of conv,struct,prose,grammar (grammar is opt-in: runs struct.ids\n"
-        "                     under a matching JSON-array schema and passes --grammar on unless overridden); they\n"
+        "  -t LIST            decode fixtures, any of conv,struct,prose,code,grammar (code and grammar are opt-in;\n"
+        "                     code writes a web page; grammar runs conv.ids\n"
+        "                     under a JSON-object schema and passes --grammar on unless overridden); they\n"
         "                     always run in that order, because draft state carries across requests: one fixture\n"
         "                     alone does not match a full run\n"
         "  -p LIST            prefill depths in tokens (16384,32768,65536,131072; 32k style also accepted)\n"
@@ -411,7 +412,7 @@ void usage(const std::string& engine) {
         "  progress goes to stderr\n"
         "\n"
         "fixtures (--fixtures DIR, default %s)\n"
-        "  conv.ids struct.ids prose.ids   one line each: the comma-separated token ids of the chat-templated\n"
+        "  conv.ids struct.ids prose.ids code.ids   one line each: the comma-separated token ids of the chat-templated\n"
         "                                  prompt (thinking off, generation prompt added)\n"
         "  prefill.ids                     three lines: the ids before the body, the body, the ids after the body;\n"
         "                                  the body is the 16384-token depth, cut or repeated to the asked depth,\n"
@@ -419,7 +420,8 @@ void usage(const std::string& engine) {
         "  Prompts: conv  \"Explain how a B-tree differs from an LSM tree, with a worked example of\n"
         "  each. About 600 words.\" (1200 tokens, temperature 0.6); struct  the JSON-array prompt (up to 8192 tokens,\n"
         "  temperature 0); prose  \"Write an essay on the Odyssey.\" (1200 tokens,\n"
-        "  temperature 0.6); prefill  40000 characters of filler as the body, then \"In one sentence, what is this\n"
+        "  temperature 0.6); code  one HTML file for a coffee shop's page, code only (4096 tokens, temperature 0.6);\n"
+        "  prefill  40000 characters of filler as the body, then \"In one sentence, what is this\n"
         "  document?\".\n"
         "  Make the files once, on a machine with the model, with the server's own tokenizer and template:\n"
         "    python3 -c \"import sys; sys.path[:0]=['.','tools']; from tokenizer import Tokenizer;\n"
@@ -563,8 +565,8 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
     if (o.quality_max_context < 2) { err = "--quality-max-context needs a value >= 2"; return false; }
     if (o.quality_boot < 0) { err = "--quality-boot needs a value >= 0"; return false; }
     for (const auto& s : o.decode)
-        if (s != "conv" && s != "struct" && s != "prose" && s != "grammar") {
-            err = "-t: unknown fixture " + s + " (conv, struct, prose, grammar)";
+        if (s != "conv" && s != "struct" && s != "prose" && s != "code" && s != "grammar") {
+            err = "-t: unknown fixture " + s + " (conv, struct, prose, code, grammar)";
             return false;
         }
     if (o.model.empty() && o.passthrough.empty() && !o.hardware) {
@@ -598,11 +600,12 @@ constexpr const char* kConvGrammar =
     R"("additionalProperties":false}})";
 
 // Same content and order as the standard decode set; sampling keys as a server config sends them.
-// "grammar" is opt-in (-t grammar) so default and --community runs stay comparable.
+// "code" and "grammar" are opt-in (-t code,grammar) so default and --community runs stay comparable.
 const Fixture kDecode[] = {
     {"conv", "conv.ids", 1200, 0.6, nullptr},
     {"struct", "struct.ids", 8192, 0.0, nullptr},
     {"prose", "prose.ids", 1200, 0.6, nullptr},
+    {"code", "code.ids", 4096, 0.6, nullptr},
     {"grammar", "conv.ids", 2048, 0.0, kConvGrammar},
 };
 constexpr size_t kDecodeCount = std::size(kDecode);
