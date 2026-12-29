@@ -272,6 +272,7 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
     job.state.begin(std::move(entries), host_res.size());
     job.recorded.store(0, std::memory_order_relaxed);
     job.done.store(false, std::memory_order_relaxed);
+    job.halt.store(false, std::memory_order_relaxed);
     job.windows = 0;
     try {
         job.worker = std::thread([this, from = std::move(from), fd] {
@@ -327,7 +328,7 @@ void Engine::copy_loan_batches(const std::vector<LoanReturn::Source>& from, int 
         const uintptr_t base = ((uintptr_t) job.staging + wavefire::core::RangeReader::kAlign - 1) / wavefire::core::RangeReader::kAlign *
                                wavefire::core::RangeReader::kAlign;
         uint8_t* buf = reinterpret_cast<uint8_t*>(base + (uint64_t) k * job.staging_each);
-        while (!stop.load(std::memory_order_relaxed)) {
+        while (!stop.load(std::memory_order_relaxed) && !job.halt.load(std::memory_order_relaxed)) {
             const size_t at = next.fetch_add(1, std::memory_order_relaxed);
             if (at >= staged.size()) break;
             const size_t i = staged[at];
@@ -369,7 +370,7 @@ void Engine::copy_loan_batches(const std::vector<LoanReturn::Source>& from, int 
 
     std::string error;
     size_t batch = 0;
-    for (size_t first = 0; first < entries.size(); ++batch) {
+    for (size_t first = 0; first < entries.size() && !job.halt.load(std::memory_order_relaxed); ++batch) {
         const size_t last = loan_return_batch_end(first, entries.size());
         cudaError_t status = cudaSuccess;
         {
@@ -382,9 +383,10 @@ void Engine::copy_loan_batches(const std::vector<LoanReturn::Source>& from, int 
         if (error.empty() && status != cudaSuccess) error = cudaGetErrorString(status);
         if (error.empty()) {
             std::unique_lock<std::mutex> lock(job.mu);
-            job.moved.wait(lock, [&] { return left[batch] == 0 || !read_error.empty(); });
-            if (left[batch] != 0) error = read_error;
-            else job.recorded.store(batch + 1, std::memory_order_release);
+            job.moved.wait(lock, [&] { return left[batch] == 0 || !read_error.empty() || job.halt.load(std::memory_order_relaxed); });
+            if (left[batch] == 0) job.recorded.store(batch + 1, std::memory_order_release);
+            else if (read_error.empty()) break;   // halted: this batch is not back
+            else error = read_error;
         }
         if (!error.empty()) break;
         first = last;
@@ -439,6 +441,31 @@ bool Engine::finish_loan_return(bool wait, std::string& e) {
     if (!job.residency_pending) return true;
     e = std::string("expert loan residency: ") + cudaGetErrorString(upload_error);
     return false;
+}
+
+bool Engine::halt_loan_return(std::string& e) {
+    LoanReturn& job = loan_return_;
+    if (!job.state.active() || pf_parts.size() != 1) return finish_loan_return(true, e);
+    {
+        const std::lock_guard<std::mutex> lock(job.mu);
+        job.halt.store(true, std::memory_order_relaxed);
+    }
+    job.moved.notify_all();
+    if (job.worker.joinable()) job.worker.join();   // with every copy it began landed
+    std::vector<LentEntry>& entries = job.state.entries;
+    const size_t back = std::min(job.recorded.load(std::memory_order_relaxed) * kLoanReturnBatch, entries.size());
+    if (!job.copy_error.empty() || back == entries.size()) return finish_loan_return(true, e);
+    PfPart& p = pf_parts[0];
+    p.owed.insert(p.owed.end(), entries.begin() + (std::ptrdiff_t) back, entries.end());
+    wavefire::log::info("wavefire batch", "async loan return: a new read after %.0f ms, %zu slots back, %zu owed", job.ms(), back, p.owed.size());
+    if (back > job.state.published) {
+        entries.resize(back);
+        return finish_loan_return(true, e);
+    }
+    job.state.clear();   // all that landed is published already
+    job.recorded.store(0, std::memory_order_relaxed);
+    job.windows = 0;
+    return finish_loan_return(true, e);
 }
 
 // What a read of `tokens` tokens on an idle card lacks for buffers of its own (lend's own-memory test, its chunk at the
@@ -805,7 +832,24 @@ void Engine::release_kept_own() {
     }
 }
 
+void PromptRead::take_owed() {
+    for (PfPart& p : rt_.pf_parts) {
+        p.lent.insert(p.lent.end(), p.owed.begin(), p.owed.end());
+        p.owed.clear();
+    }
+}
+
+bool Engine::return_owed(std::string& e) {
+    // a loan still out goes back with its read, and what is owed with it
+    for (const PfPart& p : pf_parts)
+        if (!p.lent.empty() || p.owed.empty()) return true;
+    PromptRead back(*this, nullptr, nullptr, 0);
+    back.take_owed();
+    return back.refill(e);
+}
+
 bool PromptRead::finish(const std::vector<uint32_t>& hist, std::string& e, bool release_own) {
+    take_owed();
     if (!(rt_.pf_parts.size() == 1 && rt_.begin_loan_return(rt_.pf_parts[0], hist)) && !refill(e)) return false;
     rt_.loan_part_complete_ = false;
     // a read's own memory goes back: the elastic KV prices its ceiling on the free VRAM, so between requests it must not hold any

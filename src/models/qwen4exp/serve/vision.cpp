@@ -248,7 +248,7 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
     // the encoder runs on the main card: make it current for the whole borrow, refill and table upload (the caller's
     // thread may have been left on a stage's device).  The stage cards are touched only by the res_upload below.
     const wavefire::core::OnDevice on_main(home_dev());
-    if (!ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !finish_loan_return(true, e)) return false;
+    if (!ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !finish_loan_return(true, e) || !return_owed(e)) return false;
     apply_pending(true);
     if (!xq_drain()) { e = "an adaptive swap failed"; return false; }
     if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }

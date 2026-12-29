@@ -204,6 +204,9 @@ private:
         int32_t first_now = -1;        // where its buffers are laid out now
         int64_t lent_chunk = 0;
         std::vector<std::pair<int32_t, int32_t>> lent;
+        // Lent to an earlier read whose return this one cut short (halt_loan_return): still not resident, back with this
+        // read's own loan.
+        std::vector<std::pair<int32_t, int32_t>> owed;
         // A read beside the decoding slots lays its buffers in memory of its own when the card has room for them:
         // then no cache slot is lent, no table entry changes, and every window computes the experts where they lie.
         void* own = nullptr;             // the buffers of a read beside decoding slots, null when the card had no room
@@ -231,6 +234,7 @@ private:
         std::chrono::steady_clock::time_point t0;   // when the return began
         double ms() const { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
         std::atomic<bool> done{false};
+        std::atomic<bool> halt{false};     // the worker ends with the batch it is on
         size_t windows = 0;
         std::string copy_error;
         cudaStream_t stream = nullptr;
@@ -246,6 +250,10 @@ private:
     bool begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist);
     void copy_loan_batches(const std::vector<LoanReturn::Source>& from, int fd);
     bool finish_loan_return(bool wait, std::string& e);
+    /// Before a read: what has landed is published, the rest is owed with the read's own loan instead of waited for.
+    bool halt_loan_return(std::string& e);
+    /// Brings back what is owed now: the cache's slots are about to move.
+    bool return_owed(std::string& e);
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
     static constexpr int64_t kLendCapDecoding = 1216;

@@ -528,7 +528,7 @@ int64_t Engine::slot_read(int b, const wavefire::model::PrefillRequest& r, std::
     // is open, and a failure on the way down rolls the claim back (the Guard leaves it to read_finish on success)
     const bool claimed = reading_claims.claim(b);
     ReadingClaims::Guard claim_guard{reading_claims, b, claimed};
-    if (!finish_loan_return(true, e)) return 1;   // the new read may reuse the same slots
+    if (!halt_loan_return(e)) return 1;   // the new read may reuse the same slots
     if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
         wavefire::log::warn("wavefire serve", "a CUDA error was pending before slot %d's read: %s", b, cudaGetErrorString(pending));
     wavefire::core::SessionState& slot = slot_state(b);
