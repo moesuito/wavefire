@@ -131,6 +131,8 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool start_staging();
     const uint8_t* other_card(int32_t e);
     bool stage_one(size_t j);
+    void wait_used(int sl);
+    void close_run();
     void fp4_flush();
     void mx8_flush();
     void flush();
@@ -230,6 +232,9 @@ struct Prefill::Run::Chunk::Experts::Group {
     const size_t mmq_gb = use_mmq ? mmq::matrix_bytes(mmq_gt, FF, N) : 0, mmq_ub = use_mmq ? mmq::matrix_bytes(mmq_ut, FF, N) : 0;
     const size_t mmq_db = use_mmq ? mmq::matrix_bytes(mmq_dt, N, FF) : 0;
     int stage_next = 0;
+    std::vector<int> copy_run;    // the slots copied to since the copy stream's last event
+    int used_waited = -1;         // the slot whose `used` event the copy stream waited for last
+    int copy_waited = -1;         // the slot whose `copied` event the compute stream waited for last
     std::vector<int> stage_of, job_of;
     Chunk::StagerDone stager_done{nullptr};
     // In the streamed walk an MMQ group is gathered in ONE launch, after ONE wait on its last

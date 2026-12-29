@@ -132,6 +132,11 @@ struct Prefill::Impl {
     int ring = STAGE;                        // the slots of this layout's ring (ring_slots)
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies
     cudaEvent_t copied[RING_MAX] = {}, used[RING_MAX] = {};
+    // The slot whose `copied` event covers slot i's copy: its own, or that of a later copy of the same run. An event ends a
+    // run of the card's copy engine, about 80 us on an RX 9060 XT under Windows, more than an expert's copy takes: one
+    // after every copy keeps PCIe 4.0 x16 at 12 GB/s of its 28.
+    int copied_of[RING_MAX] = {};
+    cudaEvent_t copied_event(int slot) const { return copied[copied_of[slot]]; }
     bool stage_live[RING_MAX] = {};
     // the event that releases each ring slot: its own `used`, or - when an MMQ group is gathered in one launch - the
     // `used` of the last slot gathered with it, recorded once for all of them (a later record only waits longer)

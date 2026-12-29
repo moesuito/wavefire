@@ -60,6 +60,7 @@ constexpr int kPrefillRing = 256;
 // From kDeepRingTokens tokens on, a layer's attention half outlasts the copies a kPrefillRing-slot ring holds: the copy
 // engine stops until the layer's experts start, and their walk then waits for the layer's last copies.  Such a chunk
 // streams through a deeper ring (its slots come out of the same loan).
+constexpr int kCopyRun = 16;   // expert copies per event on the copy stream (state.hpp, copied_of)
 constexpr int kPrefillRingDeep = 384;
 constexpr int64_t kDeepRingTokens = 16384;
 extern int g_ring_depth;
