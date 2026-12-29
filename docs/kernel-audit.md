@@ -80,7 +80,7 @@ Savings are **estimates** unless marked measured. The ceilings overlap, so do no
 | 4 | **Qwen4 decode attention (QSA), NVFP4 KV** | done: 154 to 44 us a call of 9 rows | small, then medium | `kv_nvfp4_parity`, `qsa_dec_attn_parity` |
 | 5 | **Qwen4 router:** no spill at 5-8 rows, one weight read from 9 | ceiling 0.9 ms | medium | `mmvf_multi_parity` |
 | 6 | **Qwen4 shared expert past 8 rows** | ceiling 1.1 ms wide | medium | `shared_expert_parity` |
-| 7 | **Qwen4 prompt attention, NVFP4 KV:** native union kernel | done: 4.3 of 6.5 s of a 16K prompt, now 0.7 | medium | `qsa_prompt_attn_parity` |
+| 7 | **Qwen4 prompt attention, NVFP4 KV:** native union kernel | done: 4.3 of 6.5 s of a 16K prompt, now 0.28 | medium | `qsa_prompt_attn_parity` |
 | 8 | **GDN recurrence past 8 rows** | up to 0.5 ms wide | medium | `dec_gdn_parity` |
 | 9 | **DFlash 2 attention** | done: about 270 to 45 us a layer in Muse Glimmer | medium | `gqa_window_parity` |
 | 10 | **Qwen4: drop the second int8 copy of the FFN input** | done with item 3: written in the read's own launch | small | `shared_expert_parity` |
@@ -105,7 +105,7 @@ Notes for each:
 11. See 1.1. `topk_sliced_kernel<24>` still has 360 moves.
 12. `attn_mma_hip_kernel<1,KF>` uses 256 VGPRs and 88 to 240 bytes of scratch.
 13. `wgemm_kernel<1,...,8,...>` spills 32 to 48 bytes. The head reads at 218 GB/s at 16 rows (3.46 ms, measured).
-14. `union_attn_gfx12_kernel` has 180 to 676 bytes of scratch. `split_d_kernel` has about 1,140 moves.
+14. `union_attn_gfx12_kernel` had 180 to 676 bytes of scratch until it was replaced in December 2026. `split_d_kernel` has about 1,140 moves.
 15. `attention_k` has 5,760 moves, 752 bytes of scratch and 20,376 instructions.
 
 **The step from 8 to 9 rows.** A Qwen4 window takes 25.8-28 ms at 8 rows and 31.7 at 9 (measured). The hyper-connection reads explain about 0.8 ms. Items 5, 6 and 8 are the other kernels that change path there. One more row also routes to more experts. The split between these is not known.
@@ -161,8 +161,8 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | FP8 products (`fp8_gemm.cu`) | 64+ tokens and rows `fp8_a8_gemm_wmma_gfx12`; less `fp8_a8_gemm_wmma` | keep | the small one has scr 48; short prompts only | medium |
 | Hyper-connection mix (`kernels_body.inc:444`) | `gr_up_mix_kernel`, `gr_up_mix_q_kernel` | adapt | native, but waits for each load | medium |
 | GDN recurrence (`gdn_prompt.cu`) | `gdn_chunk_coop_gfx12_kernel`, stripe 64 | keep | no scratch at 64. Costs in `kStripes` (2076) are the RTX 5090's; by them this card picks 64 | medium |
-| QSA attention, NVFP4 KV | `union_attn_gfx12_kernel`, `split_d_kernel` | keep / adapt | item 7, since December 2026. The fallback for wide unions is still adapted | high |
-| QSA attention, int8 / FP16 KV | `union_attn_gfx12_kernel`, `split_d_kernel` | adapt | item 14 | high |
+| QSA attention, NVFP4 KV | `union_attn_nvfp4_kernel`, `split_d_kernel` | native / adapt | item 7, in E4M3 since 29 December 2026. The fallback for wide unions is still adapted | high |
+| QSA attention, int8 / FP16 KV | `union_attn_kernel`, `split_d_kernel` | native / adapt | item 14 is done: no scratch. The fallback is still adapted | high |
 
 ### Muse Glimmer 1.5
 

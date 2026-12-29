@@ -91,8 +91,8 @@ Qwen4 drafts at most 10 tokens by default, so one conversation's windows hold 1 
 | Experts, NVFP4, prompts under 2,048 tokens | `moe_fp4_run_wmma_wide`, `moe_fp4_run_wmma_128_gfx12` | `prefill_fp4_test`, which expects another byte order and width | not covered |
 | Hyper-connection read and mix | `hc_read`, `gr_silu_q`, `gr_up_mix_q`, `fp8_a8_gemm_wmma_gfx12` | `prefill_hc_up_mix_test`, not run yet; `fp8_a8_gemm_test` skips itself | not covered |
 | GDN recurrence | `gdn_prepare`, `gdn_chunk_coop_gfx12`, `gdn_conv_hist`, `gdn_out_norm_token` | none traced | not covered |
-| Attention, NVFP4 cache | `union_attn_gfx12`, `split_d` | `qsa_prompt_attn_parity` | covered, against double |
-| Attention, FP16 cache (the default) or int8 | `union_attn_gfx12`, `split_d` | `qsa_prompt_attn_parity` | covered, against double |
+| Attention, NVFP4 cache | `union_attn_nvfp4`, `split_d` | `qsa_prompt_attn_parity` | covered, against double |
+| Attention, FP16 cache (the default) or int8 | `union_attn`, `split_d` | `qsa_prompt_attn_parity` | covered, against double |
 | Block scores and top-k | `block_scores_bf16`, `block_scores_tail`, `partition`, `count`, `scan`, `place` | `qsa_topk_parity` for `partition` | partly |
 | Cache append and block keys | `kv_append_q4_batch`, `append_first`, `append_blocks`, `append_tail` | `kv_nvfp4_parity`, not run yet | not covered |
 

@@ -94,6 +94,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** it reads the weights again for every 16 columns.
 - **Try again if:** a tile holds more columns.
 
+### Qwen4's prompt attention in FP16, with the queries closer
+- **Result:** slower
+- **Idea:** the queries are read again for every 32 keys, which is most of the traffic. Keep them in registers or in shared memory.
+- **Test:** `qsa_prompt_attn_parity`, 2,048 queries over 32K cells, NVFP4 cache.
+- **Numbers:** 17.3 ms with the queries read each time. In registers 27.4, in shared memory 30.6, read two or four steps ahead 18.5 and 19.1.
+- **Why it failed:** in FP16 they need 64 registers beside the 128 of the sums, so 784 bytes went to scratch memory. In shared memory they take 32 KB, and one block fits on a compute unit instead of three.
+- **What worked:** E4M3, which halves both: 9.1 ms.
+
 ### One product for Muse Glimmer's gate and up matrices of different rates
 - **Result:** no gain
 - **Idea:** 36 of 52 layers have different rates and run as two products; Basalt merges them.

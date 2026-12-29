@@ -60,6 +60,10 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 ### Faster: Qwen4-35B-A3B
 
+- **The sparse attention of a prompt takes 40% of its time.** 16K tokens: 2.77 to 2.31 s from the request to the first token, 33K: 5.8 to 4.7, two runs each. Its stage went from 746 to 281 ms at 16K and from 1,844 to 729 at 33K. A call of 2,048 queries over 32K cells: 20.7 to 9.1 ms.
+  - With an NVFP4 cache it works in E4M3 on the 8-bit matrix instruction, as Muse Glimmer's prompt attention does. The queries fit in registers that way. Before, they were read from memory again for every 32 keys, four times as many bytes as the keys.
+  - With int8 and FP16 caches it stays in FP16. The values are turned on their way into shared memory, and a stage's loads run beside the products of the one before: 15% faster with int8, 2 times with FP16, the same bits.
+  - Together with the experts' change it does not cost precision that could be measured. Seven more pieces of real text, 6,944 tokens scored after prompts of 3,071: a mean KL divergence of 0.0146 from a run that never used the prompt path, 0.0156 before both changes. It was lower or equal in all seven, 0.0010 +- 0.0004 on average.
 - **The experts of a prompt are read at twice the speed.** 16K tokens: 3.25 to 2.77 s from the request to the first token, 33K: 6.8 to 5.8, two runs each. A layer of 16,739 tokens takes 13.6 ms instead of 26.9 in the kernels' own test, 62 TFLOP/s instead of 31.
   - NVFP4 has a scale each 16 values, for the weights and, until now, for what they were multiplied by. Applying them took longer than the matrix instruction. The activations are 8-bit now with one scale a row, and the weights take their scales on the way into shared memory.
   - It is also closer to the exact result: 0.065 of the rms from the same experts without any rounding, where it was 0.165 (synthetic weights). On four pieces of real text, 1,024 tokens scored after a prompt of 3,071, the KL divergence from a run that never used the prompt path went from 0.483, 0.0167, 0.0149 and 0.0132 to 0.470, 0.0145, 0.0141 and 0.0113. The first piece is close to random text.
