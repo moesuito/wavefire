@@ -11,6 +11,7 @@
 #include "models/museglimmer/split_blas.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -253,7 +254,10 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         if (m.layer(l).stq_qgkv.blob) stq_rms_norm_f32(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, tmp_, st);
         else fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st);
     };
-    if (l0 == 0) attn_input(0);
+    if (l0 == 0 && !m.layer(0).stq_qgkv.blob) attn_input(0);
+    // An STQ layer's products add the sublayer before into the residual and norm it as they read it. `mlp_of`: the layer whose
+    // MLP output still waits in mlp_ for that.
+    int mlp_of = -1;
     constexpr int kSlice = 4;
     for (int l = l0; l < l1; ++l) {
         if (paced && l % kSlice == 0) {
@@ -263,7 +267,14 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         }
         const LayerWeights& w = m.layer(l);
         const LayerShape& s = w.sh;
-        if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
+        if (w.stq_qgkv.blob) {
+            StqPromptRows in;
+            if (l == l0 && l0 > 0) in.x = tmp_;   // [split] normed on the card before
+            else in.x = x_, in.norm = w.attn_norm, in.eps = g.rms_eps;
+            if (mlp_of >= 0) in.add = mlp_, in.add_norm = m.layer(mlp_of).post_ffw, in.add_eps = g.post_eps;
+            mlp_of = -1;
+            stq_prompt_rows_gemm(dense_of(w.stq_qgkv), in, qg_, QG, rows, stq_, st);
+        }
         else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         Prep p;
         p.q = qg_, p.k = qg_ + 2 * qd, p.v = qg_ + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG, p.pos = pos;
@@ -281,11 +292,12 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
             fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, tmp_, E, false, st);
         }
-        add_norm(x_, tmp_, w.post_attn, g.post_eps, rows, E, st);
         if (w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {
-            stq_prompt_norm_mlp(dense_of(w.stq_gate), dense_of(w.stq_up), dense_of(w.stq_down), x_, w.ffn_norm,
-                                g.rms_eps, mlp_, E, rows, stq_, st);
+            StqPromptRows in;
+            in.x = x_, in.add = tmp_, in.add_norm = w.post_attn, in.add_eps = g.post_eps, in.norm = w.ffn_norm, in.eps = g.rms_eps;
+            stq_prompt_rows_mlp(dense_of(w.stq_gate), dense_of(w.stq_up), dense_of(w.stq_down), in, mlp_, E, rows, stq_, st);
         } else if (!w.stq_gate.blob && !w.stq_up.blob && !w.stq_down.blob) {
+            add_norm(x_, tmp_, w.post_attn, g.post_eps, rows, E, st);
             fp4d::rms_norm_quantize_static(x_, w.ffn_norm, g.rms_eps, rows, E, w.in_gate_up, a4_, gs_, st);
             fp4d::swiglu_quantize_static(w.gate.w, w.up.w, w.gate.scale, w.up.scale, F, E, a4_, gs_, rows, w.in_down, a4d_, gsd_, st);
             fp4d::product(w.down.w, w.down.scale, E, F, a4d_, gsd_, rows, mlp_, E, false, st);
@@ -295,9 +307,14 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         FfnEnd fe;
         fe.x = x_, fe.mlp = mlp_, fe.n_post = w.post_ffw, fe.eps_post = g.post_eps, fe.eps = g.rms_eps;
         const bool next_stq = (l + 1 < g.n_layers) && (m.layer(l + 1).stq_qgkv.blob != nullptr);
-        if (next_stq) fe.next_w = m.layer(l + 1).attn_norm, fe.xn = tmp_;
-        ffn_end(fe, rows, E, st);
-        if (l + 1 < g.n_layers && !next_stq) attn_input(l + 1);
+        const bool tapped = m.has_drafter() && std::find(std::begin(kTapLayers), std::end(kTapLayers), l) != std::end(kTapLayers);
+        if (next_stq && l + 1 < l1 && !tapped) {
+            mlp_of = l;
+        } else {
+            if (next_stq && l + 1 == l1) fe.next_w = m.layer(l + 1).attn_norm, fe.xn = tmp_;   // [split] for the next card
+            ffn_end(fe, rows, E, st);
+            if (l + 1 < g.n_layers && !next_stq) attn_input(l + 1);
+        }
         for (int j = 0; j < kTaps; ++j)
             if (kTapLayers[j] == l) drafter_tap(j, x_, rows, st);
         if (paced && (l % kSlice == kSlice - 1 || l + 1 == l1)) cudaEventRecord(pace_[(l / kSlice) % 2], st);

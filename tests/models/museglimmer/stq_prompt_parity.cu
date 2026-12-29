@@ -9,6 +9,8 @@
 //   - optional --bench microbenchmark (M = 64, 512, 2048, TFLOP/s)
 #include "wavefire/kernels/cpu/exl3_cpu.hpp"
 #include "wavefire/kernels/f16_bits.hpp"
+#include "wavefire/kernels/nvfp4_planes.hpp"
+#include "wavefire/models/museglimmer/kernels.hpp"
 #include "wavefire/models/museglimmer/stq_dense.hpp"
 
 #include <cuda_runtime.h>
@@ -261,25 +263,102 @@ void test_prompt_mlp(const mg::StqPromptScratch& sc, cudaStream_t st, mg::StqPro
     check(std::memcmp(y_split.data(), y_full.data(), y_full.size() * 4) == 0,
           std::string("[") + tag + "] stq_prompt_mlp bitwise chunk-split (300 vs 77+223) invariance");
 
-    // Stage-3 fused RMS norm + MLP parity against separate stq_rms_norm_f32 + stq_prompt_mlp.
-    float* d_xn = nullptr;
+    // The rows added to and normed on the way in, against add_norm, stq_rms_norm_f32 and the plain call.
+    float *d_xn = nullptr, *d_r = nullptr, *d_r2 = nullptr;
     need_cuda(cudaMalloc(&d_xn, x.size() * 4), "malloc xn");
-    mg::stq_rms_norm_f32(d_x, d_nw, 1e-6f, kFull, E, d_xn, st);
-    mg::stq_prompt_mlp(mgate.dev(), mup.dev(), mdown.dev(), d_xn, false, d_y, E, kFull, sc, st);
-    need_cuda(cudaStreamSynchronize(st), "sync sep norm mlp");
-    std::vector<float> y_sep((size_t) kFull * E), y_fus((size_t) kFull * E);
-    need_cuda(cudaMemcpy(y_sep.data(), d_y, y_sep.size() * 4, cudaMemcpyDeviceToHost), "copy sep");
-    mg::stq_prompt_norm_mlp(mgate.dev(), mup.dev(), mdown.dev(), d_x, d_nw, 1e-6f, d_y, E, kFull, sc, st);
-    need_cuda(cudaStreamSynchronize(st), "sync fused norm mlp");
-    need_cuda(cudaMemcpy(y_fus.data(), d_y, y_fus.size() * 4, cudaMemcpyDeviceToHost), "copy fus");
-    const double rel_fus = agg_rel_err(y_fus.data(), y_sep.data(), y_sep.size());
-    check(rel_fus < 1e-4, std::string("[") + tag + "] stq_prompt_norm_mlp fused vs separate (agg_rel=" +
-                              std::to_string(rel_fus) + ")");
+    need_cuda(cudaMalloc(&d_r, x.size() * 4), "malloc r");
+    need_cuda(cudaMalloc(&d_r2, x.size() * 4), "malloc r2");
+    for (const bool add : {false, true}) {
+        if (mg::stq_prompt_mode() == mg::StqPromptMode::Fp16) break;
+        std::vector<float> res(x.size()), got(x.size()), y_sep((size_t) kFull * E), y_fus((size_t) kFull * E);
+        for (size_t i = 0; i < x.size(); ++i) res[i] = 0.3f * x[(i * 7 + 11) % x.size()];
+        for (float* d : {d_r, d_r2}) need_cuda(cudaMemcpy(d, res.data(), res.size() * 4, cudaMemcpyHostToDevice), "copy r");
+        mg::StqPromptRows in;
+        in.x = d_r2, in.norm = d_nw, in.eps = 1e-6f;
+        if (add) {
+            in.add = d_x, in.add_norm = d_nw, in.add_eps = 1e-5f;
+            mg::add_norm(d_r, d_x, d_nw, 1e-5f, kFull, E, st);
+        }
+        mg::stq_rms_norm_f32(d_r, d_nw, 1e-6f, kFull, E, d_xn, st);
+        mg::stq_prompt_mlp(mgate.dev(), mup.dev(), mdown.dev(), d_xn, false, d_y, E, kFull, sc, st);
+        need_cuda(cudaStreamSynchronize(st), "sync separate rows");
+        need_cuda(cudaMemcpy(y_sep.data(), d_y, y_sep.size() * 4, cudaMemcpyDeviceToHost), "copy sep");
+        need_cuda(cudaMemcpy(res.data(), d_r, res.size() * 4, cudaMemcpyDeviceToHost), "copy residual");
+        mg::stq_prompt_rows_mlp(mgate.dev(), mup.dev(), mdown.dev(), in, d_y, E, kFull, sc, st);
+        need_cuda(cudaStreamSynchronize(st), "sync rows");
+        need_cuda(cudaMemcpy(y_fus.data(), d_y, y_fus.size() * 4, cudaMemcpyDeviceToHost), "copy fus");
+        need_cuda(cudaMemcpy(got.data(), d_r2, got.size() * 4, cudaMemcpyDeviceToHost), "copy residual");
+        const double rel_y = agg_rel_err(y_fus.data(), y_sep.data(), y_sep.size()), rel_x = agg_rel_err(got.data(), res.data(), res.size());
+        check(rel_y < 1e-3 && rel_x < 1e-6, std::string("[") + tag + "] stq_prompt_rows_mlp " + (add ? "added to and normed" : "normed") +
+                                                " on the way in vs separate (agg_rel=" + std::to_string(rel_y) + ", residual " +
+                                                std::to_string(rel_x) + ")");
+    }
+    cudaFree(d_r);
+    cudaFree(d_r2);
 
     cudaFree(d_xn);
     cudaFree(d_x);
     cudaFree(d_nw);
     cudaFree(d_y);
+}
+
+// An NVFP4 matrix on the 8-bit product (the drafter's context) against double: rounding both sides to E4M3 leaves about 2%.
+void test_nvfp4_product(const mg::StqPromptScratch& sc, cudaStream_t st) {
+    namespace np = wavefire::kernels::nvfp4p;
+    constexpr int R = 640, K = 1024, M = 200;
+    std::mt19937 g(5);
+    std::vector<uint8_t> planes(np::bytes(R, K));
+    std::vector<double> w((size_t) R * K), want((size_t) M * R, 0.0);
+    const double mag[8] = {0, .5, 1, 1.5, 2, 3, 4, 6};
+    const float scale = 0.37f;
+    for (int r = 0; r < R; ++r)
+        for (int k = 0; k < K; ++k) {
+            uint8_t& sb = planes[np::scale_offset(R, K) + (size_t) np::scale_index(r, k >> 4, K)];
+            if (k % 16 == 0) sb = (uint8_t) (40 + g() % 87);   // UE4M3 up to its largest, 448
+            const uint32_t c = g() & 15u;
+            planes[(size_t) r * (K / 2) + (size_t) (k / 2)] |= (uint8_t) (c << (4 * (k & 1)));
+            const double s = std::ldexp(1.0 + (sb & 7) / 8.0, (sb >> 3) - 7);
+            w[(size_t) r * K + (size_t) k] = (c & 8 ? -1 : 1) * mag[c & 7] * s;
+        }
+    std::vector<uint16_t> x((size_t) M * K);
+    std::normal_distribution<float> n(0.f, 1.f);
+    for (int t = 0; t < M; ++t)
+        for (int k = 0; k < K; ++k) {
+            const float v = std::ldexp(n(g), t % 9 - 4);
+            uint32_t b;
+            std::memcpy(&b, &v, 4);
+            x[(size_t) t * K + (size_t) k] = (uint16_t) (b >> 16);
+        }
+    for (int t = 0; t < M; ++t)
+        for (int r = 0; r < R; ++r)
+            for (int k = 0; k < K; ++k) {
+                const uint32_t b = (uint32_t) x[(size_t) t * K + (size_t) k] << 16;
+                float v;
+                std::memcpy(&v, &b, 4);
+                want[(size_t) t * R + (size_t) r] += w[(size_t) r * K + (size_t) k] * v * scale;
+            }
+    uint8_t* d_w = nullptr;
+    uint16_t* d_x = nullptr;
+    float *d_y = nullptr, *d_s = nullptr;
+    need_cuda(cudaMalloc(&d_w, planes.size()), "nvfp4 w");
+    need_cuda(cudaMalloc(&d_x, x.size() * 2), "nvfp4 x");
+    need_cuda(cudaMalloc(&d_y, want.size() * 4), "nvfp4 y");
+    need_cuda(cudaMalloc(&d_s, 4), "nvfp4 scale");
+    need_cuda(cudaMemcpy(d_w, planes.data(), planes.size(), cudaMemcpyHostToDevice), "copy nvfp4 w");
+    need_cuda(cudaMemcpy(d_x, x.data(), x.size() * 2, cudaMemcpyHostToDevice), "copy nvfp4 x");
+    need_cuda(cudaMemcpy(d_s, &scale, 4, cudaMemcpyHostToDevice), "copy nvfp4 scale");
+    const bool ran = mg::stq_prompt_nvfp4_gemm(d_w, R, K, d_s, d_x, d_y, R, M, sc, st);
+    need_cuda(cudaStreamSynchronize(st), "sync nvfp4");
+    std::vector<float> y(want.size()), alone((size_t) R);
+    need_cuda(cudaMemcpy(y.data(), d_y, y.size() * 4, cudaMemcpyDeviceToHost), "copy nvfp4 y");
+    double e = 0, q = 0;
+    for (size_t i = 0; i < want.size(); ++i) e += (y[i] - want[i]) * (y[i] - want[i]), q += want[i] * want[i];
+    check(ran && std::sqrt(e / q) < 0.04, "NVFP4 matrix on the 8-bit product vs f64 (agg_rel=" + std::to_string(std::sqrt(e / q)) + ")");
+    (void) mg::stq_prompt_nvfp4_gemm(d_w, R, K, d_s, d_x + (size_t) 137 * K, d_y, R, 1, sc, st);
+    need_cuda(cudaStreamSynchronize(st), "sync nvfp4 row");
+    need_cuda(cudaMemcpy(alone.data(), d_y, alone.size() * 4, cudaMemcpyDeviceToHost), "copy nvfp4 row");
+    check(std::memcmp(alone.data(), y.data() + (size_t) 137 * R, alone.size() * 4) == 0, "NVFP4 matrix on the 8-bit product: a row alone has the same bits");
+    for (void* p : {(void*) d_w, (void*) d_x, (void*) d_y, (void*) d_s}) cudaFree(p);
 }
 
 // Untied mixed-rate gate/up (gate.rate_n != up.rate_n): the two dequantizations fill the two halves of one
@@ -513,6 +592,7 @@ int main(int argc, char** argv) {
     test_row_and_chunk_invariance(sc, st, mg::StqPromptMode::Mxfp8All, "mxfp8", 0.06);
     test_prompt_mlp(sc, st, mg::StqPromptMode::Fp16, "fp16", 1.5e-3);
     test_prompt_mlp(sc, st, mg::StqPromptMode::Hybrid, "hybrid-mxfp8", 0.08);
+    test_nvfp4_product(sc, st);
     test_mixed_rate_mlp(sc, st, "mxfp8 mixed-rate", 0.08);
     test_small_pool_mlp(st, "mxfp8 small pool", 0.08);
     if (bench) run_bench(sc, st);

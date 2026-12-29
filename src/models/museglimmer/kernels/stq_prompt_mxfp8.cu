@@ -80,13 +80,12 @@ __device__ __forceinline__ uint32_t e4m3x4(const float (&v)[4], float f) {
            (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(v[2] * f, v[3] * f), __NV_SATFINITE, __NV_E4M3) << 16;
 }
 
-// A token a block: its row (normed by its RMS and norm_w where given), once or twice through suh and the Hadamard transform, in
+// A token a block: its row (first with a sublayer's normed output added to it in place, then normed, where asked), once or twice through suh and the Hadamard transform, in
 // E4M3 under one power of two a token and matrix, which goes in front of the token's scales times the weights'. The row stays
 // in registers, so its largest value is known before the first code is written: HELD Hadamard blocks a wave, a row of 1,024 HELD.
 template <int HELD>
-__global__ void __launch_bounds__(256) stq_prompt_in_e4m3_kernel(const void* x, bool x_bf16, const float* norm_w, float eps,
-                                                                 const uint16_t* suh0, const uint16_t* suh1, uint8_t* codes,
-                                                                 uint8_t* scales, int K, int M) {
+__global__ void __launch_bounds__(256) stq_prompt_in_e4m3_kernel(StqPromptRows in, const uint16_t* suh0, const uint16_t* suh1,
+                                                                 uint8_t* codes, uint8_t* scales, int K, int M) {
     __shared__ float part[2][8];
     const int t = (int) blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nb = K / kHad;
     const WaveHadamard had(lane);
@@ -97,41 +96,61 @@ __global__ void __launch_bounds__(256) stq_prompt_in_e4m3_kernel(const void* x, 
     };
     const auto most = [](float a, float b) { return fmaxf(a, b); };
     const auto at = [&](int h) { return ((size_t) (8 * h + warp) * kHad) + (size_t) (4 * lane); };
-    float v[HELD][4];
-    float ss = 0.f;
+    const auto row_sum = [&](const float (&u)[HELD][4]) {   // the row's squares
+        float ss = 0.f;
 #pragma unroll
-    for (int h = 0; h < HELD; ++h) {
-        if (8 * h + warp >= nb) {
-            v[h][0] = v[h][1] = v[h][2] = v[h][3] = 0.f;
-            continue;
-        }
-        const size_t i = (size_t) t * (size_t) K + at(h);
-        if (x_bf16) {
-            const uint2 b = *reinterpret_cast<const uint2*>(static_cast<const uint16_t*>(x) + i);
-            v[h][0] = __uint_as_float(b.x << 16), v[h][1] = __uint_as_float(b.x & 0xffff0000u);
-            v[h][2] = __uint_as_float(b.y << 16), v[h][3] = __uint_as_float(b.y & 0xffff0000u);
-        } else {
-            const float4 b = *reinterpret_cast<const float4*>(static_cast<const float*>(x) + i);
-            v[h][0] = b.x, v[h][1] = b.y, v[h][2] = b.z, v[h][3] = b.w;
-        }
+        for (int h = 0; h < HELD; ++h)
 #pragma unroll
-        for (int r = 0; r < 4; ++r) ss += v[h][r] * v[h][r];
-    }
-    if (norm_w) {
+            for (int q = 0; q < 4; ++q) ss += u[h][q] * u[h][q];
         ss = wave_of(ss, [](float a, float b) { return a + b; });
         if (lane == 0) part[0][warp] = ss;
         __syncthreads();
         ss = 0.f;
 #pragma unroll
         for (int i = 0; i < 8; ++i) ss += part[0][i];
-        const float inv = 1.f / sqrtf(ss / (float) K + eps);
+        __syncthreads();
+        return ss;
+    };
+    const auto read = [&](const float* from, float (&u)[HELD][4]) {
+#pragma unroll
+        for (int h = 0; h < HELD; ++h) {
+            const float4 b = 8 * h + warp < nb ? *reinterpret_cast<const float4*>(from + at(h)) : make_float4(0.f, 0.f, 0.f, 0.f);
+            u[h][0] = b.x, u[h][1] = b.y, u[h][2] = b.z, u[h][3] = b.w;
+        }
+    };
+    float v[HELD][4];
+    const size_t row0 = (size_t) t * (size_t) K;
+    if (in.bf16) {
+#pragma unroll
+        for (int h = 0; h < HELD; ++h) {
+            const uint2 b = 8 * h + warp < nb ? *reinterpret_cast<const uint2*>(static_cast<const uint16_t*>(in.x) + row0 + at(h)) : make_uint2(0u, 0u);
+            v[h][0] = __uint_as_float(b.x << 16), v[h][1] = __uint_as_float(b.x & 0xffff0000u);
+            v[h][2] = __uint_as_float(b.y << 16), v[h][3] = __uint_as_float(b.y & 0xffff0000u);
+        }
+    } else {
+        float* x = const_cast<float*>(static_cast<const float*>(in.x)) + row0;
+        read(x, v);
+        if (in.add) {
+            float y[HELD][4], n[HELD][4];
+            read(in.add + row0, y);
+            read(in.add_norm, n);
+            const float inv = 1.f / sqrtf(row_sum(y) / (float) K + in.add_eps);
+#pragma unroll
+            for (int h = 0; h < HELD; ++h) {
+#pragma unroll
+                for (int q = 0; q < 4; ++q) v[h][q] = fmaf(y[h][q] * inv, n[h][q], v[h][q]);
+                if (8 * h + warp < nb) *reinterpret_cast<float4*>(x + at(h)) = make_float4(v[h][0], v[h][1], v[h][2], v[h][3]);
+            }
+        }
+    }
+    if (in.norm) {
+        const float inv = 1.f / sqrtf(row_sum(v) / (float) K + in.eps);
 #pragma unroll
         for (int h = 0; h < HELD; ++h) {
             if (8 * h + warp >= nb) continue;
-            const float4 n = *reinterpret_cast<const float4*>(norm_w + at(h));
+            const float4 n = *reinterpret_cast<const float4*>(in.norm + at(h));
             v[h][0] *= inv * n.x, v[h][1] *= inv * n.y, v[h][2] *= inv * n.z, v[h][3] *= inv * n.w;
         }
-        __syncthreads();
     }
     for (int m = 0; m < (suh1 ? 2 : 1); ++m) {
         const uint16_t* suh = m == 0 ? suh0 : suh1;
@@ -626,10 +645,10 @@ void launch_token_scale(uint8_t* codes, uint8_t* scales, int K, int rows, cudaSt
     check_cuda_mx("stq_prompt_token_scale");
 }
 
-void launch_in(const void* x, bool x_bf16, const float* norm_w, float eps, const uint16_t* suh0, const uint16_t* suh1, uint8_t* codes,
-               uint8_t* scales, int K, int M, cudaStream_t st) {
+void launch_in(const StqPromptRows& in, const uint16_t* suh0, const uint16_t* suh1, uint8_t* codes, uint8_t* scales, int K, int M,
+               cudaStream_t st) {
     const auto go = [&](auto kernel) {
-        bk::launch_pdl(kernel, dim3((unsigned) M), dim3(256), 0, st, x, x_bf16, norm_w, eps, suh0, suh1, codes, scales, K, M);
+        bk::launch_pdl(kernel, dim3((unsigned) M), dim3(256), 0, st, in, suh0, suh1, codes, scales, K, M);
     };
     if (K <= 8192) go(stq_prompt_in_e4m3_kernel<8>);
     else if (K <= 20480) go(stq_prompt_in_e4m3_kernel<20>);
@@ -658,12 +677,12 @@ void run_single_mxfp8_strips(const StqDenseMat& m, const uint8_t* a_codes, const
     }
 }
 
-void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16,
-                           const float* norm_w, float eps, int M, const uint16_t* down_suh, uint8_t* down_codes, uint8_t* down_scales,
+void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const StqPromptRows& in, int M,
+                           const uint16_t* down_suh, uint8_t* down_codes, uint8_t* down_scales,
                            uint8_t* a_codes, uint8_t* a_scales, uint8_t* w_pool, size_t w_pool_bytes,
                            const StqPromptScratch& sc, cudaStream_t st) {
     const int K = (int) gate.K;
-    launch_in(x, x_bf16, norm_w, eps, gate.suh, up.suh, a_codes, a_scales, K, M, st);
+    launch_in(in, gate.suh, up.suh, a_codes, a_scales, K, M, st);
     const int n_mat = (gate.rate_n == up.rate_n) ? 2 : 1;
     const int strip_max = max_strip_rows_for(w_pool_bytes, K, n_mat, StqPromptScratch::kStripRows);
     if (strip_max < 128) throw std::runtime_error("stq_prompt_mxfp8: gate/up weight strip pool too small");
@@ -692,7 +711,7 @@ void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const
 
 }  // namespace
 
-void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, const float* norm_w, float eps, float* y, int64_t ld_y, int M,
+void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const StqPromptRows& in, float* y, int64_t ld_y, int M,
                            const StqPromptScratch& sc, cudaStream_t st) {
     uint8_t* pool = reinterpret_cast<uint8_t*>(sc.hi_in);
     const size_t pool_bytes = (m.K > sc.max_e) ? sc.mlp_pool_bytes : sc.attn_pool_bytes;
@@ -703,12 +722,12 @@ void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, con
     uint8_t* a_scales = pool + a_codes_b;
     uint8_t* w_pool = a_scales + a_scales_b;
     const size_t w_pool_bytes = pool_bytes - (a_codes_b + a_scales_b);
-    launch_in(x, x_bf16, norm_w, eps, m.suh, nullptr, a_codes, a_scales, (int) m.K, M, st);
+    launch_in(in, m.suh, nullptr, a_codes, a_scales, (int) m.K, M, st);
     run_single_mxfp8_strips(m, a_codes, a_scales, w_pool, w_pool_bytes, y, ld_y, M, st);
 }
 
-void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x,
-                          bool x_bf16, const float* norm_w, float eps, float* y, int64_t ld_y, int M,
+void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down,
+                          const StqPromptRows& in, float* y, int64_t ld_y, int M,
                           const StqPromptScratch& sc, cudaStream_t st) {
     uint8_t* pool = reinterpret_cast<uint8_t*>(sc.hi_in);
     const size_t pool_bytes = sc.mlp_pool_bytes;
@@ -725,7 +744,7 @@ void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const 
     uint8_t* w_pool = a_dn_scales + a_dn_s;
     const size_t w_pool_bytes = pool_bytes - act_total;
 
-    run_swiglu_mxfp8_impl(gate, up, x, x_bf16, norm_w, eps, M, down.suh, a_dn_codes, a_dn_scales,
+    run_swiglu_mxfp8_impl(gate, up, in, M, down.suh, a_dn_codes, a_dn_scales,
                           a_in_codes, a_in_scales, w_pool, w_pool_bytes, sc, st);
     launch_token_scale(a_dn_codes, a_dn_scales, (int) down.K, M, st);
     // After gate+up finishes, a_in_codes/a_in_scales are dead; w_pool after a_dn_scales still holds >= 64 MiB on 30B

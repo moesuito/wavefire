@@ -47,6 +47,18 @@ struct StqPromptScratch {
     size_t mlp_pool_bytes = 0;     ///< contiguous bytes available at hi_in during MLP (gate+up+down) calls
 };
 
+/// The rows a prompt product reads, with what the layer does to them on the way, in one pass: with `add`, x += rms(add) add_norm
+/// in place (a sublayer's output into the residual), then with `norm` the product takes rms(x) norm, else x.
+struct StqPromptRows {
+    const void* x = nullptr;          ///< [M][K] fp32, or bf16 without `add`
+    bool bf16 = false;
+    const float* add = nullptr;       ///< [M][K] fp32
+    const float* add_norm = nullptr;  ///< [K]
+    float add_eps = 0.f;
+    const float* norm = nullptr;      ///< [K]
+    float eps = 0.f;
+};
+
 /// Prompt precision mode for dense STQ-Trellis projections (decode T = 1..64 is always FP16).
 enum class StqPromptMode {
     Hybrid = 0,     ///< Attention in FP16 (f16 block accum + f32 outer), MLP in MXFP8 (mxf8f6f4, f32 accum)
@@ -114,10 +126,10 @@ void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y,
 void stq_prompt_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const void* x, bool x_bf16,
                     float* y, int64_t ld_y, int M, const StqPromptScratch& sc, void* stream);
 
-/// Fused RMS norm + dense STQ prompt MLP for M in 1..kChunk: avoids materializing the [M][E] normed FP32 buffer
-/// between add_norm and gate/up input Hadamard/quantization.
-void stq_prompt_norm_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const float* x,
-                         const float* norm_w, float eps, float* y, int64_t ld_y, int M, const StqPromptScratch& sc,
-                         void* stream);
+/// stq_prompt_gemm and stq_prompt_mlp over rows that the call adds to and norms itself (the 8-bit mode's only).
+void stq_prompt_rows_gemm(const StqDenseMat& m, const StqPromptRows& in, float* y, int64_t ld_y, int M, const StqPromptScratch& sc,
+                          void* stream);
+void stq_prompt_rows_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDenseMat& down, const StqPromptRows& in, float* y,
+                         int64_t ld_y, int M, const StqPromptScratch& sc, void* stream);
 
 }  // namespace wavefire::models::museglimmer
