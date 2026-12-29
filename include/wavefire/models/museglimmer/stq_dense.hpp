@@ -73,6 +73,12 @@ void stq_prompt_scratch_init(StqPromptScratch& s, void* base, int rows, int64_t 
 /// Configures kernel attributes on the current CUDA device ahead of any CUDA graph capture. Safe to call repeatedly.
 void stq_dense_prepare_device();
 
+/// y[t * ld_y + r] = scale (W x[t])_r for M rows of a prompt chunk: W's NVFP4 planes and the bf16 rows both in E4M3 on the 8-bit
+/// matrix instruction, as the dense STQ products (the drafter's context, which only its drafts depend on). Uses the MLP's
+/// scratch. False: a shape or a scratch it does not take, nothing launched.
+bool stq_prompt_nvfp4_gemm(const uint8_t* planes, int64_t rows, int64_t K, const float* scale, const void* x, float* y, int64_t ld_y,
+                           int M, const StqPromptScratch& sc, void* stream);
+
 // ---- Decode kernels (T = 1..64, per-128-block scaled FP16 activations, bit-identical across T and position) ----------
 
 /// y[t * ld_y + r] = (W * x[t])_r for T in 1..64. `x` is [T][m.K] in BF16 (`x_bf16` true) or FP32 (`x_bf16` false).

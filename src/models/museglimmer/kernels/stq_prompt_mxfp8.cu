@@ -9,6 +9,7 @@
 
 #include "wavefire/models/museglimmer/kernels.hpp"
 
+#include "wavefire/kernels/nvfp4_planes.hpp"
 #include "wavefire/kernels/pdl.hpp"
 
 #include <cuda_bf16.h>
@@ -22,7 +23,8 @@
 #include <stdexcept>
 #include <string>
 
-namespace wavefire::models::museglimmer::stq_detail {
+namespace wavefire::models::museglimmer {
+namespace stq_detail {
 namespace {
 
 namespace bk = wavefire::kernels;
@@ -329,6 +331,68 @@ __global__ void __launch_bounds__(128) stq_dequant_pair1_mxfp8_kernel(DequantArg
         __syncwarp();
     }
     bk::pdl_launch_dependents();
+}
+
+// ---- An NVFP4 matrix on the same product (the drafter's context) --------------------------------------------------------
+
+// A bf16 row in E4M3 under one power of two, which goes in front of the token's scales with the matrix's own.
+__global__ void __launch_bounds__(256) bf16_rows_e4m3_kernel(const uint16_t* x, const float* scale, uint8_t* codes, uint8_t* scales,
+                                                             int K) {
+    __shared__ float most[8];
+    const int tid = (int) threadIdx.x;
+    const uint2* xr = reinterpret_cast<const uint2*>(x + (size_t) blockIdx.x * (size_t) K);
+    const auto value = [](uint32_t b) { return make_float2(__uint_as_float(b << 16), __uint_as_float(b & 0xffff0000u)); };
+    float mx = 0.f;
+    for (int i = tid; i < K / 4; i += 256) {
+        const uint2 v = xr[i];
+        mx = fmaxf(mx, fmaxf(fmaxf(__uint_as_float((v.x << 16) & 0x7fffffffu), __uint_as_float(v.x & 0x7fff0000u)),
+                             fmaxf(__uint_as_float((v.y << 16) & 0x7fffffffu), __uint_as_float(v.y & 0x7fff0000u))));
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    if ((tid & 31) == 0) most[tid >> 5] = mx;
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 8; ++i) mx = fmaxf(mx, most[i]);
+    uint8_t sb;
+    float inv;
+    ue8m0_from_amax(mx, sb, inv);
+    uint32_t* cr = reinterpret_cast<uint32_t*>(codes + (size_t) blockIdx.x * (size_t) K);
+    for (int i = tid; i < K / 4; i += 256) {
+        const uint2 v = xr[i];
+        const float2 a = value(v.x), b = value(v.y);
+        cr[i] = (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(a.x * inv, a.y * inv), __NV_SATFINITE, __NV_E4M3) |
+                (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(b.x * inv, b.y * inv), __NV_SATFINITE, __NV_E4M3) << 16;
+    }
+    if (tid == 0)
+        *reinterpret_cast<float*>(scales + (size_t) blockIdx.x * (size_t) (K >> 5)) = ue8m0_to_f32((uint32_t) sb) * 8.f * (scale ? *scale : 1.f);
+}
+
+// NVFP4 rows in E4M3, over 8: a value is up to 6 times its scale, whose largest is E4M3's largest.
+__global__ void __launch_bounds__(256) nvfp4_rows_e4m3_kernel(const uint8_t* planes, int64_t rows, int K, int row0, uint8_t* codes) {
+    const int row = row0 + (int) blockIdx.x;
+    const uint32_t* wr = reinterpret_cast<const uint32_t*>(planes + (size_t) row * (size_t) (K / 2));
+    const uint8_t* sr = planes + bk::nvfp4p::scale_offset(rows, K);
+    uint2* cr = reinterpret_cast<uint2*>(codes + (size_t) blockIdx.x * (size_t) K);
+    for (int i = (int) threadIdx.x; i < K / 8; i += 256) {
+        const uint32_t w = wr[i], sb = sr[bk::nvfp4p::scale_index(row, i >> 1, K)];
+        const uint32_t e = sb >> 3 & 15u, m = sb & 7u;   // UE4M3, over 8
+        const float s = e ? __uint_as_float((e + 117u) << 23 | m << 20) : (float) m * 0x1p-12f;
+        uint32_t out[2];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            float v[4];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint32_t c = w >> (16 * h + 4 * j) & 15u, q = c & 7u;   // E2M1: 0, .5, 1, 1.5, 2, 3, 4, 6
+                const float f = q < 2u ? (float) q * .5f : __uint_as_float((q >> 1) + 126u << 23 | (q & 1u) << 22);
+                v[j] = (c & 8u ? -f : f) * s;
+            }
+            out[h] = (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(v[0], v[1]), __NV_SATFINITE, __NV_E4M3) |
+                     (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(v[2], v[3]), __NV_SATFINITE, __NV_E4M3) << 16;
+        }
+        cr[i] = make_uint2(out[0], out[1]);
+    }
 }
 
 // ---- Stage 2b: Row-invariant MXFP8 (mxf8f6f4.m16n8k32) GEMM + fused output Hadamard-128 * svh epilogue ---------------
@@ -681,4 +745,29 @@ void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const 
     run_single_mxfp8_strips(down, a_dn_codes, a_dn_scales, w_pool, w_pool_bytes, y, ld_y, M, st);
 }
 
-}  // namespace wavefire::models::museglimmer::stq_detail
+}  // namespace stq_detail
+
+bool stq_prompt_nvfp4_gemm(const uint8_t* planes, int64_t rows, int64_t K, const float* scale, const void* x, float* y, int64_t ld_y,
+                           int M, const StqPromptScratch& sc, void* stream) {
+    using namespace stq_detail;
+    const cudaStream_t st = static_cast<cudaStream_t>(stream);
+    if (!sc.hi_in || rows % 128 || K % 256 || !wavefire::kernels::nvfp4p::fits(rows, K)) return false;
+    uint8_t* a_codes = reinterpret_cast<uint8_t*>(sc.hi_in);
+    uint8_t* a_scales = a_codes + align256((size_t) M * (size_t) K);
+    uint8_t* w_codes = a_scales + align256((size_t) M * (size_t) (K >> 5));
+    const size_t used = (size_t) (w_codes - a_codes);
+    if (used >= sc.mlp_pool_bytes) return false;
+    const int most = max_strip_rows_for(sc.mlp_pool_bytes - used, (int) K, 1, StqPromptScratch::kStripRows);
+    if (most < 128) return false;
+    bf16_rows_e4m3_kernel<<<(unsigned) M, 256, 0, st>>>(static_cast<const uint16_t*>(x), scale, a_codes, a_scales, (int) K);
+    check_cuda_mx("bf16_rows_e4m3");
+    for (int r0 = 0; r0 < (int) rows; r0 += most) {
+        const int strip = std::min(most, (int) rows - r0);
+        nvfp4_rows_e4m3_kernel<<<(unsigned) strip, 256, 0, st>>>(planes, rows, (int) K, r0, w_codes);
+        check_cuda_mx("nvfp4_rows_e4m3");
+        launch_mx_gemm(a_codes, a_scales, w_codes, nullptr, nullptr, y + r0, ld_y, (int) K, M, r0, strip, 1, st);
+    }
+    return true;
+}
+
+}  // namespace wavefire::models::museglimmer
