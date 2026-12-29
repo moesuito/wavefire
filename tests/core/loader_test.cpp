@@ -17,6 +17,7 @@
 #include "wavefire/gpu/runtime.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace wavefire::core;
@@ -1077,9 +1079,41 @@ void copied_row_sizes(const TestFile& f) {
     std::filesystem::remove(index, ec);
 }
 
+// The range reader: any offset and size, to the file's last byte, from eight threads at once; a range past the end is
+// refused.
+void range_reader() {
+    const TestFile f((3ull << 20) + 517);
+    const int fd = wavefire::platform::open_fd_utf8(f.path);
+    check(fd >= 0, "range reader: open");
+    if (fd < 0) return;
+    {
+        const RangeReader r(fd);
+        std::atomic<int> wrong{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 8; ++t)
+            threads.emplace_back([&, t] {
+                std::mt19937_64 rng((uint64_t) t);
+                const uint64_t most = 300000, room = RangeReader::buffer_bytes(most);
+                uint8_t* buf = (uint8_t*) wavefire::platform::alloc_aligned((size_t) room, (size_t) RangeReader::kAlign);
+                for (int k = 0; k < 40 && buf != nullptr; ++k) {
+                    const uint64_t n = 1 + rng() % most;
+                    const uint64_t off = k == 0 ? f.bytes.size() - n : rng() % (f.bytes.size() - n + 1);
+                    const uint8_t* got = r.read(buf, off, n);
+                    if (got == nullptr || got + n > buf + room || std::memcmp(got, f.bytes.data() + off, (size_t) n) != 0) ++wrong;
+                }
+                if (buf == nullptr || r.read(buf, f.bytes.size() - 10, 11) != nullptr) ++wrong;
+                wavefire::platform::free_aligned(buf);
+            });
+        for (std::thread& t : threads) t.join();
+        check(wrong.load() == 0, "range reader: bytes");
+    }
+    wavefire::platform::close_fd(fd);
+}
+
 }  // namespace
 
 int main() {
+    range_reader();
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // FAIL lines survive a crash with stdout on a pipe
     TestFile f((size_t) 40 << 20 | 777);
     host_ranges(f, 1);

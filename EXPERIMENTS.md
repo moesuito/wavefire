@@ -133,6 +133,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** with a flat guess the rule never tries a shorter window where rows are dear, which two of its tests check. A lone conversation takes the tree and all 16 rows anyway.
 - **Try again if:** a model that verifies paths with every weight on the card needs it, together with a way to try shorter windows.
 
+### Waiting for the most used experts before Qwen4's first token
+- **Result:** slower
+- **Idea:** when experts come back from the SSD while the reply starts, the first windows might crawl, so hold the first one until the experts behind most of the prompt's routes are back.
+- **Test:** the server on 32 GB of RAM, 500 tokens after 16K and 31K, one run for each share of the routes: 0, 0.5, 0.9 and 0.98.
+- **Numbers:** first token after 16K at 4.9, 5.2, 5.8 and 6.7 s; after 31K at 8.6, 9.2, 10.8 and 12.5 s. All 500 tokens after 16K at 10.3, 10.6, 10.4 and 11.2 s; after 31K at 15.8, 15.8, 16.0 and 17.0 s.
+- **Why it failed:** the CPU computes a missing expert from the mapped file well enough that a window during the return costs less than waiting.
+- **Try again if:** the CPU is much weaker, or the drive much slower.
+
 ### Skipping runs of keys with no weight in Muse Glimmer's prompt attention
 - **Result:** no gain
 - **Idea:** where all 64 keys of a run are under 2^-14 of a row's best, the probabilities are 0 and half the products can go, with the same bits.

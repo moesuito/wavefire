@@ -7,6 +7,8 @@
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
 
+#include <chrono>
+#include <cstring>
 #include <system_error>
 
 namespace wavefire::models::qwen4exp::serve {
@@ -207,15 +209,33 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
 
     auto entries = p.lent;
     order_loan_return(entries, hist, prof_rank);
-    std::vector<const uint8_t*> blobs;
-    blobs.reserve(entries.size());
+    // An expert without a copy in RAM is read from the experts' file: on a PC whose RAM does not hold the whole loan the
+    // first token would otherwise wait for the drive.  Until it is back, a window that needs it computes it on the CPU
+    // from the mapped file, as any expert outside VRAM and RAM.
+    const auto& layout = wavefire::kernels::cpu::expert_layout();
+    std::vector<LoanReturn::Source> from;
+    from.reserve(entries.size());
+    int fd = -1;
+    size_t n_file = 0, n_staged = 0;
+    uint64_t largest = 0;
     for (const auto& [expert, slot] : entries) {
         const int64_t layer = expert / g.n_expert, id = expert % g.n_expert;
-        const uint8_t* blob = src.resident_blob(layer, id);
-        if (blob == nullptr || !src.pinned(layer, id) || xcache.device_slot(slot) == nullptr ||
-            host_res[(size_t) expert] != wavefire::core::kNotResident)
-            return false;   // pageable or file-backed copies keep the synchronous path
-        blobs.push_back(blob);
+        if (xcache.device_slot(slot) == nullptr || host_res[(size_t) expert] != wavefire::core::kNotResident) return false;
+        LoanReturn::Source s;
+        s.bytes = (uint64_t) layout.blob_size(layer, id);
+        s.ram = src.resident_blob(layer, id);
+        s.pinned = s.ram != nullptr && src.pinned(layer, id);
+        if (s.ram == nullptr) {
+            int at = -1;
+            if (!src.file_extent(layer, id, at, s.off) || (fd >= 0 && at != fd)) return false;
+            fd = at;
+            ++n_file;
+        }
+        if (!s.pinned) {
+            ++n_staged;
+            largest = std::max(largest, s.bytes);
+        }
+        from.push_back(s);
     }
 
     const wavefire::core::OnDevice on(0);
@@ -224,6 +244,19 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
             (void) cudaGetLastError();
             return false;
         }
+    }
+    if (n_staged > 0 && wavefire::core::RangeReader::buffer_bytes(largest) > job.staging_each) {
+        if (job.staging != nullptr) (void) cudaFreeHost(job.staging);
+        job.staging = nullptr;
+        job.staging_each = 0;
+        const uint64_t each = wavefire::core::RangeReader::buffer_bytes(largest);
+        void* mem = nullptr;
+        if (cudaHostAlloc(&mem, (size_t) (each * LoanReturn::kReaders + wavefire::core::RangeReader::kAlign), cudaHostAllocDefault) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        job.staging = static_cast<uint8_t*>(mem);
+        job.staging_each = each;
     }
     const size_t batches = (entries.size() + kLoanReturnBatch - 1) / kLoanReturnBatch;
     job.events.reserve(batches);
@@ -235,13 +268,14 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
         }
         job.events.push_back(event);
     }
+    job.t0 = std::chrono::steady_clock::now();
     job.state.begin(std::move(entries), host_res.size());
     job.recorded.store(0, std::memory_order_relaxed);
     job.done.store(false, std::memory_order_relaxed);
     job.windows = 0;
     try {
-        job.worker = std::thread([this, blobs = std::move(blobs)] {
-            copy_loan_batches(blobs);
+        job.worker = std::thread([this, from = std::move(from), fd] {
+            copy_loan_batches(from, fd);
             loan_return_.done.store(true, std::memory_order_release);
         });
     } catch (const std::system_error&) {
@@ -250,41 +284,115 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
     }
     p.lent.clear();
     p.lent_chunk = 0;
-    wavefire::log::info("wavefire batch", "async loan return: %zu slots, batch %zu", job.state.entries.size(), kLoanReturnBatch);
+    wavefire::log::info("wavefire batch", "async loan return: %zu slots, %zu of them from the file, batch %zu",
+                      job.state.entries.size(), n_file, kLoanReturnBatch);
     return true;
 }
 
-void Engine::copy_loan_batches(const std::vector<const uint8_t*>& blobs) {
+// The return's worker.  Page-locked copies go out from here, a batch at a time.  The rest are read by threads that run
+// ahead through the batches, each with a buffer of its own that it reuses once its copy has landed.  A batch counts as
+// back when both kinds are.
+void Engine::copy_loan_batches(const std::vector<LoanReturn::Source>& from, int fd) {
     LoanReturn& job = loan_return_;
     if (const cudaError_t device = cudaSetDevice(0); device != cudaSuccess) {
         job.copy_error = cudaGetErrorString(device);
         return;
     }
-    const auto& layout = wavefire::kernels::cpu::expert_layout();
-    size_t batch = 0;
-    for (size_t first = 0; first < job.state.entries.size();) {
-        const size_t last = loan_return_batch_end(first, job.state.entries.size());
-        for (size_t i = first; i < last; ++i) {
-            const auto& [expert, slot] = job.state.entries[i];
-            if (!xcache.fill_slot(slot, blobs[i], job.stream, job.copy_error,
-                                  (int64_t) layout.blob_size(expert / g.n_expert, expert % g.n_expert)))
+    const std::vector<LentEntry>& entries = job.state.entries;
+    std::vector<size_t> staged;                                  // the entries the readers take, in order
+    std::vector<size_t> left(job.events.size(), 0);              // per batch, those not back yet (under job.mu)
+    for (size_t i = 0; i < from.size(); ++i)
+        if (!from[i].pinned) {
+            staged.push_back(i);
+            ++left[i / kLoanReturnBatch];
+        }
+    std::atomic<size_t> next{0};
+    std::atomic<bool> stop{false};
+    std::mutex queue;            // the stream and the cache's counters take one thread at a time
+    std::string read_error;      // the first reader's (under job.mu)
+    const wavefire::core::RangeReader file(fd);
+    const auto fail = [&](const std::string& what) {
+        {
+            const std::lock_guard<std::mutex> lock(job.mu);
+            if (read_error.empty()) read_error = what;
+            stop.store(true, std::memory_order_relaxed);
+        }
+        job.moved.notify_all();
+    };
+    const auto read_some = [&](int k) {
+        cudaEvent_t landed = nullptr;
+        cudaError_t status = cudaSetDevice(0);
+        if (status == cudaSuccess) status = cudaEventCreateWithFlags(&landed, cudaEventDisableTiming | cudaEventBlockingSync);
+        if (status != cudaSuccess) return fail(cudaGetErrorString(status));
+        const uintptr_t base = ((uintptr_t) job.staging + wavefire::core::RangeReader::kAlign - 1) / wavefire::core::RangeReader::kAlign *
+                               wavefire::core::RangeReader::kAlign;
+        uint8_t* buf = reinterpret_cast<uint8_t*>(base + (uint64_t) k * job.staging_each);
+        while (!stop.load(std::memory_order_relaxed)) {
+            const size_t at = next.fetch_add(1, std::memory_order_relaxed);
+            if (at >= staged.size()) break;
+            const size_t i = staged[at];
+            const LoanReturn::Source& s = from[i];
+            const uint8_t* bytes = buf;
+            if (s.ram != nullptr) std::memcpy(buf, s.ram, (size_t) s.bytes);
+            else bytes = file.read(buf, s.off, s.bytes);
+            if (bytes == nullptr) {
+                fail("an expert could not be read from the model file");
                 break;
+            }
+            std::string error;
+            {
+                const std::lock_guard<std::mutex> lock(queue);
+                if (xcache.fill_slot(entries[i].second, bytes, job.stream, error, (int64_t) s.bytes)) {
+                    status = cudaEventRecord(landed, job.stream);
+                    if (status != cudaSuccess) (void) cudaStreamSynchronize(job.stream);   // the buffer is still being read
+                }
+            }
+            if (error.empty() && status == cudaSuccess) status = cudaEventSynchronize(landed);
+            if (!error.empty() || status != cudaSuccess) {
+                fail(!error.empty() ? error : std::string(cudaGetErrorString(status)));
+                break;
+            }
+            {
+                const std::lock_guard<std::mutex> lock(job.mu);
+                --left[i / kLoanReturnBatch];
+            }
+            job.moved.notify_all();
         }
-        if (!job.copy_error.empty()) break;
-        const cudaEvent_t event = job.events[batch];
-        if (const cudaError_t record = cudaEventRecord(event, job.stream); record != cudaSuccess) {
-            job.copy_error = cudaGetErrorString(record);
-            break;
+        (void) cudaEventDestroy(landed);
+    };
+    std::vector<std::thread> readers;
+    try {
+        for (int k = 0; k < LoanReturn::kReaders && (size_t) k < staged.size(); ++k) readers.emplace_back(read_some, k);
+    } catch (const std::system_error&) {
+        if (readers.empty()) fail("no thread to read the experts with");   // fewer readers still read them all
+    }
+
+    std::string error;
+    size_t batch = 0;
+    for (size_t first = 0; first < entries.size(); ++batch) {
+        const size_t last = loan_return_batch_end(first, entries.size());
+        cudaError_t status = cudaSuccess;
+        {
+            const std::lock_guard<std::mutex> lock(queue);
+            for (size_t i = first; i < last && error.empty(); ++i)
+                if (from[i].pinned) (void) xcache.fill_slot(entries[i].second, from[i].ram, job.stream, error, (int64_t) from[i].bytes);
+            if (error.empty()) status = cudaEventRecord(job.events[batch], job.stream);
         }
-        ++batch;
-        job.recorded.store(batch, std::memory_order_release);
-        if (const cudaError_t landed = cudaEventSynchronize(event); landed != cudaSuccess) {
-            job.copy_error = cudaGetErrorString(landed);
-            return;
+        if (error.empty() && status == cudaSuccess) status = cudaEventSynchronize(job.events[batch]);
+        if (error.empty() && status != cudaSuccess) error = cudaGetErrorString(status);
+        if (error.empty()) {
+            std::unique_lock<std::mutex> lock(job.mu);
+            job.moved.wait(lock, [&] { return left[batch] == 0 || !read_error.empty(); });
+            if (left[batch] != 0) error = read_error;
+            else job.recorded.store(batch + 1, std::memory_order_release);
         }
+        if (!error.empty()) break;
         first = last;
     }
-    if (!job.copy_error.empty()) {
+    stop.store(true, std::memory_order_relaxed);
+    for (std::thread& t : readers) t.join();
+    if (!error.empty()) {
+        job.copy_error = error;
         // Fence the partial batch for draining, not for publication.
         (void) cudaGetLastError();
         const cudaEvent_t event = job.events[batch];
@@ -319,8 +427,8 @@ bool Engine::finish_loan_return(bool wait, std::string& e) {
                                   *restored, total, copy_error.empty() ? "ok" : copy_error.c_str(),
                                   upload_error == cudaSuccess ? "ok" : cudaGetErrorString(upload_error));
             } else {
-                wavefire::log::info("wavefire batch", "async loan return: restored %zu slots, %zu windows before full publication",
-                                  *restored, job.windows);
+                wavefire::log::info("wavefire batch", "async loan return: restored %zu slots in %.0f ms, %zu windows before full publication",
+                                  *restored, job.ms(), job.windows);
             }
             job.recorded.store(0, std::memory_order_relaxed);
             job.windows = 0;

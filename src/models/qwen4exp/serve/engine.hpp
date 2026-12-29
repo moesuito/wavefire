@@ -214,8 +214,22 @@ private:
     // The worker feeds copies; the serving thread alone publishes residency.
     struct LoanReturn {
         serve_loans::LoanReturnState state;
+        /// Where an entry's bytes come from: page-locked RAM the card reads itself, or a range of the experts' file or
+        /// pageable RAM, which go through a reader's page-locked buffer.
+        struct Source {
+            const uint8_t* ram = nullptr;
+            bool pinned = false;
+            uint64_t off = 0, bytes = 0;
+        };
+        static constexpr int kReaders = 8;
         std::vector<cudaEvent_t> events;
-        std::atomic<size_t> recorded{0};
+        std::atomic<size_t> recorded{0};   // batches whose every copy has landed
+        std::mutex mu;                     // guards the wait on `moved`
+        std::condition_variable moved;     // a reader brought an expert back, or failed
+        uint8_t* staging = nullptr;        // kReaders buffers of staging_each bytes, page-locked
+        uint64_t staging_each = 0;
+        std::chrono::steady_clock::time_point t0;   // when the return began
+        double ms() const { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
         std::atomic<bool> done{false};
         size_t windows = 0;
         std::string copy_error;
@@ -230,7 +244,7 @@ private:
     bool loan_return_ready_ = false;
     bool loan_part_complete_ = false;   // the batched read and its side consumers drained
     bool begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist);
-    void copy_loan_batches(const std::vector<const uint8_t*>& blobs);
+    void copy_loan_batches(const std::vector<LoanReturn::Source>& from, int fd);
     bool finish_loan_return(bool wait, std::string& e);
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.

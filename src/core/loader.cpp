@@ -516,6 +516,17 @@ bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, st
 
 }  // namespace
 
+RangeReader::RangeReader(int fd) : fd_(fd), direct_(fd >= 0 ? platform::open_unbuffered(fd) : -1) {}
+
+RangeReader::~RangeReader() {
+    if (direct_ >= 0) platform::close_fd(direct_);
+}
+
+const uint8_t* RangeReader::read(uint8_t* buf, uint64_t off, uint64_t bytes) const {
+    std::atomic<uint64_t> buffered{0};
+    return read_staged(FileHandle{direct_, fd_, false}, buf, off, bytes, buffered);
+}
+
 bool Loader::run(const LoadPlan& plan, std::string& err) {
     Impl& m = *impl_;
     if (plan.empty()) return true;
