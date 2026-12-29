@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace wavefire::models::museglimmer {
 namespace stq_detail {
@@ -68,140 +69,99 @@ __device__ __forceinline__ void ue8m0_from_amax(float amax, uint8_t& sb, float& 
     }
 }
 
-// Quantizes 128 contiguous floats held by a 128-thread group (4 warps = 4 MXFP8 32-element blocks) into coalesced
-// E4M3 codes (32 x uint32_t stores) and 4 UE8M0 scales (1 x uint32_t store). `sbuf` holds 128 bytes + 4 bytes/group.
-__device__ __forceinline__ void quant128_mxfp8(float v, uint8_t* sbuf, uint8_t* codes, uint8_t* scales,
-                                               size_t row, int K, int blk, int i128) {
-    const int w = i128 >> 5, lane = i128 & 31;
-    float amax = fabsf(v);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-    uint8_t sb;
-    float inv;
-    ue8m0_from_amax(amax, sb, inv);
-    const uint8_t code = (uint8_t) __nv_cvt_float_to_fp8(v * inv, __NV_SATFINITE, __NV_E4M3);
-    sbuf[i128] = code;
-    if (lane == 0) sbuf[128 + w] = sb;
-    __syncthreads();
-    if (i128 < 32) {
-        reinterpret_cast<uint32_t*>(codes + row * (size_t) K + (size_t) blk * kHad)[i128] =
-            reinterpret_cast<const uint32_t*>(sbuf)[i128];
-    }
-    if (i128 == 0) {
-        *reinterpret_cast<uint32_t*>(scales + row * (size_t) (K >> 5) + (size_t) blk * 4) =
-            *reinterpret_cast<const uint32_t*>(sbuf + 128);
-    }
-    __syncthreads();
-}
-
-// ---- Stage 1a: input Hadamard-128 + MXFP8 quantize (single matrix or dual gate+up) -----------------------------------
-
-__global__ void __launch_bounds__(kHad) stq_prompt_mxfp8_in_kernel(const void* x, bool x_bf16, const uint16_t* suh0,
-                                                                   const uint16_t* suh1, uint8_t* codes,
-                                                                   uint8_t* scales, int K, int M) {
-    __shared__ float sm[kHad];
-    alignas(16) __shared__ uint8_t sbuf[132];
-    bk::pdl_launch_dependents();
-    bk::pdl_wait();
-    const int nb = K / kHad;
-    const int m = (int) blockIdx.x / nb, b = (int) blockIdx.x % nb;
-    const int t = (int) blockIdx.y, i128 = (int) threadIdx.x;
-    const int i = b * kHad + i128;
-    const uint16_t* suh = m == 0 ? suh0 : suh1;
-    const float xv = load_act(x, x_bf16, (size_t) t * (size_t) K + (size_t) i);
-    const float sv = __half2float(__ushort_as_half(suh[i]));
-    const float v = fwht128(xv * sv, sm, i128);
-    quant128_mxfp8(v, sbuf, codes, scales, (size_t) m * (size_t) M + (size_t) t, K, b, i128);
-}
-
-// ---- Stage 1b (Stage-3 fusion): FP32 RMS norm + gate/up Hadamard-128 + MXFP8 quantize in ONE pass --------------------
-// 1024 threads/token = 8 groups of 128 threads; each group owns whole 128-element Hadamard blocks so zero [M][E]
-// normed FP32 buffer is ever written or read back.
-
-constexpr int kNormMxThreads = 1024;
-constexpr int kNormMxHeld = 8;
-
-__global__ void __launch_bounds__(kNormMxThreads) stq_prompt_norm_mxfp8_in_kernel(
-    const float* x, const float* norm_w, float eps, const uint16_t* suh0, const uint16_t* suh1,
-    uint8_t* codes, uint8_t* scales, int K, int M) {
-    __shared__ float part[kNormMxThreads / 32];
-    __shared__ float inv_s;
-    __shared__ float sm[8][kHad];
-    alignas(16) __shared__ uint8_t sbuf[8][136];
-    bk::pdl_launch_dependents();
-    bk::pdl_wait();
-    const int t = (int) blockIdx.x;
-    const int tid = (int) threadIdx.x;
-    const int grp = tid >> 7, i128 = tid & 127;
-    const int nb = K / kHad;
-    const int n_iter = (nb + 7) >> 3;
-    const float* xr = x + (size_t) t * (size_t) K;
-
-    float xv[kNormMxHeld];
-    float ss = 0.0f;
-#pragma unroll
-    for (int j = 0; j < kNormMxHeld; ++j) {
-        const int blk = j * 8 + grp;
-        if (blk < nb) {
-            const float v = xr[(size_t) blk * kHad + (size_t) i128];
-            xv[j] = v;
-            ss += v * v;
-        } else {
-            xv[j] = 0.0f;
-        }
-    }
-    float wsum = ss;
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) wsum += __shfl_xor_sync(0xffffffffu, wsum, o);
-    if ((tid & 31) == 0) part[tid >> 5] = wsum;
-    __syncthreads();
-    if (tid == 0) {
-        float s = 0.0f;
-        for (int i = 0; i < kNormMxThreads / 32; ++i) s += part[i];
-        inv_s = 1.0f / sqrtf(s / (float) K + eps);
-    }
-    __syncthreads();
-    const float inv_rms = inv_s;
-
-    const int n_mat = suh1 ? 2 : 1;
-    for (int j = 0; j < n_iter; ++j) {
-        const int blk = j * 8 + grp;
-        const bool live = blk < nb;
-        const int idx = live ? (blk * kHad + i128) : 0;
-        const float xn = live ? (xv[j] * inv_rms * norm_w[idx]) : 0.0f;
-        for (int m = 0; m < n_mat; ++m) {
-            const uint16_t* suh = m == 0 ? suh0 : suh1;
-            const float sv = live ? __half2float(__ushort_as_half(suh[idx])) : 0.0f;
-            const float vh = fwht128(xn * sv, sm[grp], i128);
-            const int w = i128 >> 5, lane = i128 & 31;
-            float amax = fabsf(vh);
-#pragma unroll
-            for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-            uint8_t sb;
-            float inv;
-            ue8m0_from_amax(amax, sb, inv);
-            sbuf[grp][i128] = (uint8_t) __nv_cvt_float_to_fp8(vh * inv, __NV_SATFINITE, __NV_E4M3);
-            if (lane == 0) sbuf[grp][128 + w] = sb;
-            __syncthreads();
-            if (live) {
-                const size_t row = (size_t) m * (size_t) M + (size_t) t;
-                if (i128 < 32) {
-                    reinterpret_cast<uint32_t*>(codes + row * (size_t) K + (size_t) blk * kHad)[i128] =
-                        reinterpret_cast<const uint32_t*>(sbuf[grp])[i128];
-                }
-                if (i128 == 0) {
-                    *reinterpret_cast<uint32_t*>(scales + row * (size_t) (K >> 5) + (size_t) blk * 4) =
-                        *reinterpret_cast<const uint32_t*>(sbuf[grp] + 128);
-                }
-            }
-            __syncthreads();
-        }
-    }
-}
-
 // Every PAIR1 weight is 0 or 2^-12 <= |w| < 4, at every rate. Times 2^6 they are E4M3's normal numbers, so one scale for all
 // of them rounds each weight as a scale of its own block would: a power of two moves no mantissa bit.
 constexpr float kWCode = 0x1p6f, kWScale = 0x1p-6f;
+
+// ---- Stage 1a: the inputs' Hadamard-128 and E4M3 codes ----------------------------------------------------------------
+
+__device__ __forceinline__ uint32_t e4m3x4(const float (&v)[4], float f) {
+    return (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(v[0] * f, v[1] * f), __NV_SATFINITE, __NV_E4M3) |
+           (uint32_t) (uint16_t) __nv_cvt_float2_to_fp8x2(make_float2(v[2] * f, v[3] * f), __NV_SATFINITE, __NV_E4M3) << 16;
+}
+
+// A token a block: its row (normed by its RMS and norm_w where given), once or twice through suh and the Hadamard transform, in
+// E4M3 under one power of two a token and matrix, which goes in front of the token's scales times the weights'. The row stays
+// in registers, so its largest value is known before the first code is written: HELD Hadamard blocks a wave, a row of 1,024 HELD.
+template <int HELD>
+__global__ void __launch_bounds__(256) stq_prompt_in_e4m3_kernel(const void* x, bool x_bf16, const float* norm_w, float eps,
+                                                                 const uint16_t* suh0, const uint16_t* suh1, uint8_t* codes,
+                                                                 uint8_t* scales, int K, int M) {
+    __shared__ float part[2][8];
+    const int t = (int) blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nb = K / kHad;
+    const WaveHadamard had(lane);
+    const auto wave_of = [](float v, auto op) {
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) v = op(v, __shfl_xor_sync(0xffffffffu, v, o));
+        return v;
+    };
+    const auto most = [](float a, float b) { return fmaxf(a, b); };
+    const auto at = [&](int h) { return ((size_t) (8 * h + warp) * kHad) + (size_t) (4 * lane); };
+    float v[HELD][4];
+    float ss = 0.f;
+#pragma unroll
+    for (int h = 0; h < HELD; ++h) {
+        if (8 * h + warp >= nb) {
+            v[h][0] = v[h][1] = v[h][2] = v[h][3] = 0.f;
+            continue;
+        }
+        const size_t i = (size_t) t * (size_t) K + at(h);
+        if (x_bf16) {
+            const uint2 b = *reinterpret_cast<const uint2*>(static_cast<const uint16_t*>(x) + i);
+            v[h][0] = __uint_as_float(b.x << 16), v[h][1] = __uint_as_float(b.x & 0xffff0000u);
+            v[h][2] = __uint_as_float(b.y << 16), v[h][3] = __uint_as_float(b.y & 0xffff0000u);
+        } else {
+            const float4 b = *reinterpret_cast<const float4*>(static_cast<const float*>(x) + i);
+            v[h][0] = b.x, v[h][1] = b.y, v[h][2] = b.z, v[h][3] = b.w;
+        }
+#pragma unroll
+        for (int r = 0; r < 4; ++r) ss += v[h][r] * v[h][r];
+    }
+    if (norm_w) {
+        ss = wave_of(ss, [](float a, float b) { return a + b; });
+        if (lane == 0) part[0][warp] = ss;
+        __syncthreads();
+        ss = 0.f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) ss += part[0][i];
+        const float inv = 1.f / sqrtf(ss / (float) K + eps);
+#pragma unroll
+        for (int h = 0; h < HELD; ++h) {
+            if (8 * h + warp >= nb) continue;
+            const float4 n = *reinterpret_cast<const float4*>(norm_w + at(h));
+            v[h][0] *= inv * n.x, v[h][1] *= inv * n.y, v[h][2] *= inv * n.z, v[h][3] *= inv * n.w;
+        }
+        __syncthreads();
+    }
+    for (int m = 0; m < (suh1 ? 2 : 1); ++m) {
+        const uint16_t* suh = m == 0 ? suh0 : suh1;
+        float u[HELD][4], mx = 0.f;
+#pragma unroll
+        for (int h = 0; h < HELD; ++h) {
+            const uint2 b = 8 * h + warp < nb ? *reinterpret_cast<const uint2*>(suh + at(h)) : make_uint2(0u, 0u);
+            const float2 lo = __half22float2(*reinterpret_cast<const __half2*>(&b.x)), hi = __half22float2(*reinterpret_cast<const __half2*>(&b.y));
+            u[h][0] = v[h][0] * lo.x, u[h][1] = v[h][1] * lo.y, u[h][2] = v[h][2] * hi.x, u[h][3] = v[h][3] * hi.y;
+            had.quads(u[h]);
+#pragma unroll
+            for (int r = 0; r < 4; ++r) mx = fmaxf(mx, fabsf(u[h][r]));
+        }
+        mx = wave_of(mx * fabsf(had.last), most);
+        if (lane == 0) part[m][warp] = mx;
+        __syncthreads();
+#pragma unroll
+        for (int i = 0; i < 8; ++i) mx = fmaxf(mx, part[m][i]);
+        uint8_t sb;
+        float inv;
+        ue8m0_from_amax(mx, sb, inv);
+        const size_t row = (size_t) m * (size_t) M + (size_t) t;
+        const float f = had.last * inv;
+#pragma unroll
+        for (int h = 0; h < HELD; ++h)
+            if (8 * h + warp < nb) *reinterpret_cast<uint32_t*>(codes + row * (size_t) K + at(h)) = e4m3x4(u[h], f);
+        if (threadIdx.x == 0) *reinterpret_cast<float*>(scales + row * (size_t) (K >> 5)) = ue8m0_to_f32((uint32_t) sb) * kWScale;
+        __syncthreads();
+    }
+}
 
 // ---- Stage 1c: one scale a token ---------------------------------------------------------------------------------------
 
@@ -416,10 +376,7 @@ union G12Lds {
     struct {
         uint8_t a[kG12Codes], w[kG12Codes];
     } k;
-    struct {
-        float out[32][128];   // the epilogue's tokens, a quarter of the block at a time
-        float fw[2][128];
-    } e;
+    float4 swap[256][4];   // the epilogue's
 };
 
 __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmArgs a) {
@@ -518,59 +475,92 @@ __global__ void __launch_bounds__(256) stq_mxfp8_gemm_gfx12_kernel(const MxGemmA
     compute();
     __syncthreads();
 
-    // the output's Hadamard-128 and svh, 32 tokens at a time
-    const int grp = tid >> 7, i128 = tid & 127;
+    // the output's Hadamard-128 and svh: a lane holds a row's number in its own low bits, in j and in its wave's half, so all
+    // but the last stage stay in registers, and that one swaps values with the block's other wave of the same tokens
     const uint16_t* svh_m = m == 0 ? a.svh0 : a.svh1;
-    const float sv = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + block_n * 128 + i128])) : 1.0f;
-    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y;
-    const int col_out = block_n * 128 + i128;
+    const float s1 = lane & 1 ? -1.f : 1.f, s2 = lane & 2 ? -1.f : 1.f, s4 = lane & 4 ? -1.f : 1.f, s8 = lane & 8 ? -1.f : 1.f;
+    const float s64 = wn ? -1.f : 1.f, last = (__popc((unsigned) l_r) & 1 ? -1.f : 1.f) * 0.08838834764831845f;
+    const int row = block_n * 128 + wn * 64 + l_r;
+    float sv[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) sv[j] = svh_m ? __half2float(__ushort_as_half(svh_m[a.row0 + row + j * 16])) * last : 1.f;
+    float* om = a.out + (size_t) m * (size_t) a.M * (size_t) a.ld_y + (size_t) row;
+    const int tok = block_m * 128 + wm * 32 + 8 * l_h;
 #pragma unroll 1
-    for (int q = 0; q < 4; ++q) {
-        if (wm == q) {
+    for (int q = 0; q < 4; ++q) {   // four tokens of a lane at a time, as many as the shared memory swaps
+        const int i = q >> 1, r0 = (q & 1) * 4;
+        float v[4][4];   // [token][j]
 #pragma unroll
-            for (int i = 0; i < 2; ++i)
+        for (int r = 0; r < 4; ++r) {
 #pragma unroll
-                for (int j = 0; j < 4; ++j)
-#pragma unroll
-                    for (int r = 0; r < 8; ++r) sm.e.out[i * 16 + 8 * l_h + r][wn * 64 + j * 16 + l_r] = acc[i][j][r];
+            for (int j = 0; j < 4; ++j) v[r][j] = q == 0 ? acc[0][j][r] : q == 1 ? acc[0][j][4 + r] : q == 2 ? acc[1][j][r] : acc[1][j][4 + r];
         }
-        __syncthreads();
-        const int base_t = block_m * 128 + q * 32;
-        const int lim = min(32, max(0, a.M - base_t));
-        for (int it = 0; it < (lim + 1) >> 1; ++it) {
-            const int lt = 2 * it + grp;
-            float v = sm.e.out[lt][i128];
-            if (svh_m) v = fwht128(v, sm.e.fw[grp], i128) * sv;
-            if (base_t + lt < a.M)
-                om[(size_t) (base_t + lt) * (size_t) a.ld_y + (size_t) col_out] =
-                    v * *reinterpret_cast<const float*>(asc + (size_t) (base_t + lt) * (size_t) (a.K >> 5));
+        if (svh_m) {
+            const auto lanes = [&](auto len, float s) {
+#pragma unroll
+                for (int r = 0; r < 4; ++r)
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) v[r][j] = fmaf(WaveHadamard::other<decltype(len)::value>(v[r][j]), s, v[r][j]);
+            };
+            lanes(std::integral_constant<int, 1>{}, s1);
+            lanes(std::integral_constant<int, 2>{}, s2);
+            lanes(std::integral_constant<int, 4>{}, s4);
+            lanes(std::integral_constant<int, 8>{}, s8);
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                const float b0 = v[r][0] + v[r][1], b1 = v[r][0] - v[r][1], b2 = v[r][2] + v[r][3], b3 = v[r][2] - v[r][3];
+                v[r][0] = b0 + b2, v[r][1] = b1 + b3, v[r][2] = b0 - b2, v[r][3] = b1 - b3;
+                sm.swap[tid][r] = make_float4(v[r][0], v[r][1], v[r][2], v[r][3]);
+            }
+            __syncthreads();
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                const float4 o = sm.swap[tid ^ 32][r];
+                v[r][0] = fmaf(v[r][0], s64, o.x), v[r][1] = fmaf(v[r][1], s64, o.y);
+                v[r][2] = fmaf(v[r][2], s64, o.z), v[r][3] = fmaf(v[r][3], s64, o.w);
+            }
+            __syncthreads();
         }
-        __syncthreads();
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const int t = tok + i * 16 + r0 + r;
+            if (t >= a.M) continue;
+            const float f = *reinterpret_cast<const float*>(asc + (size_t) t * (size_t) (a.K >> 5));
+#pragma unroll
+            for (int j = 0; j < 4; ++j) om[(size_t) t * (size_t) a.ld_y + (size_t) (j * 16)] = v[r][j] * sv[j] * f;
+        }
     }
 }
 
 // ---- Stage 3: SwiGLU (inputs already Hadamard*svh from GEMM epilogue) + fused down Hadamard-128 + MXFP8 quant --------
 
-__global__ void __launch_bounds__(kHad) stq_prompt_mxfp8_swiglu_strip_kernel(
-    const float* g_in, const float* u_in, int row0, int strip_rows, int total_rows, int M,
-    float* y_f32, uint16_t* act_h, const uint16_t* down_suh, uint8_t* down_codes, uint8_t* down_scales) {
-    __shared__ float sm[kHad];
-    alignas(16) __shared__ uint8_t sbuf[132];
-    bk::pdl_launch_dependents();
-    bk::pdl_wait();
-    const int t = (int) blockIdx.y;
-    const int r_local = (int) blockIdx.x * kHad + (int) threadIdx.x;
-    const int r = row0 + r_local;
-    const size_t idx_s = (size_t) t * (size_t) strip_rows + (size_t) r_local;
-    const float gv = g_in[idx_s];
-    const float uv = u_in[idx_s];
-    const float h = (gv / (1.0f + expf(-gv))) * uv;
-    if (y_f32) y_f32[(size_t) t * (size_t) total_rows + (size_t) r] = h;
-    if (act_h) act_h[(size_t) t * (size_t) total_rows + (size_t) r] = __bfloat16_as_ushort(__float2bfloat16_rn(h));
-    if (down_suh) {
-        const float dv = fwht128(h * __half2float(__ushort_as_half(down_suh[r])), sm, (int) threadIdx.x);
-        quant128_mxfp8(dv, sbuf, down_codes, down_scales, (size_t) t, total_rows, (row0 / kHad) + (int) blockIdx.x,
-                       (int) threadIdx.x);
+// A token's strip a block, a Hadamard block a wave and turn; a scale each 32 codes (stq_prompt_token_scale_kernel follows).
+__global__ void __launch_bounds__(256) stq_prompt_swiglu_strip_kernel(const float* g_in, const float* u_in, int row0,
+                                                                      int strip_rows, int total_rows, const uint16_t* down_suh,
+                                                                      uint8_t* down_codes, uint8_t* down_scales) {
+    const int t = (int) blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const WaveHadamard had(lane);
+#pragma unroll 1
+    for (int b = warp; b < strip_rows / kHad; b += 8) {
+        const size_t i = (size_t) b * kHad + (size_t) (4 * lane), s = (size_t) t * (size_t) strip_rows + i, r = (size_t) row0 + i;
+        const float4 g4 = *reinterpret_cast<const float4*>(g_in + s), u4 = *reinterpret_cast<const float4*>(u_in + s);
+        const uint2 h4 = *reinterpret_cast<const uint2*>(down_suh + r);
+        const float2 lo = __half22float2(*reinterpret_cast<const __half2*>(&h4.x)), hi = __half22float2(*reinterpret_cast<const __half2*>(&h4.y));
+        const float g[4] = {g4.x, g4.y, g4.z, g4.w}, u[4] = {u4.x, u4.y, u4.z, u4.w}, sv[4] = {lo.x, lo.y, hi.x, hi.y};
+        float v[4], mx = 0.f;
+#pragma unroll
+        for (int q = 0; q < 4; ++q) v[q] = g[q] / (1.0f + expf(-g[q])) * u[q] * sv[q];
+        had.quads(v);
+#pragma unroll
+        for (int q = 0; q < 4; ++q) mx = fmaxf(mx, fabsf(v[q]));
+        mx *= fabsf(had.last);
+#pragma unroll
+        for (int o = 4; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+        uint8_t sb;
+        float inv;
+        ue8m0_from_amax(mx, sb, inv);
+        *reinterpret_cast<uint32_t*>(down_codes + (size_t) t * (size_t) total_rows + r) = e4m3x4(v, had.last * inv);
+        if ((lane & 7) == 0) down_scales[(size_t) t * (size_t) (total_rows >> 5) + (r >> 5)] = sb;
     }
 }
 
@@ -636,6 +626,17 @@ void launch_token_scale(uint8_t* codes, uint8_t* scales, int K, int rows, cudaSt
     check_cuda_mx("stq_prompt_token_scale");
 }
 
+void launch_in(const void* x, bool x_bf16, const float* norm_w, float eps, const uint16_t* suh0, const uint16_t* suh1, uint8_t* codes,
+               uint8_t* scales, int K, int M, cudaStream_t st) {
+    const auto go = [&](auto kernel) {
+        bk::launch_pdl(kernel, dim3((unsigned) M), dim3(256), 0, st, x, x_bf16, norm_w, eps, suh0, suh1, codes, scales, K, M);
+    };
+    if (K <= 8192) go(stq_prompt_in_e4m3_kernel<8>);
+    else if (K <= 20480) go(stq_prompt_in_e4m3_kernel<20>);
+    else throw std::invalid_argument("stq_prompt: a row wider than 20480");
+    check_cuda_mx("stq_prompt_in");
+}
+
 int max_strip_rows_for(size_t free_bytes, int K, int n_mat, int cap_rows) {
     const size_t row_bytes = (size_t) n_mat * (size_t) K;
     if (free_bytes <= 512u || row_bytes == 0) return 0;
@@ -658,21 +659,11 @@ void run_single_mxfp8_strips(const StqDenseMat& m, const uint8_t* a_codes, const
 }
 
 void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const void* x, bool x_bf16,
-                           const float* norm_w, float eps, int M, float* y_f32, uint16_t* act_h,
-                           const uint16_t* down_suh, uint8_t* down_codes, uint8_t* down_scales,
+                           const float* norm_w, float eps, int M, const uint16_t* down_suh, uint8_t* down_codes, uint8_t* down_scales,
                            uint8_t* a_codes, uint8_t* a_scales, uint8_t* w_pool, size_t w_pool_bytes,
                            const StqPromptScratch& sc, cudaStream_t st) {
     const int K = (int) gate.K;
-    if (norm_w) {
-        bk::launch_pdl(stq_prompt_norm_mxfp8_in_kernel, dim3((unsigned) M), dim3(kNormMxThreads), 0, st,
-                       static_cast<const float*>(x), norm_w, eps, gate.suh, up.suh, a_codes, a_scales, K, M);
-        check_cuda_mx("stq_prompt_norm_mxfp8_in");
-    } else {
-        bk::launch_pdl(stq_prompt_mxfp8_in_kernel, dim3((unsigned) (2 * (K / kHad)), (unsigned) M), dim3(kHad), 0, st,
-                       x, x_bf16, gate.suh, up.suh, a_codes, a_scales, K, M);
-        check_cuda_mx("stq_prompt_mxfp8_in_gu");
-    }
-    launch_token_scale(a_codes, a_scales, K, 2 * M, st);
+    launch_in(x, x_bf16, norm_w, eps, gate.suh, up.suh, a_codes, a_scales, K, M, st);
     const int n_mat = (gate.rate_n == up.rate_n) ? 2 : 1;
     const int strip_max = max_strip_rows_for(w_pool_bytes, K, n_mat, StqPromptScratch::kStripRows);
     if (strip_max < 128) throw std::runtime_error("stq_prompt_mxfp8: gate/up weight strip pool too small");
@@ -693,15 +684,15 @@ void run_swiglu_mxfp8_impl(const StqDenseMat& gate, const StqDenseMat& up, const
             launch_mx_gemm(a_codes + (size_t) M * (size_t) K, a_scales + (size_t) M * (size_t) (K >> 5),
                            w_codes, up.svh, nullptr, u_out, strip, K, M, f0, strip, 1, st);
         }
-        bk::launch_pdl(stq_prompt_mxfp8_swiglu_strip_kernel, dim3((unsigned) (strip / kHad), (unsigned) M), dim3(kHad),
-                       0, st, g_out, u_out, f0, strip, F, M, y_f32, act_h, down_suh, down_codes, down_scales);
-        check_cuda_mx("stq_prompt_mxfp8_swiglu_strip");
+        bk::launch_pdl(stq_prompt_swiglu_strip_kernel, dim3((unsigned) M), dim3(256), 0, st, g_out, u_out, f0, strip, F, down_suh,
+                       down_codes, down_scales);
+        check_cuda_mx("stq_prompt_swiglu_strip");
     }
 }
 
 }  // namespace
 
-void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y, int64_t ld_y, int M,
+void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, const float* norm_w, float eps, float* y, int64_t ld_y, int M,
                            const StqPromptScratch& sc, cudaStream_t st) {
     uint8_t* pool = reinterpret_cast<uint8_t*>(sc.hi_in);
     const size_t pool_bytes = (m.K > sc.max_e) ? sc.mlp_pool_bytes : sc.attn_pool_bytes;
@@ -712,10 +703,7 @@ void stq_prompt_mxfp8_gemm(const StqDenseMat& m, const void* x, bool x_bf16, flo
     uint8_t* a_scales = pool + a_codes_b;
     uint8_t* w_pool = a_scales + a_scales_b;
     const size_t w_pool_bytes = pool_bytes - (a_codes_b + a_scales_b);
-    bk::launch_pdl(stq_prompt_mxfp8_in_kernel, dim3((unsigned) (m.K / kHad), (unsigned) M), dim3(kHad), 0, st,
-                   x, x_bf16, m.suh, m.suh, a_codes, a_scales, (int) m.K, M);
-    check_cuda_mx("stq_prompt_mxfp8_in");
-    launch_token_scale(a_codes, a_scales, (int) m.K, M, st);
+    launch_in(x, x_bf16, norm_w, eps, m.suh, nullptr, a_codes, a_scales, (int) m.K, M, st);
     run_single_mxfp8_strips(m, a_codes, a_scales, w_pool, w_pool_bytes, y, ld_y, M, st);
 }
 
@@ -737,7 +725,7 @@ void stq_prompt_mxfp8_mlp(const StqDenseMat& gate, const StqDenseMat& up, const 
     uint8_t* w_pool = a_dn_scales + a_dn_s;
     const size_t w_pool_bytes = pool_bytes - act_total;
 
-    run_swiglu_mxfp8_impl(gate, up, x, x_bf16, norm_w, eps, M, nullptr, nullptr, down.suh, a_dn_codes, a_dn_scales,
+    run_swiglu_mxfp8_impl(gate, up, x, x_bf16, norm_w, eps, M, down.suh, a_dn_codes, a_dn_scales,
                           a_in_codes, a_in_scales, w_pool, w_pool_bytes, sc, st);
     launch_token_scale(a_dn_codes, a_dn_scales, (int) down.K, M, st);
     // After gate+up finishes, a_in_codes/a_in_scales are dead; w_pool after a_dn_scales still holds >= 64 MiB on 30B

@@ -206,6 +206,35 @@ __device__ __forceinline__ float fwht128(float v, float* sm, int i) {
     return v * 0.08838834764831845f;
 }
 
+// The same transform inside one wave, four values a lane, without shared memory or a barrier.  The partner's value takes
+// the sign, v + s o in place of o + s v: a lane's result is then off by the sign of its number's parity, which no later stage
+// mixes, and `last` puts it right with the norm.  Every sum is fwht128's, in its order, so are the bits.
+struct WaveHadamard {
+    float s1, s2, s4, s8, s16, last;
+    __device__ __forceinline__ explicit WaveHadamard(int lane) {
+        s1 = lane & 1 ? -1.f : 1.f, s2 = lane & 2 ? -1.f : 1.f, s4 = lane & 4 ? -1.f : 1.f, s8 = lane & 8 ? -1.f : 1.f;
+        s16 = lane & 16 ? -1.f : 1.f;
+        last = (__popc((unsigned) lane) & 1 ? -1.f : 1.f) * 0.08838834764831845f;
+    }
+    template<int LEN>
+    static __device__ __forceinline__ float other(float v) { return __shfl_xor_sync(0xffffffffu, v, LEN); }
+    /// Value 4 * lane + r of 128 in v[r]; the result still to be multiplied by `last`.
+    __device__ __forceinline__ void quads(float (&v)[4]) const {
+        const float a = v[0] + v[1], b = v[0] - v[1], c = v[2] + v[3], d = v[2] - v[3];
+        v[0] = a + c, v[1] = b + d, v[2] = a - c, v[3] = b - d;
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<1>(v[r]), s1, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<2>(v[r]), s2, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<4>(v[r]), s4, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<8>(v[r]), s8, v[r]);
+#pragma unroll
+        for (int r = 0; r < 4; ++r) v[r] = fmaf(other<16>(v[r]), s16, v[r]);
+    }
+};
+
 // Position of input i (0..127) inside a 128-value block stored in mma B-fragment order per 16-input tile.
 __device__ __forceinline__ int frag_pos(int i) {
     const int r = i & 15, t = (r & 7) >> 1, j = (r & 1) + ((r >> 3) << 1);

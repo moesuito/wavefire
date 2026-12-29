@@ -541,7 +541,7 @@ void stq_prompt_gemm(const StqDenseMat& m, const void* x, bool x_bf16, float* y,
     const cudaStream_t st = static_cast<cudaStream_t>(stream);
     const StqPromptMode mode = stq_prompt_mode();
     if (mode == StqPromptMode::Mxfp8All) {
-        stq_prompt_mxfp8_gemm(m, x, x_bf16, y, ld_y, M, sc, st);
+        stq_prompt_mxfp8_gemm(m, x, x_bf16, nullptr, 0.f, y, ld_y, M, sc, st);
         return;
     }
     const bool use_wide = m.K > sc.max_e;
