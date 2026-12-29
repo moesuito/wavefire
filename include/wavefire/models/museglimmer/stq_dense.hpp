@@ -111,6 +111,9 @@ void stq_dense_mlp(const StqDenseMat& gate, const StqDenseMat& up, const StqDens
 void stq_dense_gemm_prepped(const StqDenseMat& m, float* y, int64_t ld_y, int T, const StqDecodeScratch& sc,
                             void* stream);
 
+/// The input Hadamard and scale of rows for m's product, into sc.act_hi and sc.act_inv.
+void stq_dense_in(const StqDenseMat& m, const void* x, bool x_bf16, int T, const StqDecodeScratch& sc, void* stream);
+
 /// The pieces of a layer whose products hand their rows on without leaving the scratch, T in 1..64. The product of rows a producer
 /// left in sc.act_hi / sc.act_inv, before its output Hadamard, in sc.inner_u:
 void stq_dense_rows(const StqDenseMat& m, int T, const StqDecodeScratch& sc, void* stream);

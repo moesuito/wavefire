@@ -276,9 +276,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     stamp(l, 12);
     const QsaAttnPools pools = qsa_attn_pools(st);
-    // staged chunks and the gate in the merge, the same bits. A `--kv q4_0`/nvfp4 cache has rotated keys: the
-    // merge turns each head's output back by the same Hadamard before gating, so it takes these pools too.
-    gated_merge = !st.kv_rot && !st.kv_hybrid;
+    // the merge turns a rotated cache's output back by the same Hadamard, gates it and writes the q8_1 rows
+    gated_merge = true;
     chunk_attn = false;
     attn_q8 = gated_merge;
     PdlScope pa(pdl);   // the chunks after the top-k, the merge after them
@@ -294,7 +293,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                               s, v_.attn_scratch_, v_.attn_, n, cs,
                               gated_merge ? v_.qfull_ : nullptr,
                               gated_merge ? v_.attn32_ : nullptr,
-                              attn_q8 ? v_.xq_ : nullptr);
+                              attn_q8 ? v_.xq_ : nullptr, st.kv_rot || st.kv_hybrid);
     }
     stamp(l, 13);
     if ((st.kv_rot || st.kv_hybrid) && !chunk_attn && !gated_merge) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H

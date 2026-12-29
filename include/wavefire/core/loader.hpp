@@ -140,6 +140,28 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// Ranges of one open file read around the file cache where the platform allows it, by several threads at once: for a
+/// reader that brings a buffer of its own and acts on each range as it lands, which a plan cannot.
+class RangeReader {
+public:
+    static constexpr uint64_t kAlign = 4096;
+    /// The size of a buffer that holds any range of `bytes`, whatever its offset.
+    static uint64_t buffer_bytes(uint64_t bytes) { return (bytes + kAlign - 1) / kAlign * kAlign + kAlign; }
+
+    /// `fd` stays the caller's, open for as long as this reader lives.
+    explicit RangeReader(int fd);
+    ~RangeReader();
+    RangeReader(const RangeReader&) = delete;
+    RangeReader& operator=(const RangeReader&) = delete;
+
+    /// Reads `bytes` at `off` into `buf` (kAlign aligned, buffer_bytes(bytes) long) and returns where in it they start;
+    /// null when the file ends first or the read fails.
+    const uint8_t* read(uint8_t* buf, uint64_t off, uint64_t bytes) const;
+
+private:
+    int fd_ = -1, direct_ = -1;
+};
+
 /// The one pass of a start: announces the bytes `plan` counts as the start's total and each destination's share of it,
 /// then places them with `loader`, whose staging is freed after it (a start that serves keeps its loader, not its pinned
 /// staging).

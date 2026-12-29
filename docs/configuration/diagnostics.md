@@ -29,7 +29,7 @@ Binary: **CLI** = `bin/wavefire` one-shot (`--tokens IDS`), **serve** = `--serve
 | `--graph-only` | CLI | Time the per-layer `pre` graphs only. |
 | `--gpu-only-full` | CLI | Replay every graph and the head, no pool: the per-token GPU floor. Not with `gpu-mode split`. |
 | `--gpu-stages` | CLI | Time each layer's three graphs, print, exit. Not with `gpu-mode split`. |
-| `--profile` | serve | GPU stage times per request. Not for A/B timing. |
+| `--profile` | serve | GPU stage times: Qwen4 per request, Muse Glimmer every 100 rounds of a lone conversation. Not for A/B timing. |
 | `--wait-stats` | serve | Host wait times in the decode loop. |
 | `--gap-warnings[=N\|all]` | serve | A warning line per decode gap over N ms (default 50), naming its cause; `all` drops the per-slot limit; at most 1000 lines an hour, then one capped line. `wavefire serve --debug` turns it on. |
 | `--trace-ring[=S]` | serve | Flight recorder: keeps the last S s of trace events in RAM (default 10, at most 60), dumped to a JSON file by `POST /v1/trace`; the dumps open in [ui.perfetto.dev](https://ui.perfetto.dev). `wavefire serve --debug` turns it on. |

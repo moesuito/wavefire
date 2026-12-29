@@ -1,9 +1,11 @@
 // tests/models/museglimmer/glue_parity.cu - Muse Glimmer's glue kernels (add_norm, add_norm_pack, ffn_end) and the decode
 // attention's merge against plain references (a thread per value walking the row in a loop, thread 0 walking the chunks):
-// the same bits, at window widths and at a prompt chunk's rows.
+// the same bits, at window widths and at a prompt chunk's rows. The attention's preparation straight from its product's rows
+// against the output Hadamard in a launch of its own and the preparation after it: the same bits.
 #include "wavefire/kernels/bf16_bits.hpp"
 #include "wavefire/kernels/window_gemm.hpp"
 #include "wavefire/models/museglimmer/kernels.hpp"
+#include "wavefire/models/museglimmer/stq_dense.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -237,6 +239,61 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
     for (void* p : {(void*) dq, (void*) dg, (void*) dk, (void*) dv, (void*) dp, (void*) scr, (void*) aa, (void*) ab}) cudaFree(p);
 }
 
+// attn_prep from the product's rows (Prep::u) against stq_dense_out and attn_prep from q, k and v: the queries, the gate and
+// the cells written, in every cache format, for a window layer's ring and a global layer's cells
+void prep_fused(int rows, int window, mg::KvType kt, std::mt19937& g) {
+    constexpr int H = 32, KV = 2, hd = mg::kHeadDim, cap = 64;
+    constexpr int64_t qd = H * hd, kd = KV * hd, QG = 2 * qd + 2 * kd;
+    mg::Prep p;
+    p.sh.n_head = H, p.sh.n_kv = KV, p.sh.rot = window > 0 ? 64 : 0, p.sh.window = window;
+    p.q_scale = 0.31f, p.kv_type = kt;
+    std::vector<float> lo((size_t) 256 * hd), hi((size_t) 4 * hd);
+    mg::rope_tables(hd, 64, 10000.0, 1024, lo.data(), hi.data());
+    std::vector<int32_t> pos(rows);
+    for (int r = 0; r < rows; ++r) pos[r] = 700 + r;
+    std::vector<uint16_t> svh((size_t) QG);
+    for (uint16_t& s : svh) {
+        const __half h = __float2half((g() & 1 ? -1.f : 1.f) * (0.5f + 0.001f * (float) (g() % 1000)));
+        std::memcpy(&s, &h, 2);
+    }
+    float *du = up(rnd((size_t) rows * QG, g, 2.f)), *dlo = up(lo), *dhi = up(hi);
+    uint16_t* ds = up(svh);
+    int32_t* dp = up(pos);
+    const size_t cells = (size_t) cap * (size_t) mg::kv_cell_bytes(kt, KV, hd);
+    float *q[2], *qg[2];
+    uint8_t *k[2], *v[2];
+    for (int i = 0; i < 2; ++i) {
+        q[i] = zeros<float>((size_t) rows * qd), qg[i] = zeros<float>((size_t) rows * QG);
+        k[i] = zeros<uint8_t>(cells), v[i] = zeros<uint8_t>(cells);
+    }
+    p.pos = dp, p.rope.lo = dlo, p.rope.hi = dhi;
+    for (int i = 0; i < 2; ++i) {
+        mg::Prep one = p;
+        one.q_out = q[i], one.kv.c[0].k = k[i], one.kv.c[0].v = v[i], one.kv.c[0].cap = cap;
+        if (kt != mg::KvType::F16) one.kv.c[0].cs = one.kv.c[0].vcs = mg::kv_cell_bytes(kt, KV, hd);
+        if (i == 0) {
+            mg::StqDenseMat m{};
+            m.rows = QG, m.svh = ds;
+            mg::StqDecodeScratch sc{};
+            sc.inner_u = du;
+            mg::stq_dense_out(m, qg[0], QG, rows, sc, nullptr);
+            one.q = qg[0], one.k = qg[0] + 2 * qd, one.v = qg[0] + 2 * qd + kd, one.ldq = one.ldk = one.ldv = QG;
+        } else {
+            one.u = du, one.ldu = QG, one.svh = ds, one.gate = qg[1] + qd, one.ld_gate = QG;
+        }
+        mg::attn_prep(one, rows, nullptr);
+    }
+    char what[64];
+    std::snprintf(what, sizeof what, "prep from the product, kv %d window %d", (int) kt, window);
+    ok(what, rows, q[0], q[1], (size_t) rows * qd * 4);
+    ok(what, rows, k[0], k[1], cells);
+    ok(what, rows, v[0], v[1], cells);
+    for (int r = 0; r < rows; ++r) ok(what, rows, qg[0] + r * QG + qd, qg[1] + r * QG + qd, (size_t) qd * 4);
+    for (int i = 0; i < 2; ++i)
+        for (void* f : {(void*) q[i], (void*) qg[i], (void*) k[i], (void*) v[i]}) cudaFree(f);
+    for (void* f : {(void*) du, (void*) dlo, (void*) dhi, (void*) ds, (void*) dp}) cudaFree(f);
+}
+
 }  // namespace
 
 int main() {
@@ -251,6 +308,9 @@ int main() {
         for (int window : {2048, 0})
             for (int pos0 : {0, 40, 700, 2047, 5000})
                 for (mg::KvType kt : {mg::KvType::F16, mg::KvType::I8}) merge(rows, window, pos0, kt, g);
+    for (int rows : {1, 3, 8, 16})
+        for (int window : {2048, 0})
+            for (mg::KvType kt : {mg::KvType::F16, mg::KvType::F8, mg::KvType::I8, mg::KvType::N4}) prep_fused(rows, window, kt, g);
     if (cudaDeviceSynchronize() != cudaSuccess) {
         std::printf("FAIL: %s\n", cudaGetErrorString(cudaGetLastError()));
         return 1;

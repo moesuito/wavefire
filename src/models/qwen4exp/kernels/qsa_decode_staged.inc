@@ -1,0 +1,137 @@
+// qsa_decode_staged.inc - a chunk of the decode attention for eight query heads a key head over an int8 cache (included by
+// qsa_decode_attn_body.inc). The same sums in the same order as attn_chunk_kernel, so the same bits, without its waits:
+// a wave asks for all its cells before it computes, and the lane sums of eight heads are folded together.
+
+// eight heads' lane sums at once: lanes swap halves, so 7 exchanges stand for 24; then lanes 4h .. 4h+3 hold head h.
+// Two more levels fold four cells the same way: lane 4h + i ends with head h of cell i.
+__device__ __forceinline__ float qsa_staged_swap(float a, float b, int o, int lane) {
+    const bool up = (lane & o) != 0;
+    return (up ? b : a) + __shfl_xor_sync(0xffffffffu, up ? a : b, o);
+}
+__device__ __forceinline__ float qsa_staged_heads(const float* s, int lane) {
+    const float a = qsa_staged_swap(s[0], s[4], 16, lane), b = qsa_staged_swap(s[1], s[5], 16, lane), c = qsa_staged_swap(s[2], s[6], 16, lane),
+                d = qsa_staged_swap(s[3], s[7], 16, lane);
+    return qsa_staged_swap(qsa_staged_swap(a, c, 8, lane), qsa_staged_swap(b, d, 8, lane), 4, lane);
+}
+
+__global__ void __launch_bounds__(THREADS) qsa_staged_chunk_kernel(const float* __restrict__ q, QsaAttnPools p,
+                                                            const int32_t* __restrict__ ids, const int32_t* __restrict__ step,
+                                                            int n_kv_heads, int page_size, float scale,
+                                                            float* __restrict__ part_acc, float* __restrict__ part_m,
+                                                            float* __restrict__ part_l, int n_chunks, int cap,
+                                                            long long scratch_stride) {
+    static_assert(G == 8);
+    q += (size_t) blockIdx.z * (size_t) (n_kv_heads * G) * HD;
+    ids += (size_t) blockIdx.z * (size_t) cap;
+    step += (size_t) blockIdx.z * kStepCount;
+    part_acc += (size_t) blockIdx.z * (size_t) scratch_stride;
+    part_m += (size_t) blockIdx.z * (size_t) scratch_stride;
+    part_l += (size_t) blockIdx.z * (size_t) scratch_stride;
+    __shared__ float sp[G][CHUNK];
+    __shared__ int srow[CHUNK];
+    const int n_ids = step[kStepWidth];
+    const int chunk = blockIdx.x, kvh = blockIdx.y;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int c0 = chunk * CHUNK, n_here = min(CHUNK, n_ids - c0), slot = kvh * n_chunks + chunk;
+    if (n_here <= 0) {
+        if (t < G) { part_m[slot * G + t] = -FLT_MAX; part_l[slot * G + t] = 0.0f; }
+        return;
+    }
+    // this lane's 8 dimensions of the 8 query heads
+    float qv[G][8];
+#pragma unroll
+    for (int h = 0; h < G; ++h) {
+        const float4* a = reinterpret_cast<const float4*>(q + (size_t) (kvh * G + h) * HD + lane * 8);
+        const float4 x = a[0], y = a[1];
+        qv[h][0] = x.x; qv[h][1] = x.y; qv[h][2] = x.z; qv[h][3] = x.w;
+        qv[h][4] = y.x; qv[h][5] = y.y; qv[h][6] = y.z; qv[h][7] = y.w;
+    }
+    if (t < CHUNK) {
+        int r = -1;
+        if (t < n_here) {
+            const int cell = ids[c0 + t], page = p.page_table[cell / page_size];
+            if (page >= 0) r = (page * n_kv_heads + kvh) * page_size + (cell % page_size);
+        }
+        srow[t] = r;
+    }
+    __syncthreads();
+    // scores: wave w takes cells w, w + 8, ..: all asked for first (a masked cell reads row 0 and is dropped below)
+    {
+        int row[8];
+        uint2 raw[8];
+        uint32_t sb[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) row[k] = srow[warp + 8 * k];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t r = (uint32_t) max(row[k], 0);
+            raw[k] = *reinterpret_cast<const uint2*>(p.k_q + (r * (uint32_t) HD + (uint32_t) lane * 8u));
+            sb[k] = p.k_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (lane / (KV_Q8_GROUP / 8))];
+        }
+        float at[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            float k8[8];
+            const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k])), sc = isfinite(sc0) ? sc0 : 0.0f;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) k8[j] = (float) packed_s8(j < 4 ? raw[k].x : raw[k].y, j & 3) * sc;
+            float s[G];
+#pragma unroll
+            for (int h = 0; h < G; ++h)
+                s[h] = k8[0] * qv[h][0] + k8[1] * qv[h][1] + k8[2] * qv[h][2] + k8[3] * qv[h][3] + k8[4] * qv[h][4] +
+                       k8[5] * qv[h][5] + k8[6] * qv[h][6] + k8[7] * qv[h][7];
+            at[k] = qsa_staged_heads(s, lane);
+        }
+        const int h = lane >> 2, i = lane & 3;
+#pragma unroll
+        for (int k = 0; k < 8; k += 4) {
+            const float v = qsa_staged_swap(qsa_staged_swap(at[k], at[k + 2], 2, lane), qsa_staged_swap(at[k + 1], at[k + 3], 2, lane), 1, lane);
+            const int c = warp + 8 * (k + i);
+            sp[h][c] = (c < n_here && srow[c] >= 0) ? v * scale : -FLT_MAX;
+        }
+    }
+    __syncthreads();
+    {
+        const int h = warp;
+        const float a = sp[h][lane], b = sp[h][lane + 32];
+        const float m = warp_max(fmaxf(a, b));
+        const float ea = (lane < n_here && srow[lane] >= 0) ? __expf(a - m) : 0.0f;
+        const float eb = (lane + 32 < n_here && srow[lane + 32] >= 0) ? __expf(b - m) : 0.0f;
+        sp[h][lane] = ea;
+        sp[h][lane + 32] = eb;
+        const float l = warp_sum(ea + eb);
+        if (lane == 0) { part_m[slot * G + h] = m; part_l[slot * G + h] = l; }
+    }
+    __syncthreads();
+    // values: thread t owns dimension t, 16 cells in flight
+    constexpr int B = 16;
+    float acc[G];
+#pragma unroll
+    for (int h = 0; h < G; ++h) acc[h] = 0.0f;
+    for (int c = 0; c < n_here; c += B) {
+        int code[B], row[B];
+        uint32_t sb[B];
+#pragma unroll
+        for (int k = 0; k < B; ++k) row[k] = srow[c + k];
+#pragma unroll
+        for (int k = 0; k < B; ++k) {
+            const uint32_t r = (uint32_t) (c + k < n_here ? max(row[k], 0) : 0);
+            code[k] = p.v_q[r * (uint32_t) HD + (uint32_t) t];
+            sb[k] = p.v_scale[r * (uint32_t) (HD / KV_Q8_GROUP) + (uint32_t) (t / KV_Q8_GROUP)];
+        }
+#pragma unroll
+        for (int k = 0; k < B; ++k) {
+            const bool ok = c + k < n_here && row[k] >= 0;
+            float v;
+            const float sc0 = __half2float(__ushort_as_half((unsigned short) sb[k]));
+            v = (float) code[k] * (isfinite(sc0) ? sc0 : 0.0f);
+#pragma unroll
+            for (int h = 0; h < G; ++h) {
+                const float w = sp[h][c + k], n = fmaf(w, v, acc[h]);
+                acc[h] = ok ? n : acc[h];
+            }
+        }
+    }
+#pragma unroll
+    for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
+}

@@ -79,6 +79,11 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
         }
         // the head and the selector over the drafts' rows only: a lone block's rows 1 .. B - 1 in place, a pass's gathered
         const int Rh = h0[S];
+        RoundProfile* const prof = count == 1 ? ss[act[0]]->prof_.get() : nullptr;
+        const auto mark = [&](const char* name) {
+            if (prof) prof->mark(name, s);
+        };
+        if (prof) prof->start(RoundProfile::Draft, s);
         {
             bk::PdlScope pdl(true, true);
             const Mat& em = m_.embedding();
@@ -86,7 +91,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
             spec::dflash2::Scratch<float> sc;
             sc.x = d.x, sc.xn = d.xn, sc.dyn = d.dyn, sc.bh = d.bh, sc.bq = d.bq, sc.bk = d.bk, sc.bv = d.bv, sc.bqo = d.bqo;
             sc.battn = d.battn, sc.bao = d.bao, sc.tmp = d.tmp, sc.h = d.h, sc.bpos = d.bpos;
-            DraftOps ops{w, g_, d.act, d.xn, sh.ws, s};
+            DraftOps ops{w, g_, d.act, d.xn, sh.ws, s, prof};
             spec::dflash2::block_layers(ops, dg.layers, draft_shape(g_), sc, seg, S, r0, R, d.att_cells, s);
             // the drafts' rows: normed, the model's head (its logits as the model draws from them), the selector's projection
             const float* rows = d.x + E;
@@ -101,7 +106,9 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
             c.fmt = wg::Format::Nvfp4;
             c.K = E;
             c.m[0] = {hm.w, hm.rows, hm.scale, d.hraw, hm.rows};
+            mark("drafter: between products");
             wg::gemm(c, d.act, Rh, sh.ws, s);
+            mark("drafter: head");
             // the head's plain rows score the candidates, as the release's drafter was trained (its candidate logits are
             // the head's output before the model's multiplier and softcap; those leave the model's argmax as it is, but
             // the selector's walk weighs the logprobs' spread: the plain rows accept about a third more drafts); the
@@ -111,6 +118,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
             cs.K = E;
             cs.m[0] = {(const uint8_t*) w.sel_h, dg.rank, nullptr, d.sel, dg.rank};
             wg::gemm(cs, d.act, Rh, sh.ws, s);
+            mark("drafter: selector");
         }
         for (int k = 0; k < S; ++k) {   // each block's path through its candidates, then its drafts to its session
             Session& x = *ss[act[a0 + (size_t) k]];
@@ -121,6 +129,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                 // all computed first), the candidates' best-first tree for a solo window (tree_window) walked beside the
                 // path on the tree's stream (a batch window takes the path)
                 bk::row_logprobs(d.hraw, B - 1, V, d.tok + 1, dg.top_k, d.lp, d.lp_scratch, s, m_.head().rows);
+                mark("drafter: candidates");
                 cudaEventRecord(ds.tree_go, s);
                 cudaStreamWaitEvent(ds.tree_stream, ds.tree_go, 0);
                 bk::candidate_tree(d.lp, bk::kLogprobStride, dg.top_k, d.sel, w.pred, w.succ, dg.rank, ds.anchor, B - 1,
@@ -130,6 +139,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                 bk::candidate_path(d.lp, bk::kLogprobStride, dg.top_k, d.sel, w.pred, w.succ, dg.rank, ds.anchor, B - 1, ds.ids,
                                    ds.conf, bk::CandidateDraw{}, s, nullptr, nullptr);
                 cudaStreamWaitEvent(s, ds.tree_done, 0);
+                mark("drafter: tree and path");
             } else {
                 // spec::dflash2::draft_path's two steps, the logprobs over the head's rows in place
                 bk::row_logprobs(d.hraw + (size_t) row * m_.head().rows, kd[k], (int) V, d.tok + r0[k] + 1, dg.top_k, d.lp,

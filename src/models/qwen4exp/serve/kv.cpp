@@ -274,12 +274,12 @@ bool Engine::pipe_land(std::string& e) {
 bool Engine::kv_drain(std::string& e) {
     const wavefire::core::OnDevice on0(home_dev());   // (the callers may be on a stage's device: this drain is CUDA0's)
     // the last window's batch commit lands before the cells move (its later stages launch at the settle)
-    if (!pipe_land(e) || !commit_settle(e) || !ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !finish_loan_return(true, e))
+    if (!pipe_land(e) || !commit_settle(e) || !ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !finish_loan_return(true, e) || !return_owed(e))
         return false;
     apply_pending(true);
     if (!xq_drain()) { e = "elastic KV: an adaptive swap failed"; return false; }
     for (const PfPart& p : pf_parts)
-        if (!p.lent.empty()) { e = "elastic KV: a prompt's loan is still out"; return false; }
+        if (!p.lent.empty() || !p.owed.empty()) { e = "elastic KV: a prompt's loan is still out"; return false; }
     if (cudaDeviceSynchronize() != cudaSuccess) {
         e = std::string("elastic KV: ") + cudaGetErrorString(cudaGetLastError());
         return false;

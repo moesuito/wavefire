@@ -42,9 +42,13 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream);
 
 /// `n_q` queries at once, each with its own selection: q [n_q, n_head, 256], ids [n_q, cap], steps
-/// [n_q, kStepCount], attn [n_q, n_head, 256]; scratch is `n_q` times the single-query size.
+/// [n_q, kStepCount], attn [n_q, n_head, 256]; scratch is `n_q` times the single-query size. `rotated`: the cache's values
+/// are turned by the Hadamard of kv_q4.hpp, and the output is turned back. With `q_full` ([n_q, n_head, 512], the gate in
+/// each head's second half) the output goes gated to `attn_gated`, and as q8_1 rows to `xq` when given; `attn` is then not
+/// written.
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
-                           const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr);
+                           const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr,
+                           bool rotated = false);
 
 }  // namespace wavefire::kernels

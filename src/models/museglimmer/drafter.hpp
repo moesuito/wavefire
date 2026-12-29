@@ -20,6 +20,7 @@
 #include "wavefire/kernels/window_gemm.hpp"
 #include "wavefire/spec/dflash2_block.hpp"
 #include "models/museglimmer/model.hpp"
+#include "models/museglimmer/profile.hpp"
 
 #include <cuda_runtime.h>
 
@@ -150,7 +151,11 @@ struct DraftOps {
     float* xn;                  // the normed fp32 rows (the convolutions read them)
     const kernels::wgemm::Workspace& ws;
     cudaStream_t s;
+    RoundProfile* prof = nullptr;   // --profile: a block's stages
 
+    void mark(const char* name) {
+        if (prof) prof->mark(name, s);
+    }
     spec::dflash2::LayerVecs layer(int l) const {
         const DraftLayer& L = w.layers[(size_t) l];
         return {L.attn_norm, L.ffn_norm, L.q_norm, L.k_norm, L.base_a, L.base_f};
@@ -164,9 +169,16 @@ struct DraftOps {
         kernels::wgemm::pack(x, cols, cols, R, abuf, s);
         return abuf;
     }
-    const void* act(spec::dflash2::Kind, int, const float* x, int cols, int R) { return act_of(x, cols, R); }
+    const void* act(spec::dflash2::Kind k, int, const float* x, int cols, int R) {
+        if (k == spec::dflash2::Kind::O) mark("drafter: attention");   // called on its output
+        return act_of(x, cols, R);
+    }
     static kernels::wgemm::Matrix mat(const Mat& m, float* y, int64_t ld) { return {m.w, m.rows, m.scale, y, ld}; }
-    void run(kernels::wgemm::Call& c, const void* a, int R) { kernels::wgemm::gemm(c, a, R, ws, s); }
+    void run(kernels::wgemm::Call& c, const void* a, int R) {
+        mark("drafter: between products");
+        kernels::wgemm::gemm(c, a, R, ws, s);
+        mark("drafter: products");
+    }
     void prod(spec::dflash2::Kind k, int l, const void* a, float* y, int R) {
         const DraftLayer& L = w.layers[(size_t) l];
         kernels::wgemm::Call c;

@@ -62,7 +62,7 @@ Qwen4 drafts at most 10 tokens by default, so one conversation's windows hold 1 
 | Keys, values and query of the attention | `kv_post`, `q_post`; `kv_post_seg` in a batch | `qsa_dec_fused_parity` | 1-8 | partly: it runs an int8 cache, the engine an NVFP4 one through the same kernel. `kv_post_seg` never runs |
 | Block scores | `block_scores_rg`, `block_scores`, `block_scores_seg` | `qsa_scores_parity` | 1-8 | partly: not past 8 rows |
 | Block top-k | `block_topk_reg` | `qsa_topk_parity`, `qsa_scores_parity` | | covered |
-| Attention, NVFP4 cache | `attn_chunk`, `attn_merge`, `fwht256`, `gate` | `qsa_verify_attn_parity` | 1 | partly: only one-row calls, as a reference for another kernel |
+| Attention, NVFP4 cache | `attn_matrix_chunk`, `attn_merge` | `qsa_window_attn_parity` | 1-17 | covered |
 | Attention, batch window | `verify_attn`, `verify_attn_merge` | `qsa_window_attn_parity` | up to 17 rows | covered. It fails: 0.4% to 0.6% of the rms off double, and not the bits a conversation has alone |
 | N-gram embedding (PLE) | `ple_win_rows`, `ple_win_conv`, `ple_hist_seg` | `ple_win_parity` | 1-7 | not covered: the test runs another model's shape, so other instances |
 | Output head | `i8p_rows`, `i8p_wide_gfx12` | `i8p_head_parity` | 1-8 and past | covered, against the exact integer product |
@@ -76,7 +76,7 @@ Qwen4 drafts at most 10 tokens by default, so one conversation's windows hold 1 
 | int8 products (Qwen4) | `q8_gemv_gfx12`, `q8_stream_gfx12`, `q8_wmma_gfx12` | `q8_mma_parity` | 1-40 | partly: against double, but bits across widths are not compared, although its header says so |
 | NVFP4 products | `wgemm` | `window_gemm_parity` | 1-16 | covered |
 | Convolution, SwiGLU, queries and keys | `dyn_conv2`, `swiglu_bf16`, `attn_qk_prepare<128>` | `dflash2_ops_parity` | one block, 2 and 5 | covered, but the queries' and keys' bits are not compared across blocks |
-| Attention | `decode_mma<128>`, `decode_merge<128>` | `dflash2_ops_parity` | one block, 2 and 5 | covered |
+| Attention | `drafter_rows`, `decode_merge<128>` | `dflash2_ops_parity`, `gqa_window_parity` | one block, 2, 5 and 16 | covered |
 | Short list of the head (Qwen4) | `topk_stream_gfx12`, `reduce`, `final_merge` | `head_topk_parity` | 1-128 | covered |
 | Likeliest path | `candidate_pairs`, `candidate_walk`, `candidate_path` | `dense_ops_parity` | one block | covered |
 | Draft tree (Muse Glimmer) | `candidate_tree` | `dense_ops_parity` | 32 nodes | covered |

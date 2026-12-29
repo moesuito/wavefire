@@ -133,6 +133,13 @@ struct Prep {
     /// decode: the keys a segment's last row reads before its own position (its window's, at most this many, the
     /// latest) are prefetched into L2 before the wait, so the attention after the prep finds them there (0: none)
     int64_t warm_keys = 0;
+    /// q, k, v and the gate straight from their STQ product, whose output Hadamard and svh run here: row r's
+    /// [n_head q | n_head gate | n_kv k | n_kv v][hd] at u + r * ldu, in place of q, k and v; the gate then goes to
+    /// `gate`, row r's at gate + r * ld_gate. Null: q, k and v are ready.
+    const float* u = nullptr;
+    const uint16_t* svh = nullptr;
+    float* gate = nullptr;
+    int64_t ldu = 0, ld_gate = 0;
 };
 void attn_prep(const Prep& p, int rows, void* stream);
 

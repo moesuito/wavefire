@@ -6,12 +6,22 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ## Unreleased
 
+Where both models are on 29 December 2026, `--kv nvfp4`, two runs each, tokens/s:
+
+| | Prompt of 16K, to the first token | Conversation | Prose | Structured text |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 3,947 and 3,970 | 111 and 127 | 112 and 108 | 309 and 312 |
+| Muse Glimmer 1.5 30B | 1,634 and 1,625 | 73.7 and 73.8 | 55.8 and 55.6 | 295 and 295 |
+
+Qwen4's two runs are two texts, on 32 GB of RAM.
+
 ### Added
 
 - Thinking that writes the same passage for the third time ends, and the model answers (`--thinking-loop-tokens`, on by default). Replayed over 1,425 saved thinking blocks (3.8 million tokens with copies), it ends 5 of Muse Glimmer and 7 of Qwen4. Eleven of the twelve wrote at most 25 new tokens after that point and the other 492 of 5,274. One loop of 10,751 tokens would have ended at 3,614. Two short Muse Glimmer loops, stopped by hand within 1,700 tokens, are too young for it.
 - The server log says so when an agent makes the same call with the same result three turns in a row.
 - A new web UI: Wavefire's look in dark and light, speed charts, draft acceptance, context, VRAM and RAM always in view, and a chat that opens beside the console with coloured code and each reply's figures.
 - [docs/kernel-audit.md](docs/kernel-audit.md): which kernels an RDNA 4 card really runs, what is wrong with them, and what to rewrite first.
+- `--profile` works with Muse Glimmer too: every 100 rounds of a lone conversation the log has the card's time in each stage of the window, the picks and the drafter, and what the card waited for.
 
 ### Fixed
 
@@ -34,6 +44,10 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Qwen4-35B-A3B
 
+- **Structured text is written 6% faster:** 291 to 309 tokens/s, two runs each by turns. Conversation is within the noise, 121.0 to 122.2 tokens/s over five texts (harmonic means): the attention rounds differently, so the texts differ. A window takes 1 to 3% less.
+  - The attention over an NVFP4 cache runs on the matrix units, and the four launches after its chunks are one: a call of 9 tokens over 2,051 cells takes 44 us instead of 154. Its error against double stays under 0.001% of the rms.
+  - DFlash 2's attention is the kernel described under Muse Glimmer.
+- **The first token no longer waits for the SSD after a long prompt.** Experts that gave their VRAM to the prompt come back while the reply is written, those without a copy in RAM read from the file, the most used first. On 32 GB of RAM, two runs each: 6.6 and 6.9 s to 4.9 and 4.9 s after 16K tokens, 12.6 and 12.6 to 8.6 and 8.6 after 31K. The first 500 tokens end sooner too: 11.1 to 10.1-10.3 s, and 16.7-16.8 to 15.0-15.8. The first seconds of a reply are slower than the rest. A prompt that arrives in the meantime does not wait for the return either: what is still missing comes back after it.
 - **Prompts with an NVFP4 cache are read up to twice as fast.** One run each on 32 GB of RAM, from the request to the first token: 8K 1,409 to 1,699 tokens/s, 16K 1,785 to 2,717, 33K 1,848 to 2,949. Without the experts' return from the SSD at the end, 16K goes from 2,519 to 4,893.
   - The sparse attention took 4.3 of the 6.5 seconds of a 16K prompt. With this cache every query read its keys alone. Eight queries now share a read, as they did with int8 and FP16 caches: a call of 2,048 queries over 32K cells takes 13 ms instead of 53. The error against double is the old kernel's.
   - What is left is mostly memory. A prompt borrows VRAM from the experts, and those that have no copy in RAM come back from the SSD: 1.7 s after 16K tokens and 3.8 after 33K on the test machine.
@@ -51,6 +65,8 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
+- DFlash 2's attention is a native kernel. A wave takes one query head for the block's 16 rows, which are the matrix instruction's 16 columns: 45 us a layer instead of about 270. With the change below, conversation goes from 72.2 to 73.8 tokens/s and structured text from 285 to 295, two runs each by turns.
+- A round takes 1.0 ms less, 53.8 to 52.8 ms in conversation. The Hadamard transforms around a window's products run inside one wave each, without barriers or shared memory, and the attention's preparation takes the output of its product directly. Two runs each: conversation 71.0 and 72.4 to 72.4 and 73.4 tokens/s; structured text, one run, 285 to 288. Same bits.
 - **Replies are written 17 to 49% faster:** conversation 48.0 to 71.6 tokens/s, prose 37.1 to 52.5, structured text 235 to 276. Two runs each, by turns. At 100K tokens of context, one run each, 48.6 to 53.5 and 42.0 to 44.8 from the tree alone.
   - DFlash 2 verifies a tree of drafts again, now that the tree is right. The compiler had moved a lane shuffle into a branch, and the search took wrong nodes. The fixed tree keeps 3.97 tokens a window in conversation, where the likeliest path keeps 3.02. `--draft-tree` is gone, a lone conversation always takes the tree.
   - The product of the STQ weights is a new kernel. The weights go from memory straight to registers, and a slow 32-bit multiplication became two fast ones. The 52 layers' products take 35 ms a window instead of 49.

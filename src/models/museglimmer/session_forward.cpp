@@ -5,6 +5,8 @@
 #include "wavefire/core/device_take.hpp"
 #include "wavefire/kernels/elementwise.hpp"
 
+#include <chrono>
+
 namespace wavefire::models::museglimmer {
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
@@ -37,6 +39,17 @@ int64_t Session::stage(const int32_t* tokens, int rows, int64_t pos0, const int3
 
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err, const int32_t* positions,
                       bool tree) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!launch_window(tokens, rows, pos0, head, err, positions, tree)) return false;
+    if (prof_) {
+        prof_->host("window launched", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        prof_->start(RoundProfile::After, stream_);
+    }
+    return true;
+}
+
+bool Session::launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err, const int32_t* positions,
+                            bool tree) {
     const int64_t keys = stage(tokens, rows, pos0, positions);
     if (tree)
         cudaMemcpyAsync(x_->tree, tree_h_, (size_t) kRows * (kTreeSlots + 1) * 4, cudaMemcpyHostToDevice, stream_);
@@ -122,14 +135,18 @@ void Session::body(int rows, int head, int64_t full_keys, float* logits, bool tr
     const int32_t* tok = x.io;
     bk::PdlScope pdl(true, true);
     const Mat& em = m_.embedding();
+    if (prof_ && !view_) prof_->start(RoundProfile::Window, stream_);
     embed_rows(em.w, em.scale, em.rows, tok, rows, E, g_.rms_eps, x.x, stream_);
     wg::norm_pack(x.x, m_.layer(0).attn_norm, g_.rms_eps, E, rows, x.act, nullptr, stream_);
+    mark("embedding");
     layers(x, 0, g_.n_layers, rows, full_keys, stream_, tree);
     if (head <= 0) return;
     wg::pack(x.xn + (size_t) (rows - head) * E, E, E, head, x.act, stream_);
     const Mat& hm = m_.head();
     product(x, hm, x.hraw, hm.rows, head, x.act, stream_);
+    mark("head");
     softcap_rows(x.hraw, hm.rows, head, g_.n_vocab, g_.out_mult, g_.softcap, logits, stream_);
+    mark("softcap");
 }
 
 // the keys a decode row's attention finds in L2 (attn_prep's warm_keys): every window layer's, the latest of a global
@@ -168,11 +185,18 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
     for (int l = l0; l < l1; ++l) {   // a layer starts with its attention's input in x.act
         const LayerWeights& w = m_.layer(l);
         const LayerShape& s = w.sh;
-        if (carried) stq_dense_gemm_prepped(dense_of(w.stq_qgkv), x.qg, QG, rows, x.stq, st);
-        else if (w.stq_qgkv.blob) stq_dense_gemm(dense_of(w.stq_qgkv), x.act, true, x.qg, QG, rows, x.stq, st);
-        else product(x, w.qgkv, x.qg, QG, rows, x.act, st);
         Prep p;
-        p.q = x.qg, p.k = x.qg + 2 * qd, p.v = x.qg + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG;
+        if (w.stq_qgkv.blob) {   // the preparation takes the product's rows before their output Hadamard
+            const StqDenseMat m = dense_of(w.stq_qgkv);
+            if (!carried) stq_dense_in(m, x.act, true, rows, x.stq, st);
+            stq_dense_rows(m, rows, x.stq, st);
+            p.u = x.stq.inner_u, p.ldu = QG, p.svh = m.svh;
+            p.gate = x.qg + qd, p.ld_gate = QG;
+        } else {
+            product(x, w.qgkv, x.qg, QG, rows, x.act, st);
+            p.q = x.qg, p.k = x.qg + 2 * qd, p.v = x.qg + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG;
+        }
+        mark("q, k, v, gate");
         p.pos = pos;
         p.q_scale = g_.q_scale / std::sqrt((float) g_.hd), p.rope = w.rope, p.eps = g_.rms_eps;
         p.sh = s;
@@ -182,6 +206,7 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
         p.tree = tree ? x.tree : nullptr;
         p.warm_keys = kWarmKeys;
         attn_prep(p, rows, st);
+        mark("attention prep");
         Attn a;
         a.q = x.qp, a.pos = pos, a.gate = x.qg + qd, a.ld_gate = QG, a.sh = s, a.kv_type = m_.layer_kv_type(l);
         a.kv = p.kv;
@@ -197,13 +222,17 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
             a.stq_T = rows;
         }
         attn_rows(a, qd, rows, st);
+        mark(s.window > 0 ? "window attention" : "global attention");
         carried = false;
         if (w.stq_o.blob && w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {   // the products hand their rows on
             const StqDenseMat up = dense_of(w.stq_up);
             stq_dense_rows(dense_of(w.stq_o), rows, x.stq, st);
+            mark("attention output");
             stq_dense_carry(dense_of(w.stq_o), x.x, w.post_attn, g_.post_eps, w.ffn_norm, g_.rms_eps, dense_of(w.stq_gate), &up, rows,
                             x.stq, st);
+            mark("carry");
             stq_dense_mlp_rows(dense_of(w.stq_gate), up, dense_of(w.stq_down), rows, x.stq, st);
+            mark("mlp");
             if (l + 1 < l1 && m_.layer(l + 1).stq_qgkv.blob) {
                 const LayerWeights& next = m_.layer(l + 1);
                 stq_dense_carry(dense_of(w.stq_down), x.x, w.post_ffw, g_.post_eps, next.attn_norm, g_.rms_eps, dense_of(next.stq_qgkv),
@@ -213,7 +242,9 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
                 stq_dense_out(dense_of(w.stq_down), x.mlp, E, rows, x.stq, st);
                 end_layer(x, l, rows, st);
             }
+            mark("carry");
             tap_layer(x, l, rows, st);
+            mark("drafter taps");
             continue;
         }
         if (w.stq_o.blob) stq_dense_gemm_prepped(dense_of(w.stq_o), x.tmp, E, rows, x.stq, st);
@@ -272,6 +303,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
     sampling_ = sp;
     sp.row_offsets = offsets;
     bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);
+    mark("sampling");
     if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess) {
         err = "the pick failed";
         return nullptr;

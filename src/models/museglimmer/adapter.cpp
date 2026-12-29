@@ -85,6 +85,8 @@ public:
             o.spec_given = true;
         } else if (a == "--draft-log") {
             core::diagnostics().draft_log = args.next("--draft-log");
+        } else if (a == "--profile") {
+            core::diagnostics().profile = true;
         } else {
             return false;
         }

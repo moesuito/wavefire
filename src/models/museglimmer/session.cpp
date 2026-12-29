@@ -1,6 +1,8 @@
 // src/models/museglimmer/session.cpp - a Muse Glimmer session's setup: the forward scratch its sessions share, the session's
 // own buffers, and make_session.
 #include "models/museglimmer/session_internal.hpp"
+
+#include "wavefire/core/diag.hpp"
 #include "wavefire/core/alloc_granule.hpp"
 
 namespace wavefire::models::museglimmer {
@@ -230,6 +232,10 @@ bool Session::init(std::string& err) {
         m_.shared() = sh_;
     }
     x_ = sh_.get();
+    if (core::diagnostics().profile && m_.sessions() == 1 && !m_.cut().split()) {
+        prof_ = std::make_unique<RoundProfile>();
+        if (!prof_->init(m_.device(), err)) return false;
+    }
     return !m_.cut().split() || split_init(err);
 }
 

@@ -26,6 +26,7 @@
 #include "wavefire/program/expert_spill.hpp"
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/model.hpp"
+#include "models/museglimmer/profile.hpp"
 #include "models/museglimmer/prompt.hpp"
 #include "models/museglimmer/split_run.hpp"
 
@@ -197,6 +198,7 @@ private:
     /// `tree`: the rows' key tables staged in tree_h_ (a tree window's rows; positions then each row's own)
     bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err, const int32_t* positions = nullptr,
                  bool tree = false);
+    bool launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err, const int32_t* positions, bool tree);
     bool check(std::string& err);
     KvSegs kv_segs(int l) const;
     void attn_rows(const Attn& a, int64_t qd, int rows, cudaStream_t st);
@@ -264,6 +266,11 @@ private:
     bk::SamplerParams sampling_;
     int head_rows_ = 0;
     std::unique_ptr<DraftState> ds_;         // with a drafter: the rings and the last block's drafts
+    std::unique_ptr<RoundProfile> prof_;     // --profile, one conversation on one card
+    // --profile: the end of a stage of this session's round
+    void mark(const char* name) {
+        if (prof_ && !view_) prof_->mark(name, stream_);
+    }
 };
 
 }  // namespace wavefire::models::museglimmer

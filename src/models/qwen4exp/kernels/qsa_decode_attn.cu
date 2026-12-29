@@ -7,6 +7,7 @@
 #include "wavefire/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "wavefire/kernels/kv_fp4.cuh"
 #include "wavefire/kernels/q8_1_fm.cuh"
+#include "fwht256.cuh"
 
 #include "wavefire/gpu/runtime.hpp"
 
@@ -30,27 +31,27 @@ static_assert(kShapeCount == 3, "each shape runs a copy of this file's code belo
 // the code once for each width it holds: Flash-Next's copy is the code it always had
 #define Q4_NS q4_flash
 #define Q4_SHAPE kFlash
-#define Q4_GFX11_MOE 0
+#define Q4_EIGHT 0
 #include "qsa_decode_attn_body.inc"
 #undef Q4_NS
 #undef Q4_SHAPE
-#undef Q4_GFX11_MOE
+#undef Q4_EIGHT
 #define Q4_NS q4_moe
 #define Q4_SHAPE kMoe
-#define Q4_GFX11_MOE 1   // 8 query heads per key head
+#define Q4_EIGHT 1   // 8 query heads per key head
 #include "qsa_decode_attn_body.inc"
 #undef Q4_NS
 #undef Q4_SHAPE
-#undef Q4_GFX11_MOE
+#undef Q4_EIGHT
 // Qwen4-35B-A3B's query heads is Qwen4-MoE's: it runs that copy
 static_assert(kA3b.heads == kMoe.heads, "the copy kA3bShape dispatches to has its query heads");
 
 // the entry points, to the active shape's copy
-void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq) {
+void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq, bool rotated) {
     switch (shape_index()) {
-        case kMoeShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq); break;
-        case kA3bShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq); break;
-        default: q4_flash::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq);
+        case kMoeShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotated); break;
+        case kA3bShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotated); break;
+        default: q4_flash::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotated);
     }
 }
 void qsa_decode_attn_seg_k8v5(const float* q, const QsaSegTable& t, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
