@@ -6,14 +6,16 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ## Unreleased
 
-Where both models are on the evening of 29 December 2026, `--kv nvfp4`, tokens/s:
+Where both models are on the evening of 29 December 2026, tokens/s, three runs each, with a context of 262K, vision on and the KV cache in NVFP4. The README has the means:
 
-| | Prompt of 16K, to the first token | Code | Conversation | Prose | Structured text |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B | 7,543 to 7,635 | 179, 176, 181 | 121, 128, 124 | 104 | 305 |
-| Muse Glimmer 1.5 30B | 1,599 and 1,605 | 146, 133, 134 | 73.7, 74.0, 75.9 | 55.3 and 55.4 | 293 and 294 |
+| | Prompt of 5K | Prompt of 8K | Prompt of 16K | Code | Conversation | Structured text |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 6,538, 6,259, 6,260 | 6,860, 6,908, 6,917 | 7,127, 7,059, 7,114 | 173, 176, 164 | 119, 119, 122 | 295, 297, 294 |
+| Muse Glimmer 1.5 30B | 1,584, 1,559, 1,561 | 1,599, 1,596, 1,590 | 1,625, 1,637, 1,629 | 146, 134, 134 | 73.7, 74.0, 76.0 | 295, 295, 294 |
 
-Qwen4 has 64 GB of RAM and `--ple-io ram`. The three runs of code and conversation are three seeds, and the README has their mean.
+- **Setup:** 64 GB of dual-channel DDR4-2933, `--vram-reserve-mib 1536`, Qwen4 with `--ple-io ram --ram-reserve-mib 6144`. Prompts are timed to the first token of the reply. The runs of the other tests are seeds 1 to 3.
+- **Against 65K of context without vision:** Muse Glimmer is the same. Qwen4 is 3 to 7% slower: the longer context leaves room for 5,369 experts on the card instead of 5,681. It wrote code at 179, conversation at 124 and structured text at 305, and read 16K tokens at 7,600.
+- **One run was repeated.** Qwen4's first run of seed 1 took 14 to 29% longer a window (code 138, structured text 229). The same command gave 173 and 295 later. The cause was not found; the settings and the experts on the card were the same.
 
 ### Added
 
