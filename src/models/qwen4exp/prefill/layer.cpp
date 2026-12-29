@@ -83,6 +83,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                         (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs);
         }
         normed = false;
+        mark("hyper-connection read");
         if (f8) {
             wavefire::kernels::Fp8A8Gemm fg;
             fg.x = (const uint8_t*) m.gemm.i8_plane();
@@ -104,6 +105,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             const Gemm::I8Out o{wd->i8, wd->i8_scales, LR, m.lo, 0};
             m.gemm.i8_multi(nullptr, 2, T, D, &o, 1);
         }
+        mark("hyper-connection down");
         // the attention half reads only the BF16 and FP16 images of the mixed rows; the block drafter's taps of layer
         // l - 1 are this layer's block input, so at their layer the fp32 rows too
         int tap = -1;
@@ -132,13 +134,13 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!gdn(v)) return false;
         } else if (half == 0) {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!qsa(v)) return false;
         } else {
-            mark("hyper-connections");
+            mark("hyper-connection mix");
             if (!moe(l, v)) return false;
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
