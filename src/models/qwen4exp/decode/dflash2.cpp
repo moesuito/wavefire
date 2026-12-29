@@ -838,8 +838,7 @@ void Dflash2Drafter::emit_solo_draft(int sess, int64_t pos, bool use_pos_dev, cu
         gs.causal = c_.causal;
         { std::lock_guard<std::mutex> guard(from_mu_); gs.min_pos = use_pos_dev ? 0 : std::min(from_[(size_t) sess], pos); }
         gs.pos_dev = use_pos_dev ? pos3 : nullptr;
-        // one segment: every split of the context the plain layout gives (a batch draft's many segments take the wide one)
-        kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, false,
+        kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, true,
                                       static_cast<uint16_t*>(act_));
         {
             const Mat* w[1] = {&D.o};

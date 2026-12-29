@@ -782,6 +782,15 @@ bool ensure_decode_dyn_smem(size_t smem) {
     return false;
 }
 
+#include "gqa_drafter_rows.cuh"
+
+// Whether a drafter's call runs there: blocks of up to 16 rows over fp16 caches.
+bool drafter_rows_take(const DecSegs& segs) {
+    for (int k = 0; k < segs.n; ++k)
+        if (segs.row0[k + 1] - segs.row0[k] > 16 || segs.q8[k].k != nullptr || segs.r[k].tree_mask != nullptr) return false;
+    return true;
+}
+
 // segs.n and segs.row0 set: the blocks' tiles from the rows, then both kernels over every segment.  A block takes two
 // tiles of a segment (K and V staged once for 32 rows) when its split holds at least 4 chunks: below that the second
 // tile's latency costs more than the reads it saves.  At head width 256, NTL=2 uses XOR-swizzled dynamic shared memory
@@ -794,6 +803,15 @@ void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scr
                  const float* gate_q = nullptr, uint16_t* gated16 = nullptr, bool wide = false) {
     const float scale = 1.4426950408889634f / sqrtf((float) HD);
     const int gx = decode_splits(wide ? std::max(1, n_chunks / 4) : n_chunks);
+    if (HD == 128 && wide && drafter_rows_take(segs)) {
+        launch_pdl(drafter_rows_kernel, dim3((unsigned) gx, (unsigned) n_head, (unsigned) segs.n), dim3(32), 0, s, q, n_head, n_kv, segs, n_chunks,
+                   scale, scratch);
+        check("gqa drafter attention");
+        launch_pdl(decode_merge_kernel<HD, DecSegs>, dim3((unsigned) n_head, (unsigned) segs.row0[segs.n]), dim3(HD), 0, s,
+                   (const float*) scratch, n_head, gx, out, gate_q, gated16, segs);
+        check("gqa drafter attention/merge");
+        return;
+    }
     int tiles_max = 0;
     for (int k = 0; k < segs.n; ++k)
         tiles_max = std::max(tiles_max, ((segs.row0[k + 1] - segs.row0[k]) * (n_head / n_kv) + 15) / 16);
