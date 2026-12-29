@@ -185,12 +185,18 @@ void Session::layers(Shared& x, int l0, int l1, int rows, int64_t full_keys, cud
     for (int l = l0; l < l1; ++l) {   // a layer starts with its attention's input in x.act
         const LayerWeights& w = m_.layer(l);
         const LayerShape& s = w.sh;
-        if (carried) stq_dense_gemm_prepped(dense_of(w.stq_qgkv), x.qg, QG, rows, x.stq, st);
-        else if (w.stq_qgkv.blob) stq_dense_gemm(dense_of(w.stq_qgkv), x.act, true, x.qg, QG, rows, x.stq, st);
-        else product(x, w.qgkv, x.qg, QG, rows, x.act, st);
-        mark("q, k, v, gate");
         Prep p;
-        p.q = x.qg, p.k = x.qg + 2 * qd, p.v = x.qg + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG;
+        if (w.stq_qgkv.blob) {   // the preparation takes the product's rows before their output Hadamard
+            const StqDenseMat m = dense_of(w.stq_qgkv);
+            if (!carried) stq_dense_in(m, x.act, true, rows, x.stq, st);
+            stq_dense_rows(m, rows, x.stq, st);
+            p.u = x.stq.inner_u, p.ldu = QG, p.svh = m.svh;
+            p.gate = x.qg + qd, p.ld_gate = QG;
+        } else {
+            product(x, w.qgkv, x.qg, QG, rows, x.act, st);
+            p.q = x.qg, p.k = x.qg + 2 * qd, p.v = x.qg + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG;
+        }
+        mark("q, k, v, gate");
         p.pos = pos;
         p.q_scale = g_.q_scale / std::sqrt((float) g_.hd), p.rope = w.rope, p.eps = g_.rms_eps;
         p.sh = s;

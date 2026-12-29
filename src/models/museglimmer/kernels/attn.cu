@@ -90,6 +90,8 @@ __device__ __forceinline__ void warm_keys(const Prep& p, int rows) {
     }
 }
 
+// RAW: from the product's rows before their output Hadamard (Prep::u); a head of 128 is one block of it.
+template <bool RAW>
 __global__ void __launch_bounds__(128) prep_kernel(Prep p, int rows) {
     if (p.warm_keys > 0) warm_keys(p, rows);
     bk::pdl_launch_dependents();   // the attention after it reads nothing before its own wait
@@ -97,15 +99,20 @@ __global__ void __launch_bounds__(128) prep_kernel(Prep p, int rows) {
     const int lane = threadIdx.x & 31;
     const int item = blockIdx.x * 4 + (threadIdx.x >> 5), r = blockIdx.y;
     const LayerShape& sh = p.sh;
-    if (item >= sh.n_head + 2 * sh.n_kv || r >= rows) return;
+    if (item >= (RAW ? 2 : 1) * sh.n_head + 2 * sh.n_kv || r >= rows) return;
     const int pos = p.pos[r];
     const SegKv& c = seg_kv(p.kv, r);
     const int64_t cell = tree_cell(p.tree ? p.tree + (size_t) r * kTreeSlots : nullptr, pos) % c.cap;
     float x[D];
     const float* src;
-    int kind;   // 0 q, 1 k, 2 v
+    int kind;   // 0 q, 1 k, 2 v, 3 the gate
     int head;
-    if (item < sh.n_head) {
+    if (RAW) {
+        const int past = item - 2 * sh.n_head;   // the items after the queries' and the gate's
+        kind = past >= 0 ? 1 + past / sh.n_kv : item < sh.n_head ? 0 : 3;
+        head = past >= 0 ? past % sh.n_kv : item % sh.n_head;
+        src = p.u + (size_t) r * p.ldu + (size_t) item * kHeadDim;
+    } else if (item < sh.n_head) {
         kind = 0, head = item, src = p.q + (size_t) r * p.ldq + (size_t) head * kHeadDim;
     } else if (item < sh.n_head + sh.n_kv) {
         kind = 1, head = item - sh.n_head, src = p.k + (size_t) r * p.ldk + (size_t) head * kHeadDim;
@@ -114,6 +121,17 @@ __global__ void __launch_bounds__(128) prep_kernel(Prep p, int rows) {
     }
     const float4 v4 = *reinterpret_cast<const float4*>(src + lane * D);
     x[0] = v4.x, x[1] = v4.y, x[2] = v4.z, x[3] = v4.w;
+    if (RAW) {
+        const stq_detail::WaveHadamard had(lane);
+        const uint2 b = *reinterpret_cast<const uint2*>(p.svh + (size_t) item * kHeadDim + lane * D);
+        const float2 lo = __half22float2(*reinterpret_cast<const __half2*>(&b.x)), hi = __half22float2(*reinterpret_cast<const __half2*>(&b.y));
+        had.quads(x);
+        x[0] = x[0] * had.last * lo.x, x[1] = x[1] * had.last * lo.y, x[2] = x[2] * had.last * hi.x, x[3] = x[3] * had.last * hi.y;
+        if (kind == 3) {
+            *reinterpret_cast<float4*>(p.gate + (size_t) r * p.ld_gate + (size_t) head * kHeadDim + lane * D) = make_float4(x[0], x[1], x[2], x[3]);
+            return;
+        }
+    }
     if (kind < 2) {   // the weightless norm (eps inside the root, as the reference's pow(mean + eps, -0.5))
         float ss = 0.f;
 #pragma unroll
@@ -270,8 +288,9 @@ void check_shape(const LayerShape& sh) {
 void attn_prep(const Prep& p, int rows, void* stream) {
     if (rows <= 0) return;
     check_shape(p.sh);
-    const int items = p.sh.n_head + 2 * p.sh.n_kv;
-    bk::launch_pdl(prep_kernel, dim3((unsigned) ((items + 3) / 4), (unsigned) rows), dim3(128), 0, (cudaStream_t) stream, p, rows);
+    const int items = (p.u ? 2 : 1) * p.sh.n_head + 2 * p.sh.n_kv;
+    bk::launch_pdl(p.u ? prep_kernel<true> : prep_kernel<false>, dim3((unsigned) ((items + 3) / 4), (unsigned) rows), dim3(128), 0,
+                   (cudaStream_t) stream, p, rows);
     check("attn_prep");
 }
 
