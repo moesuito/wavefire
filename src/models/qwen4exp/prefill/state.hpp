@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stage_times.hpp"
 #include "common.hpp"
 #include "staging.hpp"
 #include "peer.hpp"
@@ -131,6 +132,7 @@ struct Prefill::Impl {
     uint8_t* stage_dev[RING_MAX] = {};
     int ring = STAGE;                        // the slots of this layout's ring (ring_slots)
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies
+    StageTimes times;   // --profile
     cudaEvent_t copied[RING_MAX] = {}, used[RING_MAX] = {};
     // The slot whose `copied` event covers slot i's copy: its own, or that of a later copy of the same run. An event ends a
     // run of the card's copy engine, about 80 us on an RX 9060 XT under Windows, more than an expert's copy takes: one

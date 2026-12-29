@@ -33,6 +33,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV)) return false;
     }
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
+    mark("gdn products");
     const wavefire::kernels::GdnGate act = g.gdn_gate_silu ? wavefire::kernels::GdnGate::Silu : wavefire::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
     const bool out_native = g.native_dense || wo->i8 == nullptr;
@@ -42,15 +43,18 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                             m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
                             i8::plane_scales(plane, T, K));
+        mark("gdn recurrence");
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     } else {
         // native GGUF blocks: the norm's BF16 rows as the FP16 rows of the dequantized product
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                             m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, m.yn);
+        mark("gdn recurrence");
         if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     }
+    mark("gdn output");
     ++gdn_index;
     return true;
 }

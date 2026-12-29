@@ -149,7 +149,9 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 const int q = (int) (j % (size_t) m.dq_slots);
                 if (m.dq_of[q] != -(int) j - 2 && m.copied_of[stage_of[j]] != copy_waited) {
                     copy_waited = m.copied_of[stage_of[j]];
+                    chunk.mark("experts");
                     cudaStreamWaitEvent(m.cs, m.copied[copy_waited], 0);
+                    chunk.mark("waiting for expert copies");
                 }
                 if (!compute(j, m.stage_dev[stage_of[j]], stage_of[j])) return false;
                 ++streamed_done;

@@ -50,6 +50,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     if (l == 1 && LB == 0 && ple_on) copy_ahead(1);
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
     if (!ple_layer(l)) return false;
+    if (l == 1) mark("ngram table");
     for (int half = 0; half < 2; ++half) {
         // ---- the hyper-connection read of this half
         const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
@@ -131,10 +132,13 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
+            mark("hyper-connections");
             if (!gdn(v)) return false;
         } else if (half == 0) {
+            mark("hyper-connections");
             if (!qsa(v)) return false;
         } else {
+            mark("hyper-connections");
             if (!moe(l, v)) return false;
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R

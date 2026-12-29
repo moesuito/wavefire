@@ -25,6 +25,7 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
     // Tables layout in moe_fused.cu: cnt[E] at offset 0, off[E + 1] immediately after at offset E.
     const int32_t* off_dev = reinterpret_cast<const int32_t*>(fp.grp) + E;
     fp4::plan_blocks(off_dev, E, fp.tile_off, fp.blk_off, m.cs, fp.blk_gate);
+    chunk.mark("expert groups");
     // the TMA down product leaves BF16 slot rows in Dm's region
     const bool tma = fp4::tma_fits((int) N, (int) FF);
     const auto& f = lay.fmt[(size_t) l];
@@ -70,7 +71,9 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
         if (tma) b.dm16 = reinterpret_cast<uint16_t*>(m.Dm);
         if (k > k0) {
             wait_issued(k - 1);
+            chunk.mark("experts");
             cudaStreamWaitEvent(m.cs, m.copied_event((int) ((k - 1) % (size_t) m.ring)), 0);
+            chunk.mark("waiting for expert copies");
         }
         core::progress_beat();
         fp4::run_batch(b, m.cs);

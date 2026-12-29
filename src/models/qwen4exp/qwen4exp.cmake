@@ -207,6 +207,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/draft_kv.cpp
   src/models/qwen4exp/prefill/peer.cpp
   src/models/qwen4exp/prefill/pipeline.cpp
+  src/models/qwen4exp/prefill/stage_times.cpp
   src/models/qwen4exp/prefill/statistics.cpp
   src/models/qwen4exp/prefill/run.cpp
   src/models/qwen4exp/prefill/inputs.cpp

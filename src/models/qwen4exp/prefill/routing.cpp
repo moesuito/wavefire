@@ -62,7 +62,9 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
             guess_for = l + 1;
         }
     }
+    mark("router");
     if (!shared_expert(v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
+    mark("shared expert");
     Experts experts(*this, l);
     return experts.execute();
 }
@@ -81,6 +83,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
                       l, p0);
     cudaStreamSynchronize(m.cs);
+    chunk.mark("expert groups");
     core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);

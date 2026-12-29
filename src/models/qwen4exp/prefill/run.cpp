@@ -6,6 +6,7 @@
 #include "wavefire/models/qwen4exp/decode/layout.hpp"
 #include "wavefire/core/peer_experts.hpp"
 #include "wavefire/core/diag.hpp"
+#include "wavefire/log.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +71,8 @@ bool Prefill::Run::finish() {
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    if (const std::string by = m.times.take(); !by.empty())
+        log::info("wavefire prefill", "%lld tokens, ms on the card by stage: %s", (long long) n, by.c_str());
     // an expert copy that failed on the copy stream surfaces here, not in the next request
     if (const cudaError_t cst = cudaStreamSynchronize(m.copy); cst != cudaSuccess) {
         err = std::string("prefill: expert copy stream: ") + cudaGetErrorString(cst);
@@ -85,7 +88,9 @@ bool Prefill::Run::finish() {
 bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
+    m.times.start(m.cs);
     if (!inputs()) return false;
+    mark("inputs");
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
     for (int64_t l = LB; l < LE; ++l) {
