@@ -57,6 +57,15 @@ template <typename T> T* up(const std::vector<T>& h) {
     return d;
 }
 float h2f(uint16_t b) { return wavefire::kernels::f32_from_f16(b); }
+// The nearest E4M3 number, ties to the even one, at most 448.
+double e4m3(double v) {
+    const double a = std::fabs(v);
+    if (a == 0) return 0;
+    int e = 0;
+    (void) std::frexp(a, &e);   // a = f 2^e, f in [0.5, 1): 4 significant bits, the smallest step 2^-9
+    const double step = std::ldexp(1.0, std::max(e - 4, -9));
+    return std::copysign(std::min(std::nearbyint(a / step) * step, 448.0), v);
+}
 uint16_t f2h(float f) { return wavefire::kernels::f16_from_f32(f); }
 
 // 64-bit FNV-1a over the buffer's bytes: the output must survive kernel changes bit-identically
@@ -238,6 +247,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
     // 1. FP64 reference on a sample of queries
     double err_old = 0, err_new = 0, ref_scale = 0;
     std::vector<std::pair<size_t, double>> refs;   // the reference's values by their place in the output
+    // NVFP4: the same sums with what the union kernel rounds to E4M3: the query's row under a power of two, keys, values, and
+    // the probabilities times 256 against the largest
+    std::vector<double> refs8;
     for (int64_t i = 0; i < nq; i += std::max<int64_t>(1, nq / 16)) {
         const int64_t w = steps[i * k::kStepCount + k::kStepWidth];
         const int32_t* sel = ids.data() + i * cap;
@@ -259,6 +271,31 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
             }
             double l = 0;
             for (auto& x : sco) { x = std::exp(x - mx); l += x; }
+            std::vector<double> a8((size_t) HD), s8((size_t) (fmt == 3 ? w : 0));
+            double l8 = 0;
+            if (fmt == 3) {
+                const float* qr = q.data() + (i * NH + h) * HD;
+                double top = 0, m8 = -1e300;
+                for (int64_t d = 0; d < HD; ++d) top = std::max(top, (double) std::fabs(qr[d]));
+                int e = 0;
+                (void) std::frexp(top, &e);
+                const double up = std::ldexp(1.0, 8 - e);   // the largest to [128, 256)
+                std::vector<double> q8((size_t) HD);
+                for (int64_t d = 0; d < HD; ++d) q8[(size_t) d] = e4m3(qr[d] * up) / up;
+                for (int64_t c = 0; c < w; ++c) {
+                    const int64_t cell = sel[c], row = ((int64_t) table[cell / PS] * NKV + kvh) * PS + cell % PS;
+                    double a = 0;
+                    for (int64_t d = 0; d < HD; ++d) a += q8[(size_t) d] * e4m3(f4v(kf4, row, d));
+                    s8[(size_t) c] = a / 16.0;
+                    m8 = std::max(m8, s8[(size_t) c]);
+                }
+                for (int64_t c = 0; c < w; ++c) {
+                    const int64_t cell = sel[c], row = ((int64_t) table[cell / PS] * NKV + kvh) * PS + cell % PS;
+                    const double p = std::exp(s8[(size_t) c] - m8), p8 = e4m3(p * 256) / 256;
+                    l8 += p >= std::ldexp(1.0, -14) ? p : 0;
+                    for (int64_t d = 0; d < HD; ++d) a8[(size_t) d] += p8 * e4m3(f4v(vf4, row, d));
+                }
+            }
             for (int64_t d = 0; d < HD; ++d) {
                 double a = 0;
                 for (int64_t c = 0; c < w; ++c) {
@@ -272,6 +309,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
                 const size_t at = (size_t) ((i * NH + h) * HD + d);
                 ref_scale = std::max(ref_scale, std::fabs(r));
                 refs.emplace_back(at, r);
+                if (fmt == 3) refs8.push_back(a8[(size_t) d] / l8);
                 err_old = std::max(err_old, std::fabs(o[at] - r));
                 err_new = std::max(err_new, std::fabs(nw[at] - r));
             }
@@ -429,7 +467,18 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         ck(cudaMemcpy(w.data(), d_w, w.size() * 2, cudaMemcpyDeviceToHost), "down");
         double e_ref = 0, e_new = 0;
         for (const auto& [at, v] : refs) e_ref = std::max(e_ref, std::fabs(un[at] - v));
-        for (size_t i = 0; i < un.size(); ++i) e_new = std::max(e_new, (double) std::fabs(un[i] - nw[i]));
+        double e2 = 0, n2 = 0;
+        for (size_t i = 0; i < un.size(); ++i) {
+            const double d = un[i] - nw[i];
+            e_new = std::max(e_new, std::fabs(d)), e2 += d * d, n2 += (double) nw[i] * nw[i];
+        }
+        const double rel = std::sqrt(e2 / std::max(n2, 1e-300));
+        double own = 0;   // rel: from the exact sums; own: from the ones with its roundings
+        if (fmt == 3) {
+            double d2 = 0, r2 = 0;
+            for (size_t i = 0; i < refs.size(); ++i) d2 += std::pow(un[refs[i].first] - refs8[i], 2), r2 += refs8[i] * refs8[i];
+            own = std::sqrt(d2 / r2);
+        }
         const size_t bad = nonfinite(un);
         long wide = 0;   // tiles whose union passed the cap: their queries take the kernel of one query a block
         const int64_t groups = (nq + 7) / 8, tile_bytes = (int64_t) (us_bytes - 256 - (uint64_t) nq * 36) / groups;
@@ -473,10 +522,12 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         cudaEventRecord(u1);
         ck(cudaEventSynchronize(u1), "time");
         cudaEventElapsedTime(&ms, u0, u1);
-        if (bad || e_ref > 2e-3 * ref_scale || e_new > 3e-3 * scale) fail("is off the reference");
+        // over an NVFP4 cache it works in E4M3: held to the double sums with the same roundings, but
+        // for the probabilities, which it rounds against the largest score so far and not the largest of all
+        if (bad || (fmt == 3 ? own > 0.015 || rel > 0.12 : e_ref > 2e-3 * ref_scale || e_new > 3e-3 * scale)) fail("is off the reference");
         if (g != w) fail("gates its rows other than gate_attn");
-        std::printf("%s the union kernel: vs FP64 %.3g, vs the kernel of one query a block %.3g; %ld of %lld tiles too wide; %.3f ms per chunk\n",
-                    union_ok ? "ok  " : "FAIL", e_ref, e_new, wide, (long long) groups, ms / (float) reps);
+        std::printf("%s the union kernel: vs FP64 %.3g, vs the kernel of one query a block %.3g, rms %.4f of the output's, %.4f with its own roundings; %ld of %lld tiles too wide; %.3f ms per chunk\n",
+                    union_ok ? "ok  " : "FAIL", e_ref, e_new, rel, own, wide, (long long) groups, ms / (float) reps);
         for (void* x : {(void*) d_un, (void*) d_g, (void*) d_w, (void*) d_qf, d_us}) cudaFree(x);
     }
     if (fmt == 1) {
