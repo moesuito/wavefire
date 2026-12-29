@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - load_t0).count());
     if (gpu) {
         const auto warm_t0 = std::chrono::steady_clock::now();
-        const Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+        const Image gray{256, 256, std::vector<uint8_t>((size_t) 256 * 256 * 3, 128)};   // the product library loads its kernels at any size
         const Size sz = fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;
         normalize_planar(to_canvas(gray, sz), planar);

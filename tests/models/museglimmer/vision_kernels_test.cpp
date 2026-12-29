@@ -2,8 +2,11 @@
 // references, on non-square patch grids, without a pack: launch_embed reads the position table at the reference's
 // coordinates (a window-order permutation of the rows, a gh != gw grid, and the transposed reading differs), and
 // launch_post_pool_shuffle's LayerNorm, pool x pool average and 2 x 2 shuffle land each value in its place within one bf16
-// step of a double reference. Exits 77 without a GPU.
+// step of a double reference. launch_attention over windows and whole frames of uneven sizes against double, a row's bits the same
+// whatever entry of the table holds it, nothing written outside the entries' rows. Exits 77 without a GPU.
 #include "models/museglimmer/vision/kernels.hpp"
+
+#include "wavefire/kernels/f16_bits.hpp"
 
 #include <cuda_runtime.h>
 
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -189,6 +193,74 @@ void pool_case(int gh, int gw, int pool) {
     cudaFree(dx), cudaFree(dw), cudaFree(db), cudaFree(dat), cudaFree(dy);
 }
 
+// Frames of `frame` rows in windows of `win`: every row attends to its window (or, `full`, to its frame), entries of up to
+// `per` queries.
+std::vector<AttnBlock> table(int n, int span, int per) {
+    std::vector<AttnBlock> t;
+    for (int k0 = 0; k0 < n; k0 += span) {
+        const int k1 = std::min(n, k0 + span);
+        for (int q0 = k0; q0 < k1; q0 += per) t.push_back({q0, std::min(k1, q0 + per), k0, k1});
+    }
+    return t;
+}
+
+void attention_case(int n, int span) {
+    constexpr int H = 16, HD = 96;
+    std::mt19937 rng(11);
+    std::normal_distribution<float> nd(0.f, 1.3f);
+    std::vector<uint16_t> h[3];
+    std::vector<float> f[3];
+    for (int i = 0; i < 3; ++i) {
+        for (size_t j = 0; j < (size_t) H * n * HD; ++j) h[i].push_back(wavefire::kernels::f16_from_f32(nd(rng)));
+        for (uint16_t x : h[i]) f[i].push_back(wavefire::kernels::f32_from_f16(x));
+    }
+    uint16_t *q = upload(h[0]), *k = upload(h[1]), *v = upload(h[2]);
+    const auto run = [&](const std::vector<AttnBlock>& t) {
+        AttnBlock* dt = upload(t);
+        float* out = upload(std::vector<float>((size_t) (n + 1) * H * HD, 1e30f));
+        launch_attention(q, k, v, dt, (int) t.size(), n, H, out, nullptr);
+        CU(cudaDeviceSynchronize());
+        std::vector<float> r = download(out, (size_t) (n + 1) * H * HD);
+        cudaFree(out);
+        cudaFree(dt);
+        return r;
+    };
+    const std::vector<float> got = run(table(n, span, 64));
+    double err = 0, all = 0;
+    for (int row = 0; row < n; row += std::max(1, n / 40)) {
+        const int k0 = row / span * span, k1 = std::min(n, k0 + span);
+        for (int head = 0; head < H; ++head) {
+            const auto at = [&](int i, int r) { return &f[i][((size_t) head * n + r) * HD]; };
+            std::vector<double> s;
+            double top = -1e300, z = 0, o[HD] = {};
+            for (int c = k0; c < k1; ++c) {
+                double d = 0;
+                for (int i = 0; i < HD; ++i) d += (double) at(0, row)[i] * at(1, c)[i];
+                s.push_back(d / std::sqrt((double) HD));
+                top = std::max(top, s.back());
+            }
+            for (int c = k0; c < k1; ++c) {
+                const double w = std::exp(s[(size_t) (c - k0)] - top);
+                z += w;
+                for (int i = 0; i < HD; ++i) o[i] += w * at(2, c)[i];
+            }
+            for (int i = 0; i < HD; ++i) {
+                const double want = o[i] / z, d = got[((size_t) row * H + head) * HD + i] - want;
+                err += d * d;
+                all += want * want;
+            }
+        }
+    }
+    char what[128];
+    std::snprintf(what, sizeof what, "attention, %d rows in spans of %d: %.1e of the rms from double", n, span, std::sqrt(err / all));
+    check(std::sqrt(err / all) < 1e-3, what);
+    const std::vector<float> other = run(table(n, span, 23));
+    std::snprintf(what, sizeof what, "attention, %d rows in spans of %d: the same bits from entries of 23 queries", n, span);
+    check(std::memcmp(got.data(), other.data(), got.size() * 4) == 0, what);
+    check(std::all_of(got.begin() + (std::ptrdiff_t) ((size_t) n * H * HD), got.end(), [](float x) { return x == 1e30f; }), "attention, nothing past the last row");
+    for (uint16_t* d : {q, k, v}) cudaFree(d);
+}
+
 }  // namespace
 
 int main() {
@@ -203,6 +275,7 @@ int main() {
     pool_case(8, 4, 2);    // a video group: 4 x 2 pooled patches, 2 x 1 merged rows
     pool_case(12, 20, 2);
     pool_case(4, 6, 1);    // a picture: no pooling, the shuffle alone
+    for (const auto& [n, span] : {std::pair<int, int>{1, 1}, {7, 7}, {64, 64}, {1000, 196}, {1000, 1000}, {4100, 4100}}) attention_case(n, span);
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }
