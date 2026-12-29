@@ -39,7 +39,7 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 
 ### Faster: Muse Glimmer 1.5 30B (STQ)
 
-- Prompts are read about 40% faster: 869 to 1,218 tokens/s at 4K, 892 to 1,249 at 8K, 890 to 1,238 at 16K. One run each.
+- Prompts are read about 40% faster: 863 to 1,218 tokens/s at 4K, 884 to 1,244 at 8K, 884 to 1,232 at 16K, two runs each by turns. 64K went from 788 to 1,064, one run each, and 128K is read at 885.
   - The product of weights and activations spent more instructions on scales than on the matrix unit. The weights now share one scale, which changes no bit and gave 15%. The activations have one scale a token instead of one every 32 values, which gave another 21%.
   - The second change moves the last bits of the sums. Against the FP16 prompt path, over 960 next tokens of docs and code: KLD 0.00215 +- 0.00030, from 0.00229 +- 0.00038. Perplexity 4.985, from 4.994, and 4.998 for the FP16 path.
 - Replies are written about 8% faster: conversation 44.5 to 48.2 tokens/s, structured text 218.9 to 235.6, prose 34.6 to 37.7. Two runs each, by turns.
