@@ -77,16 +77,16 @@ Savings are **estimates** unless marked measured. The ceilings overlap, so do no
 | 1 | **Muse STQ decode:** read the trellis words straight to registers | done: 49 to 35 ms of products a window | large | `museglimmer_stq_dense_parity` |
 | 2 | **Muse decode attention:** 8 or 16 rows a block, not 4 | large at depth, small in short chats | medium | `museglimmer_attn_parity` |
 | 3 | **Qwen4 hyper-connection reads:** 16 columns a tile, then fewer launches | 0.8 ms from 9 rows; ceiling 1.6 ms more at any width | medium | `hc_fp8_mix_parity` |
-| 4 | **Qwen4 decode attention (QSA), NVFP4 KV** | ceiling 1.4 ms a wide window, 0.3 narrow | small, then medium | `kv_nvfp4_parity`, `qsa_dec_attn_parity` |
+| 4 | **Qwen4 decode attention (QSA), NVFP4 KV** | done: 154 to 44 us a call of 9 rows | small, then medium | `kv_nvfp4_parity`, `qsa_dec_attn_parity` |
 | 5 | **Qwen4 router:** no spill at 5-8 rows, one weight read from 9 | ceiling 0.9 ms | medium | `mmvf_multi_parity` |
 | 6 | **Qwen4 shared expert past 8 rows** | ceiling 1.1 ms wide | medium | `shared_expert_parity` |
 | 7 | **Qwen4 prompt attention, NVFP4 KV:** native union kernel | done: 4.3 of 6.5 s of a 16K prompt, now 0.7 | medium | `qsa_prompt_attn_parity` |
 | 8 | **GDN recurrence past 8 rows** | up to 0.5 ms wide | medium | `dec_gdn_parity` |
-| 9 | **DFlash 2 attention** | part of 0.19-0.80 ms a round | medium | `gqa_window_parity` |
-| 10 | **Qwen4: drop the second int8 copy of the FFN input** | 0.1 ms | small | `shared_expert_parity` |
+| 9 | **DFlash 2 attention** | done: about 270 to 45 us a layer in Muse Glimmer | medium | `gqa_window_parity` |
+| 10 | **Qwen4: drop the second int8 copy of the FFN input** | done with item 3: written in the read's own launch | small | `shared_expert_parity` |
 | 11 | **`head_topk`:** fix past 24 columns, stream 17-24 | correctness for batches | small | `head_topk_parity` |
 | 12 | **Muse one-row attention:** remove the spill | plain decoding and trees | medium | `museglimmer_attn_parity` |
-| 13 | **Muse NVFP4 decode products:** 16 columns, no spill | ceiling 1.2 ms on the head | medium | `window_gemm_parity` |
+| 13 | **Muse NVFP4 decode products:** 16 columns, no spill | none left: the head reads at 329 GB/s, 2.29 ms | medium | `window_gemm_parity` |
 | 14 | **Union attention:** spills, `split_d_kernel`, LDS size | only with int8 or FP16 KV | medium | `qsa_prompt_attn_parity` |
 | 15 | **Muse vision attention:** native products | image input only | large | `museglimmer_vision_kernels_test` |
 
@@ -140,12 +140,12 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | Routed experts (`iq_kernels.cu`) | `native_gu_multi<40,0,128>`, `swiglu_q8_1_entries`, `native_down_sub8<40,_,32>` | keep | biggest stage, no scratch. 1.77 MB an expert is 5.4 us; see section 5 | low |
 | Expert combine (`native_moe.cu`) | `dm_combine4_kernel<10,..>` | keep | small | medium |
 | QSA block scores and top-k | `block_scores_*`, `qsa_block_topk_part` | keep | needs the guard of 1.4 | medium |
-| QSA attention (`qsa_decode_attn_body.inc:119`) | `attn_chunk_kernel<4>`, `attn_merge_kernel`, rotation, gate, quantise | rewrite | item 4 | high |
+| QSA attention (`qsa_decode_matrix.inc`) | `attn_matrix_chunk_kernel`, `attn_merge_kernel` | native | item 4, rewritten in December 2026 | high |
 | QSA attention, batch windows | `verify_attn` | rewrite | scr 208, 1,224 moves | medium |
 | Output head (`i8p_head.cu`) | 1-8 `i8p_rows`; 9-32 `i8p_wide_gfx12`; 33+ `i8_gemm` | keep | 1.57 ms at 9 against 1.54 | high |
 | Int8 products of DFlash 2 (`q8_mma.cu`) | `q8_stream_gfx12_kernel` | keep | reference design | high |
 | DFlash 2 short list (`head_topk.cu`) | 1-16 `topk_stream_gfx12`; 17-24 `topk_sliced<24>`; 25+ `topk_mma` | keep / adapt / rewrite | items 11 and 1.1 | high |
-| DFlash 2 attention (`gqa_attn.cu`) | `decode_mma_kernel` | rewrite | item 9 | high |
+| DFlash 2 attention (`gqa_drafter_rows.cuh`) | `drafter_rows_kernel`, `decode_merge_kernel` | native | item 9, rewritten in December 2026 | high |
 | PLE products | `bf16_f32_mmvf_x2048`, `multi<..,8,4>` | adapt | scr 144 and 272 | medium |
 | Sampler (`sampler.cu`) | candidate kernels | keep | scr 592-1,168, but a small share | low |
 | Launch count | roughly 20-25 a layer | adapt | an empty stage costs 2.3-2.7 us (measured) | medium |
@@ -169,7 +169,7 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | Family | What gfx1200 runs | Verdict | Reason and evidence | Sure |
 | --- | --- | --- | --- | --- |
 | STQ decode (`stq_decode.cu`) | `stq_decode_kernel<N, 1>` to 16 rows, `<N, 2>` past them | native | item 1, rewritten in December 2026 | high |
-| STQ transforms | `stq_dense_in`, `_out`, `_swiglu` | adapt | about 15 launches a layer, 52 layers | medium |
+| STQ transforms | `stq_dense_in`, `_out`, `_swiglu` | native | rewritten in December 2026, no scratch, no barrier | high |
 | NVFP4 decode and head (`window_gemm*.cu`) | `wgemm_kernel<1,..>`; 8, 16, 32 or more columns | adapt | item 13. No sm_120 path left | medium |
 | Decode attention (`attn_mma.cu`) | `attn_mma_hip_kernel<4,KF>`; one-row `<1,KF>` | adapt | items 2 and 12. Four-row: v229-239, no scratch | high |
 | Attention merge (`attn.cu:195`) | `attn_merge_kernel` | keep | v17 | medium |
