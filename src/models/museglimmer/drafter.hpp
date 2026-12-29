@@ -75,10 +75,10 @@ constexpr int kTreeNodes = 32;   ///< a draft tree's nodes at most (kernels::Dra
 /// is kept about a third of the time), so the softer scores spend the tree's nodes on alternatives near the root more and
 /// on long paths less, which keeps more tokens a window. Only which drafts are verified changes.
 constexpr float kTreeTemp = 1.0f / 0.6f;
-/// --draft-tree: a solo window verifies the tree instead of the path.  Off: the path's drafts carry their chances, so the
-/// policy cuts a window to what is likely, where a tree always fills all of its 16 rows for about as many tokens kept.
+/// A solo window verifies the tree, all 16 rows of it: a row costs a window about 0.5% of its time and the tree keeps a third
+/// more tokens than the likeliest path. Tests turn it off to run the path a batch window takes.
 inline bool& draft_trees() {
-    static bool on = false;
+    static bool on = true;
     return on;
 }
 

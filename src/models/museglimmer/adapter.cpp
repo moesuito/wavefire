@@ -69,8 +69,6 @@ public:
             o.spec_given = true;
         } else if (a == "--draft-log") {
             core::diagnostics().draft_log = args.next("--draft-log");
-        } else if (a == "--draft-tree") {
-            draft_trees() = true;
         } else {
             return false;
         }

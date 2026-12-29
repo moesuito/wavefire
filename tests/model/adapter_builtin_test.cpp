@@ -68,9 +68,6 @@ int main() {
         check(all.size() == 3 && all[0].flag == "--relaxed-drafting" && all[1].effect == "--route-prior 1.5 changes expert routing" &&
                   all[2].effect == "--route-tail-skip 9 drops low-ranked missed experts",
               "qwen4exp: every lossy flag, bare ones at their defaults, in the warning order");
-        check(lossy_of(*q, {"--draft-tree"}).size() == 1, "qwen4exp refuses --draft-tree");
     }
-    if (const model::ModelAdapter* m = model::find_adapter("museglimmer"))
-        check(lossy_of(*m, {"--draft-tree"}).empty(), "museglimmer takes --draft-tree");
     return failures ? 1 : 0;
 }

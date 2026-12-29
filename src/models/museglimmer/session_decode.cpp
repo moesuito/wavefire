@@ -117,6 +117,11 @@ bool Session::tree_window(const model::DecodeRequest& r, model::Result& res) {
     std::copy(out, out + L, r.row_tokens);
     *r.tree_accepted = L - 1;
     if (r.next_token) *r.next_token = out[L - 1];
+    // the kept rows' move is on the stream, the copy is not
+    if (r.logits && core::window_sync::host_sync(stream_) != cudaSuccess) {
+        res = {model::Status::Error, "museglimmer: the window failed"};
+        return true;
+    }
     if (r.logits && core::device_copy(r.logits, logits_ + (size_t) (L - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
         res = {model::Status::Error, "museglimmer: copying the logits failed"};
         return true;
