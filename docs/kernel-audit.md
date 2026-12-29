@@ -114,7 +114,7 @@ Notes for each:
 
 Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 
-**Corrections from a trace.** The tables below were read from the code. On 28 December 2026 the kernels the engine launches were logged with both of our packs ([how](kernel-tests.md#how-to-trace-it-yourself)). Where the two disagree, the trace is right:
+**Corrections from a trace.** The tables below were read from the code. On 28 December 2026 the kernels the engine launches were logged with both of our packs ([how](../tests/kernels.md#how-to-trace-it-yourself)). Where the two disagree, the trace is right:
 
 - **NVFP4 prompt (`fp4_dense.cu`), Muse Glimmer:** never launched. All text products of our pack are STQ, so its prompt runs `stq_mxfp8_gemm_gfx12_kernel` only. `fp4_dense.cu` needs a pack with NVFP4 text matrices.
 - **GDN recurrence in batch windows, Qwen4:** missing from the table. Several conversations together run `gates_kernel`, `seg_conv_kernel`, `rec_split_seg_kernel` and `rec_norm_kernel`, not the fused kernel.
