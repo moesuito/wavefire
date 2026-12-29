@@ -88,7 +88,7 @@ Savings are **estimates** unless marked measured. The ceilings overlap, so do no
 | 12 | **Muse one-row attention:** remove the spill | plain decoding and trees | medium | `museglimmer_attn_parity` |
 | 13 | **Muse NVFP4 decode products:** 16 columns, no spill | none left: the head reads at 329 GB/s, 2.29 ms | medium | `window_gemm_parity` |
 | 14 | **Union attention:** spills, `split_d_kernel`, LDS size | only with int8 or FP16 KV | medium | `qsa_prompt_attn_parity` |
-| 15 | **Muse vision attention:** native products | image input only | large | `museglimmer_vision_kernels_test` |
+| 15 | **Muse vision attention:** native products | done, with Qwen4's: 50 times faster at the largest size | large | `museglimmer_vision_kernels_test` |
 
 Notes for each:
 
@@ -177,9 +177,9 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 | NVFP4 prompt (`fp4_dense.cu`) | `fp4_product_hip`, `fp4_swiglu_hip` | keep | v180-186, no scratch, no moves | high |
 | Prompt attention (`attn_prompt.cu`) | `attn_prompt_hip_kernel` | keep | with four warps v221, no scratch. See 1.2 | high |
 | Drafter prompt (`stq_prompt_mxfp8.cu`) | `stq_prompt_nvfp4_gemm`; `bf16_gemm_scaled_nvfp4_gfx12` for packs without STQ | native | on the 8-bit product since December 2026 | high |
-| Vision attention (`vision/kernels.cu`) | `attention_k` | rewrite | item 15 | high |
+| Vision attention (`vision/kernels.cu`) | `attention_k` | native | item 15, rewritten in December 2026 | high |
 
-The shared encoder in `src/vision` was compiled but its dispatch was not traced. Its `attention_k` has 2,976 to 3,440 bytes of scratch, so look at it before relying on it.
+The shared encoder in `src/vision` was compiled but its dispatch was not traced. Its `attention_k` had 2,976 to 3,440 bytes of scratch until it was rewritten in December 2026.
 
 ## 4. Code nothing on RDNA 4 reaches
 

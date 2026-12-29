@@ -42,6 +42,21 @@ Qwen4's two runs are two texts, on 32 GB of RAM.
 
 - Pillow 13.0.0 and pypdf 7.4.2, which close known security holes in reading images and PDFs. Run `pip install -r requirements.txt` again.
 
+### Faster: pictures, both models
+
+- **The image encoders' attention is native.** It was translated CUDA with up to 3.4 KB of scratch a lane, and its time grows with the square of the picture's size. A wave now takes one head for 16 or 32 patches, which are the matrix instruction's columns. Encoder time, one run each, seconds:
+
+  | Picture | Qwen4 before | now | Muse Glimmer before | now |
+  | --- | ---: | ---: | ---: | ---: |
+  | 512 x 512 | 0.34 | 0.05 | 0.62 | 0.23 |
+  | 1024 x 1024 | 5.1 | 0.19 | 4.0 | 0.85 |
+  | 1920 x 1080 | 18.7 | 0.76 | | |
+  | 2048 x 2048 | 78 | 1.5 | 50 | see below |
+
+  - Checked against double. Qwen4's embeddings of four pictures differ from the old ones by 0.7 to 0.8% of their norm, from rounding.
+  - Muse Glimmer's largest picture still takes 13 s when it follows several others, because part of its memory leaves the card ([#54](https://github.com/moesuito/wavefire/issues/54)).
+- **Qwen4 starts with vision in 38 s instead of 117.** The start encoded a 2048 x 2048 picture to load AMD's matrix library, which a small picture does as well: 80 s to 1.7.
+
 ### Faster: Qwen4-35B-A3B
 
 - **What 64 GB of RAM give Qwen4 on a 16 GB card.** The test PC went from 2 x 16 GB of DDR4-3800 to 4 x 16 GB of DDR4-2933, whose copy speed is 35 GB/s instead of 46. Through the server, one run with 32 GB and two with 64, seconds:
