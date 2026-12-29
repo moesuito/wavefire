@@ -101,6 +101,30 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** the card is at its power limit in all of them, about 182 W, and its clock falls from 2,984 MHz in a loop of matrix instructions alone to 2,601. Reading the same tiles from cache all the time changes nothing, so memory bandwidth is not the limit. The matrix instruction alone reaches 180 to 194 TFLOP/s.
 - **Try again if:** a loop moves clearly fewer bytes for each product, such as 4-bit weights, or the power limit changes.
 
+### More shapes of Muse Glimmer's prompt product
+- **Result:** slower, or no gain
+- **Idea:** writing operands to shared memory takes a fifth of the product's time, so larger blocks, longer steps or fewer registers might win more than 128 tokens by 256 rows does.
+- **Test:** the product alone, the 52 layers in ms for 2,048 tokens, best of four interleaved rounds. Today's, 128 x 256 with 32 x 128 a wave: 859 to 877. Before it, 128 x 128: 974 to 1,032.
+- **Numbers:** 256 x 256: 1,065. The same without the output's Hadamard at its end: 820. 256 x 128: 891 to 900. Steps of 128 of K instead of 64: 958. A limit of 216 registers 924, of 192 registers 1,780. In the engine, 256 x 256 with 64 x 64 a wave: 1,462 tokens/s where 128 x 128 gave 1,520.
+- **Why it failed:** a block of 16 waves leaves room for one block a processor, which idles while the block waits at its end. Below 220 registers the loop spills.
+- **Try again if:** the end of the product moves to a kernel of its own at no cost in traffic.
+
+### Skipping runs of keys with no weight in Muse Glimmer's prompt attention
+- **Result:** no gain
+- **Idea:** where all 64 keys of a run are under 2^-14 of a row's best, the probabilities are 0 and half the products can go, with the same bits.
+- **Test:** the engine at 8K and 64K of real text, one run each.
+- **Numbers:** 1,618 and 1,618 tokens/s at 8K; 1,504 and 1,505 at 64K.
+- **Why it failed:** a wave holds 16 rows, and one of them nearly always gives some key of the run a little weight.
+- **Try again if:** rows with the same taste in keys can share a wave.
+
+### Wider or narrower strips of Muse Glimmer's gate and up
+- **Result:** no gain
+- **Idea:** 4,096 rows a strip halve the launches, 1,024 fit the cache better than 2,048.
+- **Test:** the engine at 8K and 16K, by turns.
+- **Numbers:** at 16K 1,525 with 4,096 rows, 1,521 with 2,048 and 1,484 with 1,024.
+- **Why it failed:** 2,048 rows already stay in the cache with FP16 outputs, and narrower strips add launches.
+- **Try again if:** the card's cache or the scratch changes.
+
 ### Scaling STQ weights at the end of the sum
 - **Result:** wrong output
 - **Idea:** move a factor of 4,096 out of the inner loop.

@@ -74,7 +74,7 @@ Savings are **estimates** unless marked measured. The ceilings overlap, so do no
 
 | # | Change | Expected effect | Effort | Test |
 | --- | --- | --- | --- | --- |
-| 1 | **Muse STQ decode:** read the trellis words straight to registers | ceiling 16 ms of a 70 ms window | large | `museglimmer_stq_dense_parity` |
+| 1 | **Muse STQ decode:** read the trellis words straight to registers | done: 49 to 35 ms of products a window | large | `museglimmer_stq_dense_parity` |
 | 2 | **Muse decode attention:** 8 or 16 rows a block, not 4 | large at depth, small in short chats | medium | `museglimmer_attn_parity` |
 | 3 | **Qwen4 hyper-connection reads:** 16 columns a tile, then fewer launches | 0.8 ms from 9 rows; ceiling 1.6 ms more at any width | medium | `hc_fp8_mix_parity` |
 | 4 | **Qwen4 decode attention (QSA), NVFP4 KV** | ceiling 1.4 ms a wide window, 0.3 narrow | small, then medium | `kv_nvfp4_parity`, `qsa_dec_attn_parity` |
@@ -159,15 +159,15 @@ Verdicts: **keep**, **adapt** (change part of it), **rewrite**.
 
 | Family | What gfx1200 runs | Verdict | Reason and evidence | Sure |
 | --- | --- | --- | --- | --- |
-| STQ decode (`stq_dense*.cu`) | 1-8 `t8`; 9-16 `ws16`; 17-64 `ws32` | adapt | item 1. Products are native, the staging is not | high |
+| STQ decode (`stq_decode.cu`) | `stq_decode_kernel<N, 1>` to 16 rows, `<N, 2>` past them | native | item 1, rewritten in December 2026 | high |
 | STQ transforms | `stq_dense_in`, `_out`, `_swiglu` | adapt | about 15 launches a layer, 52 layers | medium |
 | NVFP4 decode and head (`window_gemm*.cu`) | `wgemm_kernel<1,..>`; 8, 16, 32 or more columns | adapt | item 13. No sm_120 path left | medium |
 | Decode attention (`attn_mma.cu`) | `attn_mma_hip_kernel<4,KF>`; one-row `<1,KF>` | adapt | items 2 and 12. Four-row: v229-239, no scratch | high |
 | Attention merge (`attn.cu:195`) | `attn_merge_kernel` | keep | v17 | medium |
-| STQ prompt (`stq_prompt_mxfp8.cu:576`) | `stq_mxfp8_gemm_gfx12_kernel` | keep | v206, no scratch, no moves | high |
+| STQ prompt (`stq_prompt_mxfp8.cu`) | `stq_prompt_product_kernel`, `stq_prompt_in_e4m3_kernel`, `stq_prompt_swiglu_strip_kernel` | native | rewritten in December 2026, no scratch | high |
 | NVFP4 prompt (`fp4_dense.cu`) | `fp4_product_hip`, `fp4_swiglu_hip` | keep | v180-186, no scratch, no moves | high |
 | Prompt attention (`attn_prompt.cu`) | `attn_prompt_hip_kernel` | keep | with four warps v221, no scratch. See 1.2 | high |
-| Drafter prompt (`glue.cu:391`) | `bf16_gemm_scaled_nvfp4_gfx12` | keep | native | high |
+| Drafter prompt (`stq_prompt_mxfp8.cu`) | `stq_prompt_nvfp4_gemm`; `bf16_gemm_scaled_nvfp4_gfx12` for packs without STQ | native | on the 8-bit product since December 2026 | high |
 | Vision attention (`vision/kernels.cu`) | `attention_k` | rewrite | item 15 | high |
 
 The shared encoder in `src/vision` was compiled but its dispatch was not traced. Its `attention_k` has 2,976 to 3,440 bytes of scratch, so look at it before relying on it.
