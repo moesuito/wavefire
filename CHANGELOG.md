@@ -43,7 +43,6 @@ Speeds are from an RX 9060 XT 16 GB with VRAM at 2,800 MHz (about 2,500 stock), 
 - **Replies are written 17 to 49% faster:** conversation 48.0 to 71.6 tokens/s, prose 37.1 to 52.5, structured text 235 to 276. Two runs each, by turns. At 100K tokens of context, one run each, 48.6 to 53.5 and 42.0 to 44.8 from the tree alone.
   - DFlash 2 verifies a tree of drafts again, now that the tree is right. The compiler had moved a lane shuffle into a branch, and the search took wrong nodes. The fixed tree keeps 3.97 tokens a window in conversation, where the likeliest path keeps 3.02. `--draft-tree` is gone, a lone conversation always takes the tree.
   - The product of the STQ weights is a new kernel. The weights go from memory straight to registers, and a slow 32-bit multiplication became two fast ones. The 52 layers' products take 35 ms a window instead of 49.
-  - The rule that picks a window's length knows what a row costs on the card, 0.5% of a window and not 14%.
   - Replies are the same, to the last bit of every token's probability, with the tree, with the path and without drafts (2,181 drawn tokens).
 - **Prompts are read 26 to 33% faster:** 1,206 to 1,516 tokens/s at 4K, 1,238 to 1,600 at 8K, 1,229 to 1,628 at 16K, two runs each by turns. One run each: 1,507 at 64K, 1,341 at 128K and 1,129 at 232K.
   - The Hadamard transforms around each product run inside one wave, with no barrier. A sublayer's output is added, normed and transformed as the next product reads it.

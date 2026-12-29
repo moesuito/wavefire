@@ -109,6 +109,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** a block of 16 waves leaves room for one block a processor, which idles while the block waits at its end. Below 220 registers the loop spills.
 - **Try again if:** the end of the product moves to a kernel of its own at no cost in traffic.
 
+### A flat prior for the cost of a row in the window rule
+- **Result:** works, not worth it
+- **Idea:** the rule guesses that a row adds 14% to a window where every weight is on the card. On this card it adds 0.5%, so windows might be too short.
+- **Test:** Muse Glimmer verifying paths, conversation and prose, one run each with the same text; then `spec_tests`.
+- **Numbers:** 55.0 to 55.9 and 41.9 to 42.1 tokens/s.
+- **Why it failed:** with a flat guess the rule never tries a shorter window where rows are dear, which two of its tests check. A lone conversation takes the tree and all 16 rows anyway.
+- **Try again if:** a model that verifies paths with every weight on the card needs it, together with a way to try shorter windows.
+
 ### Skipping runs of keys with no weight in Muse Glimmer's prompt attention
 - **Result:** no gain
 - **Idea:** where all 64 keys of a run are under 2^-14 of a row's best, the probabilities are 0 and half the products can go, with the same bits.
