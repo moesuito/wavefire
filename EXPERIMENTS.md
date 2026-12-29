@@ -94,6 +94,14 @@ All entries below: RX 9060 XT 16 GB (gfx1200), VRAM at 2,800 MHz, Windows 11, HI
 - **Why it failed:** it reads the weights again for every 16 columns.
 - **Try again if:** a tile holds more columns.
 
+### A wider int8 product for Qwen4's prompt projections
+- **Result:** slower, or no gain
+- **Idea:** 128 tokens by 256 weight rows refill shared memory less often for each product than today's 128 by 128. That won 14% for Muse Glimmer.
+- **Test:** `i8_gemm_epilogue_test --bench`, the int8 products of a 16,739-token prompt.
+- **Numbers:** today 544 ms. With 8 waves of 32 x 128 a block 654, with 16 waves of 32 x 64 it is 550.
+- **Why it failed:** a wave of 32 x 128 takes 246 registers, so one block fits on a compute unit where two did. With 16 waves the products only do as well as before.
+- **How far the card goes:** the matrix instruction alone reaches 168 TFLOP/s in FP8 and 194 in INT8 on random operands, 149 and 152 with the operands read from shared memory, and 105 and 114 when shared memory is refilled from the cache for every 64 values, as a product has to. FP16: 99, 79 and 42. With zeros for operands the first two come out higher, 186 and 187 in FP8. The projections run at 82 to 100.
+
 ### Qwen4's prompt attention in FP16, with the queries closer
 - **Result:** slower
 - **Idea:** the queries are read again for every 32 keys, which is most of the traffic. Keep them in registers or in shared memory.
