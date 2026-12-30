@@ -2,7 +2,7 @@
 
 Stage 3, Desktop app. Issue [#82](https://github.com/moesuito/wavefire/issues/82). [The plan](../README.md).
 
-**Needs first:** [09 Foundation of the app](09-app-foundation.md), [10 The app starts and watches the server](10-app-runs-the-server.md).
+**Needs first:** [09 Foundation of the app](09-app-foundation.md), [10 The app and the server are one thing](10-app-runs-the-server.md).
 
 ## Goal
 
@@ -10,7 +10,8 @@ Wavefire stays in the background and out of the way.
 
 ## What is there today
 
-- Closing the window must free its RAM and VRAM: that is the reason to leave the browser. GPUI has no tray of its own, so a separate crate does it.
+- Closing the window must free its RAM and VRAM: that is the reason to leave the browser. Slint has a tray icon of its own, `SystemTrayIcon`.
+- Quitting is only in the tray menu, and it ends the server and the engine too.
 
 ## Steps
 

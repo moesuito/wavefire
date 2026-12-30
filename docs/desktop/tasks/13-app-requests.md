@@ -18,7 +18,7 @@ The full view of each request, with its prompt, reply, tools and raw data.
 1. The list with search and filters.
 2. The page of a request with its tabs, live while it runs.
 3. Copy, clear all, and the keys `j`, `k`, `1` to `4` and `c`.
-4. Very long prompts open at once: draw only what is visible.
+4. Very long prompts open at once: draw only what is visible. Task 01 says how, since this is the hardest screen for Slint.
 
 ## Done when
 
