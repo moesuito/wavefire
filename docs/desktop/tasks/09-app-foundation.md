@@ -1,0 +1,30 @@
+# 09. Foundation of the app
+
+Stage 3, Desktop app. [The plan](../README.md).
+
+**Needs first:** [01 Prototype of the Console in GPUI](01-prototype-console.md).
+
+## Goal
+
+A Rust workspace with a window, our look, and a connection to the server, built by CI.
+
+## What is there today
+
+- Starts clean after the prototype's decision (task 01).
+
+## Steps
+
+1. Create `app/` with separate crates: the server's client, the state, the drawing and the program.
+2. Bring over the design: colours, sizes, both themes, Geist and Geist Mono in fixed weights, the icons.
+3. Write the client for `/api/state/stream`, the logs and the requests, with reconnection.
+4. Keep all network and file work off the drawing thread.
+5. Pin GPUI and check licences and advisories in CI.
+6. Add picture tests of the components.
+
+## Done when
+
+- [ ] The window opens in both themes and follows Windows' choice
+- [ ] It reconnects by itself after the server restarts
+- [ ] A slow or stopped server never freezes the window, checked by a test
+- [ ] CI builds it for Windows on every pull request
+- [ ] `docs/building.md` says how to build it
