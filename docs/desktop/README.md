@@ -14,19 +14,26 @@ Written on 29 December 2026. Nothing here is built yet.
 
 ## How it fits together
 
-| Part | Program at the end | What it does | Today | At the end |
-| --- | --- | --- | --- | --- |
-| App | `wavefire.exe` | A screen for the server, the tray | Does not exist | Rust with GPUI |
-| Server | `wavefire-server.exe` | API, models, settings, downloads, hardware figures | Python, about 22,000 lines, started by `wavefire.exe` | Rust |
-| Engine | `wavefire-engine.exe` | Runs the model | C++ and HIP, also `wavefire.exe` | The same |
-| Web UI | files of the server | A screen for the server | HTML and JavaScript | The same, without the chat and with the settings |
+At the end there are two programs:
 
-Each is the parent of the next: the app starts the server, and the server starts the engine. On a desktop the server runs while the app is open, and the tray counts as open. On a machine without a screen the server runs alone.
+| Program | What is in it |
+| --- | --- |
+| `wavefire.exe` | The app: window, tray, API, web UI, models, settings, downloads, hardware figures. With `--headless` it runs without a window, on a machine without a screen |
+| `wavefire-engine.exe` | The engine: runs the model. Started and ended by the first |
+
+How each part gets there:
+
+| Part | Today | While the server is Python | At the end |
+| --- | --- | --- | --- |
+| App | Does not exist | `wavefire.exe`, Rust with Slint | `wavefire.exe` |
+| Server | Python, about 22,000 lines, started by `wavefire.exe` | `wavefire-server.exe`, a hidden child that lives and dies with the app | Rust, inside `wavefire.exe` |
+| Engine | C++ and HIP, also `wavefire.exe` | `wavefire-engine.exe` | `wavefire-engine.exe` |
+| Web UI | HTML and JavaScript | Without the chat, with the settings | The same |
 
 Three rules follow from this:
 
 1. **Both screens are thin.** What a screen can do is an action of the server's API. Neither has rules of its own, so the two cannot disagree.
-2. **The engine stays apart.** It can fail or restart, and the app and the API stay up. The server never needs the app.
+2. **App and server are one, and the engine stays apart.** One thing to open and to quit. The engine touches the driver and the card, so it is the part most likely to fail: when it does, the app and the API stay up, and ending it gives back all of its VRAM.
 3. **The screen never waits.** Loading, downloading and network work happen away from the drawing.
 
 ## The largest change underneath
@@ -38,8 +45,9 @@ Today almost everything is decided by flags at the start: context, vision, draft
 | Question | Decision | Why |
 | --- | --- | --- |
 | Language | Rust | Light, native, no runtime to install |
-| Interface | GPUI, confirmed or not by the prototype | Pure Rust, drawn with Direct3D 11, runs on Windows and Linux, Apache-2.0, in use by Zed. It is not at 1.0 yet, so its version is pinned |
-| Looked at and left | Slint, Qt, Rune | Slint is steadier but has fewer ready parts for a screen like ours. Qt mixes two languages and makes a bigger install. Rune, OpenCode's framework, began in October 2026 and is a pre-release |
+| Interface | Slint, confirmed or not by the prototype | Stable since 1.0, with a tray icon of its own, native on Windows and Linux, drawn by the card or by the processor alone. App and server share a program, so steadiness counts more than ready-made parts |
+| Second choice | GPUI | More ready parts and better with very long text, and Zed runs on it. It is at 0.3, its updates can break code, it has no tray, and it leaks memory on Windows when a tray program starts it again and again |
+| Looked at and left | Qt, Rune | Qt mixes two languages and makes a bigger install. Rune, OpenCode's framework, began in October 2026 and is a pre-release |
 | Order | The app first, over the Python server; then Rust, piece by piece | It is useful much sooner, and the old server is there to compare with |
 | Chat | Removed from both | Chat programs do it better |
 | Kept | Reading documents, the Share card, Bench, the requests monitor | |
@@ -48,7 +56,7 @@ Today almost everything is decided by flags at the start: context, vision, draft
 | API key | Generated, typed, or none, chosen on the screen | |
 | Models | Our tested list on top; then what is found on Hugging Face and fits | |
 | Languages | Portuguese and English, beside the ones the web UI has | |
-| Programs | `wavefire.exe` is the app; `wavefire-server.exe` is its child process | One thing to open and to close, and nothing left running behind it |
+| Programs | App and server in one, `wavefire.exe`; the engine in its own, `wavefire-engine.exe` | One thing to open and to close, and nothing left running behind it |
 | Place | This repository, MIT like the rest | |
 
 ## What Rust will and will not give
@@ -67,7 +75,7 @@ Prove the interface before betting on it.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [01 Prototype of the Console in GPUI](tasks/01-prototype-console.md) | - | [#67](https://github.com/moesuito/wavefire/issues/67) |
+| [01 Prototype of the Console in Slint](tasks/01-prototype-console.md) | - | [#67](https://github.com/moesuito/wavefire/issues/67) |
 
 ### 2. Server ready for a UI
 
@@ -91,7 +99,7 @@ The console as a native Windows program.
 | Task | Needs first | Issue |
 | --- | --- | --- |
 | [09 Foundation of the app](tasks/09-app-foundation.md) | 01, 38 | [#75](https://github.com/moesuito/wavefire/issues/75) |
-| [10 The app starts and watches the server](tasks/10-app-runs-the-server.md) | 09, 04, 38 | [#76](https://github.com/moesuito/wavefire/issues/76) |
+| [10 The app and the server are one thing](tasks/10-app-runs-the-server.md) | 09, 04, 38 | [#76](https://github.com/moesuito/wavefire/issues/76) |
 | [11 The Console view](tasks/11-app-console.md) | 09 | [#77](https://github.com/moesuito/wavefire/issues/77) |
 | [12 The Requests, Stats, Slots, Hardware and Logs tabs](tasks/12-app-tabs.md) | 11 | [#78](https://github.com/moesuito/wavefire/issues/78) |
 | [13 The Requests view](tasks/13-app-requests.md) | 09 | [#79](https://github.com/moesuito/wavefire/issues/79) |
@@ -137,7 +145,7 @@ Replace Python piece by piece, with the old server as the reference.
 | [32 Rust: the OpenAI and Anthropic APIs](tasks/32-rust-http-api.md) | 30, 31 | [#98](https://github.com/moesuito/wavefire/issues/98) |
 | [33 Rust: models, settings and state](tasks/33-rust-router-and-settings.md) | 32 | [#99](https://github.com/moesuito/wavefire/issues/99) |
 | [34 Rust: pictures, documents and the optional APIs](tasks/34-rust-media.md) | 32 | [#100](https://github.com/moesuito/wavefire/issues/100) |
-| [35 Switch over and remove Python](tasks/35-remove-python.md) | 33, 34, 28 | [#101](https://github.com/moesuito/wavefire/issues/101) |
+| [35 One program: the server moves into the app](tasks/35-remove-python.md) | 10, 33, 34, 28 | [#101](https://github.com/moesuito/wavefire/issues/101) |
 
 ### 7. Linux
 
@@ -159,7 +167,8 @@ The same server without a screen, then the same app.
 
 | Risk | What we do |
 | --- | --- |
-| GPUI is young and can break between versions | Prototype first, pin the version, keep our drawing in one crate |
+| Slint is weak with very long text or with the expert map | Both are in the prototype (01), with GPUI as the second choice |
+| A window that fails takes the API with it | Drawing and server on different threads without shared locks, and a test that keeps the window busy (35) |
 | The Rust server behaves differently with some client | Record what the old one does first (29), and compare every piece with it |
 | We own one card, an RX 9060 XT 16 GB | Label other settings as estimates, and ask owners to run them (issues 3 and 60) |
 | A pack from a stranger is badly made or hostile | Read the header with care, run templates in a sandbox, check hashes, label it as not tested |
@@ -172,4 +181,3 @@ These are the maintainer's to decide, and none stops the first stages:
 
 - A code signing certificate, which costs money every year.
 - When the installer is published. The first one is only for testing.
-- Whether the web UI is redrawn with GPUI one day. GPUI also runs in browsers, so one code could make both screens. The page we have is lighter and ready, so it stays for now.

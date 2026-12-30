@@ -2,7 +2,7 @@
 
 Stage 3, Desktop app. Issue [#81](https://github.com/moesuito/wavefire/issues/81). [The plan](../README.md).
 
-**Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md), [04 Apply a setting by restarting only the engine](04-engine-restart.md), [05 API address and key from the UI](05-api-access.md), [06 Choose who can reach the server](06-network-access.md), [09 Foundation of the app](09-app-foundation.md), [10 The app starts and watches the server](10-app-runs-the-server.md).
+**Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md), [04 Apply a setting by restarting only the engine](04-engine-restart.md), [05 API address and key from the UI](05-api-access.md), [06 Choose who can reach the server](06-network-access.md), [09 Foundation of the app](09-app-foundation.md), [10 The app and the server are one thing](10-app-runs-the-server.md).
 
 ## Goal
 

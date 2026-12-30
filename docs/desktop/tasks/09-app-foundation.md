@@ -2,7 +2,7 @@
 
 Stage 3, Desktop app. Issue [#75](https://github.com/moesuito/wavefire/issues/75). [The plan](../README.md).
 
-**Needs first:** [01 Prototype of the Console in GPUI](01-prototype-console.md), [38 Give the server its own program name](38-program-names.md).
+**Needs first:** [01 Prototype of the Console in Slint](01-prototype-console.md), [38 Give the server its own program name](38-program-names.md).
 
 ## Goal
 
@@ -18,7 +18,7 @@ A Rust workspace that builds `wavefire.exe`, with a window, our look, and a conn
 2. Bring over the design: colours, sizes, both themes, Geist and Geist Mono in fixed weights, the icons.
 3. Write the client for `/api/state/stream`, the logs and the requests, with reconnection.
 4. Keep all network and file work off the drawing thread.
-5. Pin GPUI and check licences and advisories in CI.
+5. Pin Slint and check licences and advisories in CI. Slint's royalty-free licence asks for a visible credit: put its `AboutSlint` in the About screen.
 6. Add picture tests of the components.
 
 ## Done when

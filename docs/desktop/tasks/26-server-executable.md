@@ -11,11 +11,11 @@ Nobody has to install Python.
 ## What is there today
 
 - `wavefire serve` looks for Python 3.12 or newer on the computer and starts `serve.server` with it (`src/program/cli/serve.cpp`).
-- This is a bridge until stage 6. It makes the install simple; it does not lower the 428 MB of RAM.
+- This is a bridge until stage 6, when the server moves into `wavefire.exe` and `wavefire-server.exe` goes away. It makes the install simple; it does not lower the 428 MB of RAM.
 
 ## Steps
 
-1. The server becomes `wavefire-server.exe`, and the engine `wavefire-engine.exe`. Until here one file was both.
+1. The packed server is `wavefire-server.exe`, and the engine becomes `wavefire-engine.exe`. Until here one file was both.
 2. Compare a private copy of Python inside the program's folder with a packed executable: size, start time, false alarms from antivirus programs.
 3. Take the simpler one that passes.
 4. Find what holds the 428 MB, and drop what is easy to drop.

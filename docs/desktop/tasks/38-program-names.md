@@ -30,4 +30,4 @@ Stage 2, Server ready for a UI. Issue [#105](https://github.com/moesuito/wavefir
 
 ## Notes
 
-- The engine gets a name of its own, `wavefire-engine.exe`, when the server becomes a program that is not the engine: task 26.
+- The engine gets a name of its own, `wavefire-engine.exe`, when the Python server is packed into a program: task 26. In the end the server lives in `wavefire.exe` and the name `wavefire-server.exe` goes away: task 35.
