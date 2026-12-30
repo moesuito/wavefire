@@ -14,7 +14,7 @@ Wavefire stays in the background and out of the way.
 
 ## Steps
 
-1. Closing the window keeps the server and the tray icon. Quit is in the tray menu.
+1. Closing the window keeps the app in the tray and the server running. Quit, in the tray menu, ends both.
 2. The tray shows the state and offers: open, load or unload a model, copy the API address, open the web UI, quit.
 3. Start with Windows, off by default and hidden when on.
 4. A second start shows the window that is already open.

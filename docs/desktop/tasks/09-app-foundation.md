@@ -2,11 +2,11 @@
 
 Stage 3, Desktop app. Issue [#75](https://github.com/moesuito/wavefire/issues/75). [The plan](../README.md).
 
-**Needs first:** [01 Prototype of the Console in GPUI](01-prototype-console.md).
+**Needs first:** [01 Prototype of the Console in GPUI](01-prototype-console.md), [38 Give the server its own program name](38-program-names.md).
 
 ## Goal
 
-A Rust workspace with a window, our look, and a connection to the server, built by CI.
+A Rust workspace that builds `wavefire.exe`, with a window, our look, and a connection to the server, built by CI.
 
 ## What is there today
 
