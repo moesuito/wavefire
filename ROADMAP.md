@@ -72,6 +72,7 @@ The engine supports the two models we run and test. Basalt and Caldera support m
 - [x] Rename the programs, with the old names kept in packs and in what clients read
 - [ ] CI that builds for HIP on Windows
 - [ ] A release with a ready Windows build
+- [ ] A desktop app, settings on the screen, a model manager and an installer: [the plan](docs/desktop/README.md)
 - [x] Remove the CUDA build, the other cards and the models we do not test
 - [ ] Give the GPU calls their HIP names; they still go through a shim that spells them `cuda*`
 
