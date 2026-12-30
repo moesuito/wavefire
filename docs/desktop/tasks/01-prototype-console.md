@@ -1,6 +1,6 @@
 # 01. Prototype of the Console in GPUI
 
-Stage 1, Prototype. [The plan](../README.md).
+Stage 1, Prototype. Issue [#67](https://github.com/moesuito/wavefire/issues/67). [The plan](../README.md).
 
 **Needs first:** nothing.
 

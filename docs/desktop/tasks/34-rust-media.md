@@ -1,6 +1,6 @@
 # 34. Rust: pictures, documents and the optional APIs
 
-Stage 6, Server in Rust. [The plan](../README.md).
+Stage 6, Server in Rust. Issue [#100](https://github.com/moesuito/wavefire/issues/100). [The plan](../README.md).
 
 **Needs first:** [32 Rust: the OpenAI and Anthropic APIs](32-rust-http-api.md).
 

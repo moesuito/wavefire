@@ -1,6 +1,6 @@
 # 18. Know the machine
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#84](https://github.com/moesuito/wavefire/issues/84). [The plan](../README.md).
 
 **Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md).
 

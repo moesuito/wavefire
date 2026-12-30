@@ -1,6 +1,6 @@
 # 10. The app starts and watches the server
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#76](https://github.com/moesuito/wavefire/issues/76). [The plan](../README.md).
 
 **Needs first:** [09 Foundation of the app](09-app-foundation.md), [04 Apply a setting by restarting only the engine](04-engine-restart.md).
 

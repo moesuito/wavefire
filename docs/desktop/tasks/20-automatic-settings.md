@@ -1,6 +1,6 @@
 # 20. Set each model up for the machine
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#86](https://github.com/moesuito/wavefire/issues/86). [The plan](../README.md).
 
 **Needs first:** [18 Know the machine](18-hardware-detection.md), [19 Estimate VRAM and RAM before loading](19-memory-estimate.md).
 

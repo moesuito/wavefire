@@ -1,6 +1,6 @@
 # 08. Every setting in the web UI
 
-Stage 2, Server ready for a UI. [The plan](../README.md).
+Stage 2, Server ready for a UI. Issue [#74](https://github.com/moesuito/wavefire/issues/74). [The plan](../README.md).
 
 **Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md), [04 Apply a setting by restarting only the engine](04-engine-restart.md), [05 API address and key from the UI](05-api-access.md), [06 Choose who can reach the server](06-network-access.md), [07 Switches for the audio and Kobold APIs](07-optional-apis.md).
 

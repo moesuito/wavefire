@@ -1,6 +1,6 @@
 # 29. Write down what the server does
 
-Stage 6, Server in Rust. [The plan](../README.md).
+Stage 6, Server in Rust. Issue [#95](https://github.com/moesuito/wavefire/issues/95). [The plan](../README.md).
 
 **Needs first:** [02 Remove the chat from the web UI](02-web-ui-without-chat.md).
 

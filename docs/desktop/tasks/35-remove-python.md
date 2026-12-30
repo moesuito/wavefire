@@ -1,6 +1,6 @@
 # 35. Switch over and remove Python
 
-Stage 6, Server in Rust. [The plan](../README.md).
+Stage 6, Server in Rust. Issue [#101](https://github.com/moesuito/wavefire/issues/101). [The plan](../README.md).
 
 **Needs first:** [33 Rust: models, settings and state](33-rust-router-and-settings.md), [34 Rust: pictures, documents and the optional APIs](34-rust-media.md), [28 Releases and updates](28-updates-and-releases.md).
 

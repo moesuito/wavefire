@@ -1,6 +1,6 @@
 # 16. Tray, start with Windows, one window
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#82](https://github.com/moesuito/wavefire/issues/82). [The plan](../README.md).
 
 **Needs first:** [09 Foundation of the app](09-app-foundation.md), [10 The app starts and watches the server](10-app-runs-the-server.md).
 

@@ -1,6 +1,6 @@
 # 12. The Requests, Stats, Slots, Hardware and Logs tabs
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#78](https://github.com/moesuito/wavefire/issues/78). [The plan](../README.md).
 
 **Needs first:** [11 The Console view](11-app-console.md).
 

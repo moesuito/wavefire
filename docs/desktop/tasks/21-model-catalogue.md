@@ -1,6 +1,6 @@
 # 21. The list of recommended models
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#87](https://github.com/moesuito/wavefire/issues/87). [The plan](../README.md).
 
 **Needs first:** nothing.
 

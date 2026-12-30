@@ -1,6 +1,6 @@
 # 24. The Models screens
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#90](https://github.com/moesuito/wavefire/issues/90). [The plan](../README.md).
 
 **Needs first:** [08 Every setting in the web UI](08-web-ui-settings.md), [15 Settings in the app](15-app-settings.md), [20 Set each model up for the machine](20-automatic-settings.md), [21 The list of recommended models](21-model-catalogue.md), [22 Search Hugging Face for compatible models](22-hugging-face-search.md), [23 Download, check and store models](23-download-manager.md).
 

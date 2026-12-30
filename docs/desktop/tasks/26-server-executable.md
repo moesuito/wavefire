@@ -1,6 +1,6 @@
 # 26. Ship the Python server as a program
 
-Stage 5, Installer. [The plan](../README.md).
+Stage 5, Installer. Issue [#92](https://github.com/moesuito/wavefire/issues/92). [The plan](../README.md).
 
 **Needs first:** [02 Remove the chat from the web UI](02-web-ui-without-chat.md).
 

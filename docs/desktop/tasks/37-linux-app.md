@@ -1,6 +1,6 @@
 # 37. The app on Linux
 
-Stage 7, Linux. [The plan](../README.md).
+Stage 7, Linux. Issue [#103](https://github.com/moesuito/wavefire/issues/103). [The plan](../README.md).
 
 **Needs first:** [16 Tray, start with Windows, one window](16-app-background.md), [36 The server on Linux, without a screen](36-linux-server.md).
 

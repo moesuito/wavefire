@@ -1,6 +1,6 @@
 # 06. Choose who can reach the server
 
-Stage 2, Server ready for a UI. [The plan](../README.md).
+Stage 2, Server ready for a UI. Issue [#72](https://github.com/moesuito/wavefire/issues/72). [The plan](../README.md).
 
 **Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md), [05 API address and key from the UI](05-api-access.md).
 

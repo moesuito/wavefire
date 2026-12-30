@@ -1,6 +1,6 @@
 # 11. The Console view
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#77](https://github.com/moesuito/wavefire/issues/77). [The plan](../README.md).
 
 **Needs first:** [09 Foundation of the app](09-app-foundation.md).
 

@@ -1,6 +1,6 @@
 # 28. Releases and updates
 
-Stage 5, Installer. [The plan](../README.md).
+Stage 5, Installer. Issue [#94](https://github.com/moesuito/wavefire/issues/94). [The plan](../README.md).
 
 **Needs first:** [27 Windows installer](27-windows-installer.md).
 

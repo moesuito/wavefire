@@ -1,6 +1,6 @@
 # 17. Portuguese and English
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#83](https://github.com/moesuito/wavefire/issues/83). [The plan](../README.md).
 
 **Needs first:** [02 Remove the chat from the web UI](02-web-ui-without-chat.md), [09 Foundation of the app](09-app-foundation.md).
 

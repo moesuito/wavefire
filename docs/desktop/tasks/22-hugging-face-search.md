@@ -1,6 +1,6 @@
 # 22. Search Hugging Face for compatible models
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#88](https://github.com/moesuito/wavefire/issues/88). [The plan](../README.md).
 
 **Needs first:** [19 Estimate VRAM and RAM before loading](19-memory-estimate.md), [21 The list of recommended models](21-model-catalogue.md).
 

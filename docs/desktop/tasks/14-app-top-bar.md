@@ -1,6 +1,6 @@
 # 14. Top bar: models, theme, Share and Bench
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#80](https://github.com/moesuito/wavefire/issues/80). [The plan](../README.md).
 
 **Needs first:** [11 The Console view](11-app-console.md).
 

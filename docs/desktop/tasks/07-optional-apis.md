@@ -1,6 +1,6 @@
 # 07. Switches for the audio and Kobold APIs
 
-Stage 2, Server ready for a UI. [The plan](../README.md).
+Stage 2, Server ready for a UI. Issue [#73](https://github.com/moesuito/wavefire/issues/73). [The plan](../README.md).
 
 **Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md).
 

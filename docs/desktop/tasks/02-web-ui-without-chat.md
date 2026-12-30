@@ -1,6 +1,6 @@
 # 02. Remove the chat from the web UI
 
-Stage 2, Server ready for a UI. [The plan](../README.md).
+Stage 2, Server ready for a UI. Issue [#68](https://github.com/moesuito/wavefire/issues/68). [The plan](../README.md).
 
 **Needs first:** nothing.
 

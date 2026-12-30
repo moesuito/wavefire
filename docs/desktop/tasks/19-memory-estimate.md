@@ -1,6 +1,6 @@
 # 19. Estimate VRAM and RAM before loading
 
-Stage 4, Models. [The plan](../README.md).
+Stage 4, Models. Issue [#85](https://github.com/moesuito/wavefire/issues/85). [The plan](../README.md).
 
 **Needs first:** [03 Settings that live in the server, not in start flags](03-live-settings.md).
 

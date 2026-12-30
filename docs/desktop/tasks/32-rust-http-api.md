@@ -1,6 +1,6 @@
 # 32. Rust: the OpenAI and Anthropic APIs
 
-Stage 6, Server in Rust. [The plan](../README.md).
+Stage 6, Server in Rust. Issue [#98](https://github.com/moesuito/wavefire/issues/98). [The plan](../README.md).
 
 **Needs first:** [30 Rust: talk to the engine](30-rust-engine-client.md), [31 Rust: prompts, thinking and tool calls](31-rust-prompts-and-parsers.md).
 

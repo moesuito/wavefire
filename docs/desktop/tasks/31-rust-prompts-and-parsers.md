@@ -1,6 +1,6 @@
 # 31. Rust: prompts, thinking and tool calls
 
-Stage 6, Server in Rust. [The plan](../README.md).
+Stage 6, Server in Rust. Issue [#97](https://github.com/moesuito/wavefire/issues/97). [The plan](../README.md).
 
 **Needs first:** [29 Write down what the server does](29-server-contract-tests.md).
 

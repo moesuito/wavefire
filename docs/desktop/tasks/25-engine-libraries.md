@@ -1,6 +1,6 @@
 # 25. Run without the HIP SDK
 
-Stage 5, Installer. [The plan](../README.md).
+Stage 5, Installer. Issue [#91](https://github.com/moesuito/wavefire/issues/91). [The plan](../README.md).
 
 **Needs first:** nothing.
 

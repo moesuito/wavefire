@@ -1,6 +1,6 @@
 # 27. Windows installer
 
-Stage 5, Installer. [The plan](../README.md).
+Stage 5, Installer. Issue [#93](https://github.com/moesuito/wavefire/issues/93). [The plan](../README.md).
 
 **Needs first:** [16 Tray, start with Windows, one window](16-app-background.md), [24 The Models screens](24-models-screens.md), [25 Run without the HIP SDK](25-engine-libraries.md), [26 Ship the Python server as a program](26-server-executable.md).
 

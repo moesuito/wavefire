@@ -64,7 +64,7 @@ Prove the interface before betting on it.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [01 Prototype of the Console in GPUI](tasks/01-prototype-console.md) | - | - |
+| [01 Prototype of the Console in GPUI](tasks/01-prototype-console.md) | - | [#67](https://github.com/moesuito/wavefire/issues/67) |
 
 ### 2. Server ready for a UI
 
@@ -72,13 +72,13 @@ Every setting changes from a screen, not from a start flag.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [02 Remove the chat from the web UI](tasks/02-web-ui-without-chat.md) | - | - |
-| [03 Settings that live in the server, not in start flags](tasks/03-live-settings.md) | - | - |
-| [04 Apply a setting by restarting only the engine](tasks/04-engine-restart.md) | 03 | - |
-| [05 API address and key from the UI](tasks/05-api-access.md) | 03 | - |
-| [06 Choose who can reach the server](tasks/06-network-access.md) | 03, 05 | - |
-| [07 Switches for the audio and Kobold APIs](tasks/07-optional-apis.md) | 03 | - |
-| [08 Every setting in the web UI](tasks/08-web-ui-settings.md) | 03, 04, 05, 06, 07 | - |
+| [02 Remove the chat from the web UI](tasks/02-web-ui-without-chat.md) | - | [#68](https://github.com/moesuito/wavefire/issues/68) |
+| [03 Settings that live in the server, not in start flags](tasks/03-live-settings.md) | - | [#69](https://github.com/moesuito/wavefire/issues/69) |
+| [04 Apply a setting by restarting only the engine](tasks/04-engine-restart.md) | 03 | [#70](https://github.com/moesuito/wavefire/issues/70) |
+| [05 API address and key from the UI](tasks/05-api-access.md) | 03 | [#71](https://github.com/moesuito/wavefire/issues/71) |
+| [06 Choose who can reach the server](tasks/06-network-access.md) | 03, 05 | [#72](https://github.com/moesuito/wavefire/issues/72) |
+| [07 Switches for the audio and Kobold APIs](tasks/07-optional-apis.md) | 03 | [#73](https://github.com/moesuito/wavefire/issues/73) |
+| [08 Every setting in the web UI](tasks/08-web-ui-settings.md) | 03, 04, 05, 06, 07 | [#74](https://github.com/moesuito/wavefire/issues/74) |
 
 ### 3. Desktop app
 
@@ -86,15 +86,15 @@ The console as a native Windows program.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [09 Foundation of the app](tasks/09-app-foundation.md) | 01 | - |
-| [10 The app starts and watches the server](tasks/10-app-runs-the-server.md) | 09, 04 | - |
-| [11 The Console view](tasks/11-app-console.md) | 09 | - |
-| [12 The Requests, Stats, Slots, Hardware and Logs tabs](tasks/12-app-tabs.md) | 11 | - |
-| [13 The Requests view](tasks/13-app-requests.md) | 09 | - |
-| [14 Top bar: models, theme, Share and Bench](tasks/14-app-top-bar.md) | 11 | - |
-| [15 Settings in the app](tasks/15-app-settings.md) | 03, 04, 05, 06, 09, 10 | - |
-| [16 Tray, start with Windows, one window](tasks/16-app-background.md) | 09, 10 | - |
-| [17 Portuguese and English](tasks/17-languages.md) | 02, 09 | - |
+| [09 Foundation of the app](tasks/09-app-foundation.md) | 01 | [#75](https://github.com/moesuito/wavefire/issues/75) |
+| [10 The app starts and watches the server](tasks/10-app-runs-the-server.md) | 09, 04 | [#76](https://github.com/moesuito/wavefire/issues/76) |
+| [11 The Console view](tasks/11-app-console.md) | 09 | [#77](https://github.com/moesuito/wavefire/issues/77) |
+| [12 The Requests, Stats, Slots, Hardware and Logs tabs](tasks/12-app-tabs.md) | 11 | [#78](https://github.com/moesuito/wavefire/issues/78) |
+| [13 The Requests view](tasks/13-app-requests.md) | 09 | [#79](https://github.com/moesuito/wavefire/issues/79) |
+| [14 Top bar: models, theme, Share and Bench](tasks/14-app-top-bar.md) | 11 | [#80](https://github.com/moesuito/wavefire/issues/80) |
+| [15 Settings in the app](tasks/15-app-settings.md) | 03, 04, 05, 06, 09, 10 | [#81](https://github.com/moesuito/wavefire/issues/81) |
+| [16 Tray, start with Windows, one window](tasks/16-app-background.md) | 09, 10 | [#82](https://github.com/moesuito/wavefire/issues/82) |
+| [17 Portuguese and English](tasks/17-languages.md) | 02, 09 | [#83](https://github.com/moesuito/wavefire/issues/83) |
 
 ### 4. Models
 
@@ -102,13 +102,13 @@ Find, judge, download and set up a model without reading documentation.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [18 Know the machine](tasks/18-hardware-detection.md) | 03 | - |
-| [19 Estimate VRAM and RAM before loading](tasks/19-memory-estimate.md) | 03 | - |
-| [20 Set each model up for the machine](tasks/20-automatic-settings.md) | 18, 19 | - |
-| [21 The list of recommended models](tasks/21-model-catalogue.md) | - | - |
-| [22 Search Hugging Face for compatible models](tasks/22-hugging-face-search.md) | 19, 21 | - |
-| [23 Download, check and store models](tasks/23-download-manager.md) | 03 | - |
-| [24 The Models screens](tasks/24-models-screens.md) | 08, 15, 20, 21, 22, 23 | - |
+| [18 Know the machine](tasks/18-hardware-detection.md) | 03 | [#84](https://github.com/moesuito/wavefire/issues/84) |
+| [19 Estimate VRAM and RAM before loading](tasks/19-memory-estimate.md) | 03 | [#85](https://github.com/moesuito/wavefire/issues/85) |
+| [20 Set each model up for the machine](tasks/20-automatic-settings.md) | 18, 19 | [#86](https://github.com/moesuito/wavefire/issues/86) |
+| [21 The list of recommended models](tasks/21-model-catalogue.md) | - | [#87](https://github.com/moesuito/wavefire/issues/87) |
+| [22 Search Hugging Face for compatible models](tasks/22-hugging-face-search.md) | 19, 21 | [#88](https://github.com/moesuito/wavefire/issues/88) |
+| [23 Download, check and store models](tasks/23-download-manager.md) | 03 | [#89](https://github.com/moesuito/wavefire/issues/89) |
+| [24 The Models screens](tasks/24-models-screens.md) | 08, 15, 20, 21, 22, 23 | [#90](https://github.com/moesuito/wavefire/issues/90) |
 
 ### 5. Installer
 
@@ -116,10 +116,10 @@ One file to install, nothing else to set up.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [25 Run without the HIP SDK](tasks/25-engine-libraries.md) | - | - |
-| [26 Ship the Python server as a program](tasks/26-server-executable.md) | 02 | - |
-| [27 Windows installer](tasks/27-windows-installer.md) | 16, 24, 25, 26 | - |
-| [28 Releases and updates](tasks/28-updates-and-releases.md) | 27 | - |
+| [25 Run without the HIP SDK](tasks/25-engine-libraries.md) | - | [#91](https://github.com/moesuito/wavefire/issues/91) |
+| [26 Ship the Python server as a program](tasks/26-server-executable.md) | 02 | [#92](https://github.com/moesuito/wavefire/issues/92) |
+| [27 Windows installer](tasks/27-windows-installer.md) | 16, 24, 25, 26 | [#93](https://github.com/moesuito/wavefire/issues/93) |
+| [28 Releases and updates](tasks/28-updates-and-releases.md) | 27 | [#94](https://github.com/moesuito/wavefire/issues/94) |
 
 ### 6. Server in Rust
 
@@ -127,13 +127,13 @@ Replace Python piece by piece, with the old server as the reference.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [29 Write down what the server does](tasks/29-server-contract-tests.md) | 02 | - |
-| [30 Rust: talk to the engine](tasks/30-rust-engine-client.md) | 29 | - |
-| [31 Rust: prompts, thinking and tool calls](tasks/31-rust-prompts-and-parsers.md) | 29 | - |
-| [32 Rust: the OpenAI and Anthropic APIs](tasks/32-rust-http-api.md) | 30, 31 | - |
-| [33 Rust: models, settings and state](tasks/33-rust-router-and-settings.md) | 32 | - |
-| [34 Rust: pictures, documents and the optional APIs](tasks/34-rust-media.md) | 32 | - |
-| [35 Switch over and remove Python](tasks/35-remove-python.md) | 33, 34, 28 | - |
+| [29 Write down what the server does](tasks/29-server-contract-tests.md) | 02 | [#95](https://github.com/moesuito/wavefire/issues/95) |
+| [30 Rust: talk to the engine](tasks/30-rust-engine-client.md) | 29 | [#96](https://github.com/moesuito/wavefire/issues/96) |
+| [31 Rust: prompts, thinking and tool calls](tasks/31-rust-prompts-and-parsers.md) | 29 | [#97](https://github.com/moesuito/wavefire/issues/97) |
+| [32 Rust: the OpenAI and Anthropic APIs](tasks/32-rust-http-api.md) | 30, 31 | [#98](https://github.com/moesuito/wavefire/issues/98) |
+| [33 Rust: models, settings and state](tasks/33-rust-router-and-settings.md) | 32 | [#99](https://github.com/moesuito/wavefire/issues/99) |
+| [34 Rust: pictures, documents and the optional APIs](tasks/34-rust-media.md) | 32 | [#100](https://github.com/moesuito/wavefire/issues/100) |
+| [35 Switch over and remove Python](tasks/35-remove-python.md) | 33, 34, 28 | [#101](https://github.com/moesuito/wavefire/issues/101) |
 
 ### 7. Linux
 
@@ -141,8 +141,8 @@ The same server without a screen, then the same app.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [36 The server on Linux, without a screen](tasks/36-linux-server.md) | 08, 35 | - |
-| [37 The app on Linux](tasks/37-linux-app.md) | 16, 36 | - |
+| [36 The server on Linux, without a screen](tasks/36-linux-server.md) | 08, 35 | [#102](https://github.com/moesuito/wavefire/issues/102) |
+| [37 The app on Linux](tasks/37-linux-app.md) | 16, 36 | [#103](https://github.com/moesuito/wavefire/issues/103) |
 
 ## Order
 

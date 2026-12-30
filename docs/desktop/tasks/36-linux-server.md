@@ -1,6 +1,6 @@
 # 36. The server on Linux, without a screen
 
-Stage 7, Linux. [The plan](../README.md).
+Stage 7, Linux. Issue [#102](https://github.com/moesuito/wavefire/issues/102). [The plan](../README.md).
 
 **Needs first:** [08 Every setting in the web UI](08-web-ui-settings.md), [35 Switch over and remove Python](35-remove-python.md).
 

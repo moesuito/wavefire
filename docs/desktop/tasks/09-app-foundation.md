@@ -1,6 +1,6 @@
 # 09. Foundation of the app
 
-Stage 3, Desktop app. [The plan](../README.md).
+Stage 3, Desktop app. Issue [#75](https://github.com/moesuito/wavefire/issues/75). [The plan](../README.md).
 
 **Needs first:** [01 Prototype of the Console in GPUI](01-prototype-console.md).
 
