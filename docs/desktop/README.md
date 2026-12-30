@@ -14,17 +14,19 @@ Written on 29 December 2026. Nothing here is built yet.
 
 ## How it fits together
 
-| Part | What it does | Today | At the end |
-| --- | --- | --- | --- |
-| Engine, `wavefire.exe` | Runs the model | C++ and HIP | The same, in a process of its own |
-| Server | API, models, settings, downloads, hardware figures | Python, about 22,000 lines | Rust |
-| App | A screen for the server, the tray | Does not exist | Rust with GPUI |
-| Web UI | A screen for the server | HTML and JavaScript | The same, without the chat and with the settings |
+| Part | Program at the end | What it does | Today | At the end |
+| --- | --- | --- | --- | --- |
+| App | `wavefire.exe` | A screen for the server, the tray | Does not exist | Rust with GPUI |
+| Server | `wavefire-server.exe` | API, models, settings, downloads, hardware figures | Python, about 22,000 lines, started by `wavefire.exe` | Rust |
+| Engine | `wavefire-engine.exe` | Runs the model | C++ and HIP, also `wavefire.exe` | The same |
+| Web UI | files of the server | A screen for the server | HTML and JavaScript | The same, without the chat and with the settings |
+
+Each is the parent of the next: the app starts the server, and the server starts the engine. On a desktop the server runs while the app is open, and the tray counts as open. On a machine without a screen the server runs alone.
 
 Three rules follow from this:
 
 1. **Both screens are thin.** What a screen can do is an action of the server's API. Neither has rules of its own, so the two cannot disagree.
-2. **The engine stays apart.** It can fail or restart, and the app and the API stay up.
+2. **The engine stays apart.** It can fail or restart, and the app and the API stay up. The server never needs the app.
 3. **The screen never waits.** Loading, downloading and network work happen away from the drawing.
 
 ## The largest change underneath
@@ -46,6 +48,7 @@ Today almost everything is decided by flags at the start: context, vision, draft
 | API key | Generated, typed, or none, chosen on the screen | |
 | Models | Our tested list on top; then what is found on Hugging Face and fits | |
 | Languages | Portuguese and English, beside the ones the web UI has | |
+| Programs | `wavefire.exe` is the app; `wavefire-server.exe` is its child process | One thing to open and to close, and nothing left running behind it |
 | Place | This repository, MIT like the rest | |
 
 ## What Rust will and will not give
@@ -79,6 +82,7 @@ Every setting changes from a screen, not from a start flag.
 | [06 Choose who can reach the server](tasks/06-network-access.md) | 03, 05 | [#72](https://github.com/moesuito/wavefire/issues/72) |
 | [07 Switches for the audio and Kobold APIs](tasks/07-optional-apis.md) | 03 | [#73](https://github.com/moesuito/wavefire/issues/73) |
 | [08 Every setting in the web UI](tasks/08-web-ui-settings.md) | 03, 04, 05, 06, 07 | [#74](https://github.com/moesuito/wavefire/issues/74) |
+| [38 Give the server its own program name](tasks/38-program-names.md) | - | [#105](https://github.com/moesuito/wavefire/issues/105) |
 
 ### 3. Desktop app
 
@@ -86,8 +90,8 @@ The console as a native Windows program.
 
 | Task | Needs first | Issue |
 | --- | --- | --- |
-| [09 Foundation of the app](tasks/09-app-foundation.md) | 01 | [#75](https://github.com/moesuito/wavefire/issues/75) |
-| [10 The app starts and watches the server](tasks/10-app-runs-the-server.md) | 09, 04 | [#76](https://github.com/moesuito/wavefire/issues/76) |
+| [09 Foundation of the app](tasks/09-app-foundation.md) | 01, 38 | [#75](https://github.com/moesuito/wavefire/issues/75) |
+| [10 The app starts and watches the server](tasks/10-app-runs-the-server.md) | 09, 04, 38 | [#76](https://github.com/moesuito/wavefire/issues/76) |
 | [11 The Console view](tasks/11-app-console.md) | 09 | [#77](https://github.com/moesuito/wavefire/issues/77) |
 | [12 The Requests, Stats, Slots, Hardware and Logs tabs](tasks/12-app-tabs.md) | 11 | [#78](https://github.com/moesuito/wavefire/issues/78) |
 | [13 The Requests view](tasks/13-app-requests.md) | 09 | [#79](https://github.com/moesuito/wavefire/issues/79) |
@@ -117,7 +121,7 @@ One file to install, nothing else to set up.
 | Task | Needs first | Issue |
 | --- | --- | --- |
 | [25 Run without the HIP SDK](tasks/25-engine-libraries.md) | - | [#91](https://github.com/moesuito/wavefire/issues/91) |
-| [26 Ship the Python server as a program](tasks/26-server-executable.md) | 02 | [#92](https://github.com/moesuito/wavefire/issues/92) |
+| [26 Ship the Python server as a program](tasks/26-server-executable.md) | 02, 38 | [#92](https://github.com/moesuito/wavefire/issues/92) |
 | [27 Windows installer](tasks/27-windows-installer.md) | 16, 24, 25, 26 | [#93](https://github.com/moesuito/wavefire/issues/93) |
 | [28 Releases and updates](tasks/28-updates-and-releases.md) | 27 | [#94](https://github.com/moesuito/wavefire/issues/94) |
 
@@ -147,7 +151,7 @@ The same server without a screen, then the same app.
 ## Order
 
 - **01** comes first and can change the plan.
-- **02 to 08** do not depend on it. They improve the web UI now, whatever the app is made of.
+- **02 to 08, and 38,** do not depend on it. 38 frees the name `wavefire.exe` and comes before the app. They improve the web UI now, whatever the app is made of.
 - **21 and 25** can start at any time.
 - After stage 3 the app can be used here, with Python installed. After stage 5 anyone can install it.
 

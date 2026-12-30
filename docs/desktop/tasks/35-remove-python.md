@@ -6,12 +6,12 @@ Stage 6, Server in Rust. Issue [#101](https://github.com/moesuito/wavefire/issue
 
 ## Goal
 
-The Rust server becomes the server, inside the same program as the app or alone.
+The Rust server takes the place of the Python one, under the same name, `wavefire-server.exe`.
 
 ## Steps
 
 1. Run both for a while: Rust by default, Python by choice.
-2. Join it with the app in one program that also starts without a window.
+2. Keep it a program of its own: a child of the app on a desktop, alone on a machine without a screen.
 3. Compare RAM, start time and speed with the Python server.
 4. Remove `serve/`, its packed version and its CI steps.
 5. Update the documentation and the installer.
